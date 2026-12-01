@@ -1,0 +1,1092 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  Bell,
+  Bookmark,
+  Compass,
+  EyeOff,
+  Flag,
+  Heart,
+  Image as ImageIcon,
+  MessageCircle,
+  MoreHorizontal,
+  Music2,
+  Pause,
+  Play,
+  Plus,
+  Search,
+  Share2,
+  Trash2,
+  Users,
+  Video,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import {
+  getBrandName,
+  isFounderUser,
+  VIDEO_NICHES,
+  type AuthUser,
+  type MusicTrack,
+  type Post,
+  type StoryItem,
+} from '@/store';
+import { Avatar } from '@/components/Avatar';
+import { VerifiedBadge } from '@/components/VerifiedBadge';
+import { UserProfileSheet } from '@/components/UserProfileSheet';
+import { formatCount, timeAgo } from '@/utils/format';
+import { ambientPlayer } from '@/utils/audio';
+import {
+  inferNicheExpansion,
+  searchExploreAccounts,
+  searchExplorePosts,
+} from '@/utils/exploreSearch';
+import { cloudSearchProfiles } from '@/services/cloudSync';
+import type { ReportTarget } from '@/components/ReportModal';
+
+interface FeedViewProps {
+  user: AuthUser;
+  accounts: AuthUser[];
+  posts: Post[];
+  stories: StoryItem[];
+  unreadNotifications: number;
+  onToggleLike: (postId: string) => void;
+  onToggleSave: (postId: string) => void;
+  onToggleFollow: (targetUserId: string) => void;
+  onStartDirectChat: (peer: AuthUser) => void;
+  onOpenComments: (post: Post) => void;
+  onOpenPhotoPost: (post: Post) => void;
+  onDeletePost: (postId: string) => void;
+  onReport: (target: ReportTarget) => void;
+  onOpenComposer: (defaultKind?: 'post' | 'reel', defaultNiche?: string) => void;
+  onOpenStoryComposer: () => void;
+  onOpenNotifications: () => void;
+  onViewStories: (stories: StoryItem[], startIdx: number, title?: string) => void;
+  onOpenReel: (reelId: string) => void;
+}
+
+export function FeedView({
+  user,
+  accounts,
+  posts,
+  stories,
+  unreadNotifications,
+  onToggleLike,
+  onToggleSave,
+  onToggleFollow,
+  onStartDirectChat,
+  onOpenComments,
+  onOpenPhotoPost,
+  onDeletePost,
+  onReport,
+  onOpenComposer,
+  onOpenStoryComposer,
+  onOpenNotifications,
+  onViewStories,
+  onOpenReel,
+}: FeedViewProps) {
+  const [mode, setMode] = useState<'feed' | 'explore'>('feed');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [exploreScope, setExploreScope] = useState<'all' | 'accounts' | 'videos' | 'posts'>('all');
+  const [selectedNiche, setSelectedNiche] = useState<string | null>(null);
+  const [inspectingAccountId, setInspectingAccountId] = useState<string | null>(null);
+  const [remoteAccounts, setRemoteAccounts] = useState<AuthUser[]>([]);
+  const [nicheTracks, setNicheTracks] = useState<MusicTrack[]>([]);
+  const [nicheTracksLoading, setNicheTracksLoading] = useState(false);
+  const [playingTrackId, setPlayingTrackId] = useState<string | null>(null);
+
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [playingPostId, setPlayingPostId] = useState<string | null>(null);
+  const [revealedPostIds, setRevealedPostIds] = useState<string[]>([]);
+
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const brandName = getBrandName();
+
+  const stopFeedAudio = () => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.currentTime = 0;
+    }
+    ambientPlayer.stop();
+    setPlayingPostId(null);
+    setPlayingTrackId(null);
+  };
+
+  useEffect(() => {
+    return () => {
+      stopFeedAudio();
+    };
+  }, []);
+
+  // Consulta direta à nuvem para busca de perfis no Explorar
+  useEffect(() => {
+    if (mode !== 'explore') return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void cloudSearchProfiles(searchQuery).then((found) => {
+        if (!cancelled) setRemoteAccounts(found);
+      });
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [mode, searchQuery]);
+
+  // Real iTunes genre audio discovery when searching musical terms/niches in Explore
+  useEffect(() => {
+    if (mode !== 'explore') return;
+    const activeTerm = [selectedNiche, searchQuery.trim()].filter(Boolean).join(' ').trim();
+    if (!activeTerm || activeTerm.length < 2) {
+      setNicheTracks([]);
+      return;
+    }
+
+    const expansion = inferNicheExpansion(activeTerm);
+    const shouldFetchMusic =
+      activeTerm.length >= 2 &&
+      (expansion.matchedNiches.some((n) =>
+        ['Funk', 'Trap / Rap', 'Phonk / Drift', 'Eletrônica', 'Música'].includes(n)
+      ) ||
+        searchQuery.trim().length >= 3);
+
+    if (!shouldFetchMusic) {
+      setNicheTracks([]);
+      return;
+    }
+
+    let cancelled = false;
+    setNicheTracksLoading(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await fetch(
+          `https://itunes.apple.com/search?term=${encodeURIComponent(activeTerm)}&media=music&limit=6`
+        );
+        if (!res.ok) throw new Error('Network');
+        const json = (await res.json()) as {
+          results?: Array<{
+            trackId: number;
+            trackName?: string;
+            artistName?: string;
+            artworkUrl100?: string;
+            previewUrl?: string;
+          }>;
+        };
+        if (cancelled) return;
+        const mapped: MusicTrack[] = (json.results || [])
+          .filter((r) => r.trackName && r.artistName && r.previewUrl)
+          .slice(0, 5)
+          .map((r) => ({
+            id: `exp-trk-${r.trackId}`,
+            title: r.trackName!,
+            artist: r.artistName!,
+            cover: (r.artworkUrl100 || '').replace('100x100', '300x300'),
+            previewUrl: r.previewUrl,
+            startSec: 0,
+            durationSec: 30,
+          }));
+        setNicheTracks(mapped);
+      } catch {
+        if (!cancelled) setNicheTracks([]);
+      } finally {
+        if (!cancelled) setNicheTracksLoading(false);
+      }
+    }, 380);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [mode, searchQuery, selectedNiche]);
+
+  const togglePostAudio = (post: Post) => {
+    if (!post.music) return;
+    if (playingPostId === post.id) {
+      stopFeedAudio();
+      return;
+    }
+    stopFeedAudio();
+    setPlayingPostId(post.id);
+    if (post.music.previewUrl) {
+      if (!audioRef.current) audioRef.current = new Audio();
+      audioRef.current.src = post.music.previewUrl;
+      audioRef.current.currentTime = post.music.startSec ?? 0;
+      audioRef.current.onended = () => setPlayingPostId(null);
+      void audioRef.current.play().catch(() => ambientPlayer.start('bio'));
+    } else {
+      ambientPlayer.start('bio');
+    }
+  };
+
+  const toggleExploreTrack = (track: MusicTrack) => {
+    if (playingTrackId === track.id) {
+      stopFeedAudio();
+      return;
+    }
+    stopFeedAudio();
+    setPlayingTrackId(track.id);
+    if (track.previewUrl) {
+      if (!audioRef.current) audioRef.current = new Audio();
+      audioRef.current.src = track.previewUrl;
+      audioRef.current.currentTime = 0;
+      audioRef.current.onended = () => setPlayingTrackId(null);
+      void audioRef.current.play().catch(() => ambientPlayer.start('bio'));
+    } else {
+      ambientPlayer.start('bio');
+    }
+  };
+
+  const myStories = stories.filter((s) => s.authorId === user.id);
+  const otherStories = stories.filter((s) => s.authorId !== user.id);
+
+  const peerStoryGroups = Array.from(
+    otherStories.reduce((map, s) => {
+      const arr = map.get(s.authorId) ?? [];
+      arr.push(s);
+      map.set(s.authorId, arr);
+      return map;
+    }, new Map<string, StoryItem[]>())
+  );
+
+  const accountMap = new Map(accounts.map((a) => [a.id, a]));
+  const mutedWords = (user.settings?.mutedKeywords ?? []).map((w) => w.toLowerCase()).filter(Boolean);
+  const visiblePosts = posts.filter((p) => {
+    const author = accountMap.get(p.authorId);
+    if (
+      author?.settings?.privateAccount &&
+      p.authorId !== user.id &&
+      !user.followingList.includes(p.authorId) &&
+      !isFounderUser(user)
+    ) {
+      return false;
+    }
+    if (mutedWords.length > 0 && p.authorId !== user.id) {
+      const text = `${p.caption} ${p.niche || ''} ${(p.tags || []).join(' ')}`.toLowerCase();
+      if (mutedWords.some((kw) => text.includes(kw))) return false;
+    }
+    return true;
+  });
+
+  const mergedAccountsMap = new Map<string, AuthUser>();
+  for (const a of accounts) mergedAccountsMap.set(a.id, a);
+  for (const r of remoteAccounts) {
+    if (!mergedAccountsMap.has(r.id)) mergedAccountsMap.set(r.id, r);
+  }
+  const mergedAccounts = Array.from(mergedAccountsMap.values());
+
+  const matchingAccounts = searchExploreAccounts(mergedAccounts, searchQuery, user.id);
+  const scopeFilteredPosts = visiblePosts.filter((p) => {
+    if (exploreScope === 'videos') return p.kind === 'reel' || p.media?.kind === 'video';
+    if (exploreScope === 'posts') return p.kind === 'post' && p.media?.kind !== 'video';
+    return true;
+  });
+  const { exact: exactScoredPosts, related: relatedScoredPosts } = searchExplorePosts(
+    scopeFilteredPosts,
+    searchQuery,
+    selectedNiche
+  );
+  const inspectingAccount = mergedAccounts.find((a) => a.id === inspectingAccountId) ?? null;
+
+  return (
+    <div className="pb-24">
+      <header className="sticky top-0 z-30 bg-[#0B0B0D]/90 px-4 pt-3 pb-2.5 backdrop-blur-md hairline-b">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1 rounded-xl bg-surface-1 p-1 hairline">
+            <button
+              type="button"
+              onClick={() => setMode('feed')}
+              className={`rounded-lg px-3 py-1 text-xs font-semibold transition whitespace-nowrap shrink-0 ${
+                mode === 'feed' ? 'bg-white text-black' : 'text-text-2 hover:text-white'
+              }`}
+            >
+              Feed
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('explore')}
+              className={`rounded-lg px-3 py-1 text-xs font-semibold transition whitespace-nowrap shrink-0 ${
+                mode === 'explore' ? 'bg-white text-black' : 'text-text-2 hover:text-white'
+              }`}
+            >
+              Explorar
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenNotifications}
+              aria-label="Notificações"
+              className="relative flex h-9 w-9 items-center justify-center rounded-full bg-surface-1 text-text-2 hairline hover:text-white"
+            >
+              <Bell size={16} />
+              {unreadNotifications > 0 && (
+                <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-up" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                stopFeedAudio();
+                onOpenComposer('post');
+              }}
+              className="flex min-h-[36px] items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-black whitespace-nowrap shrink-0 transition active:scale-[0.98]"
+            >
+              <Plus size={14} />
+              Novo post
+            </button>
+          </div>
+        </div>
+
+        {mode === 'explore' && (
+          <div className="mt-2.5 space-y-2.5">
+            <div className="flex items-center gap-2 rounded-xl bg-surface-1 px-3 py-2 hairline">
+              <Search size={15} className="shrink-0 text-text-3" />
+              <input
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Pesquisar usuários, @contas, nichos (ex: funk, trap)…"
+                className="w-full bg-transparent text-sm text-text outline-none placeholder:text-text-3"
+              />
+              {(searchQuery || selectedNiche) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setSelectedNiche(null);
+                  }}
+                  aria-label="Limpar busca"
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-surface-2 text-text-3 hover:text-white"
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
+
+            {/* Scope Filter Tabs */}
+            <div className="grid grid-cols-4 gap-1 rounded-xl bg-surface-1 p-1 hairline">
+              {(
+                [
+                  { id: 'all', label: 'Tudo' },
+                  { id: 'accounts', label: 'Contas' },
+                  { id: 'videos', label: 'Vídeos' },
+                  { id: 'posts', label: 'Posts' },
+                ] as const
+              ).map((tabItem) => (
+                <button
+                  key={tabItem.id}
+                  type="button"
+                  onClick={() => setExploreScope(tabItem.id)}
+                  className={`rounded-lg py-1.5 text-[11px] font-semibold transition ${
+                    exploreScope === tabItem.id
+                      ? 'bg-white text-black'
+                      : 'text-text-2 hover:text-white'
+                  }`}
+                >
+                  {tabItem.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Video / Genre Niche Chips */}
+            {exploreScope !== 'accounts' && (
+              <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-0.5">
+                <button
+                  type="button"
+                  onClick={() => setSelectedNiche(null)}
+                  className={`rounded-full px-3 py-1 text-[11px] font-medium whitespace-nowrap shrink-0 transition ${
+                    selectedNiche === null
+                      ? 'bg-white text-black'
+                      : 'bg-surface-1 text-text-2 hover:text-white hairline'
+                  }`}
+                >
+                  Todos
+                </button>
+                {VIDEO_NICHES.map((niche) => (
+                  <button
+                    key={niche}
+                    type="button"
+                    onClick={() =>
+                      setSelectedNiche((prev) => (prev === niche ? null : niche))
+                    }
+                    className={`rounded-full px-3 py-1 text-[11px] font-medium whitespace-nowrap shrink-0 transition ${
+                      selectedNiche === niche
+                        ? 'bg-up text-black font-semibold'
+                        : 'bg-surface-1 text-text-2 hover:text-white hairline'
+                    }`}
+                  >
+                    {niche}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </header>
+
+      {mode === 'explore' ? (
+        <div className="space-y-5 pt-3">
+          {/* Accounts & Users Search Results */}
+          {(exploreScope === 'all' || exploreScope === 'accounts') && (
+            <div className="px-4">
+              <div className="mb-2 flex items-center justify-between text-xs font-semibold text-text-2">
+                <span className="flex items-center gap-1.5">
+                  <Users size={13} />
+                  Contas &amp; Usuários ({matchingAccounts.length})
+                </span>
+                {searchQuery && (
+                  <span className="text-[11px] font-normal text-text-3">
+                    Toque para ver perfil
+                  </span>
+                )}
+              </div>
+
+              {matchingAccounts.length === 0 ? (
+                exploreScope === 'accounts' && (
+                  <div className="flex flex-col items-center justify-center gap-2 rounded-2xl bg-surface-1 py-12 text-center hairline">
+                    <Users size={22} className="text-text-3" />
+                    <p className="text-xs font-medium text-text-2">
+                      Nenhuma conta encontrada para &ldquo;{searchQuery}&rdquo;
+                    </p>
+                  </div>
+                )
+              ) : (
+                <div className="space-y-2">
+                  {(exploreScope === 'accounts' || searchQuery
+                    ? matchingAccounts
+                    : matchingAccounts.slice(0, 4)
+                  ).map((acct) => {
+                    const following = user.followingList.includes(acct.id);
+                    return (
+                      <div
+                        key={acct.id}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => setInspectingAccountId(acct.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setInspectingAccountId(acct.id);
+                          }
+                        }}
+                        className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl bg-surface-1 px-3.5 py-2.5 hairline transition hover:bg-surface-2"
+                      >
+                        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                          <Avatar
+                            name={acct.name}
+                            src={acct.avatar}
+                            size={40}
+                            ring={Boolean(acct.isOfficial)}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate text-sm font-semibold text-white">
+                                {acct.name}
+                              </span>
+                              <VerifiedBadge
+                                tier={acct.badgeTier}
+                                verified={acct.verified}
+                                isOfficial={acct.isOfficial}
+                                size={14}
+                                holderHandle={acct.handle}
+                              />
+                              {acct.isOfficial && (
+                                <span className="rounded bg-up/15 px-1.5 py-0.5 text-[9px] font-semibold text-up">
+                                  Oficial
+                                </span>
+                              )}
+                            </div>
+                            <div className="truncate text-xs text-text-3">
+                              {acct.handle}
+                              {acct.bio ? ` · ${acct.bio}` : ''}
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleFollow(acct.id);
+                          }}
+                          className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition whitespace-nowrap shrink-0 ${
+                            following ? 'bg-surface-3 text-white' : 'bg-white text-black'
+                          }`}
+                        >
+                          {following ? 'Seguindo' : 'Seguir'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Direct Matching Videos & Posts */}
+          {exploreScope !== 'accounts' && (
+            <div className="space-y-4">
+              {exactScoredPosts.length > 0 && (
+                <div>
+                  {(searchQuery || selectedNiche) && (
+                    <div className="mb-2 flex items-center justify-between px-4 text-xs font-semibold text-white">
+                      <span className="flex items-center gap-1.5">
+                        <Video size={13} className="text-up" />
+                        Resultados ({exactScoredPosts.length})
+                      </span>
+                      {selectedNiche && (
+                        <span className="text-[11px] font-normal text-up">{selectedNiche}</span>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="grid w-full grid-cols-3 gap-0.5">
+                    {exactScoredPosts.map(({ post: item }) => {
+                      const imgSrc =
+                        item.media?.posterUrl ||
+                        (item.media?.kind !== 'video' ? item.media?.dataUrl : undefined);
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            stopFeedAudio();
+                            if (item.kind === 'reel') onOpenReel(item.id);
+                            else onOpenPhotoPost(item);
+                          }}
+                          className="relative aspect-square w-full min-w-0 overflow-hidden bg-surface-1 text-left"
+                        >
+                          {imgSrc ? (
+                            <img
+                              src={imgSrc}
+                              alt={item.caption || 'Post no Explorar'}
+                              referrerPolicy="no-referrer"
+                              className="h-full w-full object-cover"
+                            />
+                          ) : item.media?.kind === 'video' ? (
+                            <video
+                              src={item.media.dataUrl}
+                              muted
+                              playsInline
+                              preload="metadata"
+                              className="h-full w-full object-cover"
+                            />
+                          ) : (
+                            <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-surface-2 to-bg p-2 text-center">
+                              <span className="line-clamp-3 text-[11px] font-medium text-text-2">
+                                {item.caption || item.authorHandle}
+                              </span>
+                            </div>
+                          )}
+                          {item.kind === 'reel' && (
+                            <span className="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-black/65 text-white">
+                              <Play size={10} fill="currentColor" />
+                            </span>
+                          )}
+                          {item.niche && (
+                            <span className="absolute bottom-1 left-1 max-w-[90%] truncate rounded bg-black/75 px-1.5 py-0.5 text-[9px] font-semibold text-white">
+                              {item.niche}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Related / Close Niche Videos */}
+              {relatedScoredPosts.length > 0 && (
+                <div>
+                  <div className="mb-2 flex items-center justify-between px-4 text-xs font-semibold text-text-2">
+                    <span className="flex items-center gap-1.5">
+                      <Compass size={13} className="text-up" />
+                      Vídeos relacionados / próximos ({relatedScoredPosts.length})
+                    </span>
+                  </div>
+                  <div className="grid w-full grid-cols-3 gap-0.5">
+                    {relatedScoredPosts.map(({ post: item, matchReason }) => {
+                      const imgSrc =
+                        item.media?.posterUrl ||
+                        (item.media?.kind !== 'video' ? item.media?.dataUrl : undefined);
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            stopFeedAudio();
+                            if (item.kind === 'reel') onOpenReel(item.id);
+                            else onOpenPhotoPost(item);
+                          }}
+                          className="relative aspect-square w-full min-w-0 overflow-hidden bg-surface-1 text-left"
+                        >
+                          {imgSrc ? (
+                            <img
+                              src={imgSrc}
+                              alt={item.caption || 'Related video'}
+                              referrerPolicy="no-referrer"
+                              className="h-full w-full object-cover"
+                            />
+                          ) : item.media?.kind === 'video' ? (
+                            <video
+                              src={item.media.dataUrl}
+                              muted
+                              playsInline
+                              preload="metadata"
+                              className="h-full w-full object-cover"
+                            />
+                          ) : (
+                            <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-surface-2 to-bg p-2 text-center">
+                              <span className="line-clamp-3 text-[11px] font-medium text-text-2">
+                                {item.caption || item.authorHandle}
+                              </span>
+                            </div>
+                          )}
+                          {item.kind === 'reel' && (
+                            <span className="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-black/65 text-white">
+                              <Play size={10} fill="currentColor" />
+                            </span>
+                          )}
+                          <span className="absolute bottom-1 left-1 max-w-[90%] truncate rounded bg-black/80 px-1.5 py-0.5 text-[9px] font-medium text-up">
+                            {matchReason || 'Próximo'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Live Music & Audio Discovery for Genre Searches (e.g. Funk, Trap, Phonk) */}
+              {(nicheTracksLoading || nicheTracks.length > 0) && (
+                <div className="px-4">
+                  <div className="mb-2 flex items-center justify-between text-xs font-semibold text-text-2">
+                    <span className="flex items-center gap-1.5">
+                      <Music2 size={13} className="text-up" />
+                      Sons &amp; Trilhas relacionados
+                    </span>
+                    <span className="text-[10px] font-normal text-text-3">Prévias reais</span>
+                  </div>
+                  {nicheTracksLoading ? (
+                    <div className="rounded-2xl bg-surface-1 px-4 py-4 text-center text-xs text-text-3 hairline">
+                      Buscando sons relacionados…
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {nicheTracks.map((trk) => {
+                        const playing = playingTrackId === trk.id;
+                        return (
+                          <div
+                            key={trk.id}
+                            className="flex items-center justify-between gap-2.5 rounded-xl bg-surface-1 px-3 py-2 hairline"
+                          >
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <img
+                                src={trk.cover}
+                                alt={trk.title}
+                                referrerPolicy="no-referrer"
+                                className="h-9 w-9 shrink-0 rounded-lg object-cover"
+                              />
+                              <div className="min-w-0">
+                                <div className="truncate text-xs font-semibold text-white">
+                                  {trk.title}
+                                </div>
+                                <div className="truncate text-[11px] text-text-3">{trk.artist}</div>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => toggleExploreTrack(trk)}
+                              aria-label={playing ? 'Pausar prévia' : 'Tocar prévia'}
+                              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white text-black"
+                            >
+                              {playing ? (
+                                <Pause size={13} fill="currentColor" />
+                              ) : (
+                                <Play size={13} fill="currentColor" className="ml-0.5" />
+                              )}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Clean Empty State if neither exact nor related videos exist */}
+              {exactScoredPosts.length === 0 && relatedScoredPosts.length === 0 && (
+                <div className="flex flex-col items-center justify-center gap-2 px-6 py-14 text-center">
+                  <Compass size={26} className="text-text-3" />
+                  <p className="text-sm font-medium text-text-2">
+                    {searchQuery || selectedNiche
+                      ? `Nenhum vídeo de "${searchQuery || selectedNiche}" publicado ainda`
+                      : `Explore do ${brandName} está limpo`}
+                  </p>
+                  <p className="max-w-xs text-xs text-text-3">
+                    {searchQuery || selectedNiche
+                      ? 'Seja o primeiro a publicar um Reel ou vídeo nesse nicho para aparecer aqui e em buscas próximas.'
+                      : 'Vídeos, Reels e posts com nicho ou #hashtags publicados por contas reais aparecem aqui.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      stopFeedAudio();
+                      onOpenComposer('reel', selectedNiche || '');
+                    }}
+                    className="mt-1 rounded-full bg-white px-4 py-2 text-xs font-semibold text-black"
+                  >
+                    {selectedNiche ? `Postar Vídeo de ${selectedNiche}` : 'Publicar Vídeo / Reel'}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      ) : (
+        <>
+          {/* Stories Strip */}
+          <div className="hairline-b px-4 py-3.5">
+            <div className="no-scrollbar flex items-start gap-4 overflow-x-auto">
+              <div className="flex shrink-0 flex-col items-center gap-1.5">
+                <div className="relative">
+                  <button
+                    onClick={() =>
+                      myStories.length > 0
+                        ? onViewStories(myStories, 0, user.name)
+                        : onOpenStoryComposer()
+                    }
+                    aria-label="Seu story"
+                    className="block"
+                  >
+                    <Avatar name={user.name} src={user.avatar} size={56} ring={myStories.length > 0} />
+                  </button>
+                  <button
+                    onClick={onOpenStoryComposer}
+                    aria-label="Adicionar ao story"
+                    className="absolute -bottom-0.5 -right-0.5 z-10 flex h-6 w-6 items-center justify-center rounded-full bg-white text-black ring-2 ring-[#0B0B0D]"
+                  >
+                    <Plus size={13} strokeWidth={2.5} />
+                  </button>
+                </div>
+                <span className="max-w-[64px] truncate text-[11px] text-text-2">Seu story</span>
+              </div>
+
+              {peerStoryGroups.map(([authorId, group]) => {
+                const first = group[0];
+                const unseen = group.some((s) => !s.viewedByIds.includes(user.id));
+                return (
+                  <button
+                    key={authorId}
+                    onClick={() => onViewStories(group, 0, first.authorName)}
+                    className="flex shrink-0 flex-col items-center gap-1.5"
+                  >
+                    <Avatar
+                      name={first.authorName}
+                      src={first.authorAvatar}
+                      size={56}
+                      ring={unseen}
+                    />
+                    <span className="max-w-[64px] truncate text-[11px] text-text-2">
+                      {first.authorName.split(' ')[0]}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Feed Empty State vs Real Posts */}
+          {visiblePosts.length === 0 ? (
+            <div className="flex flex-col items-center justify-center gap-3 px-6 py-24 text-center">
+              <ImageIcon size={28} className="text-text-3" />
+              <p className="text-sm font-semibold text-white">Seu Feed está vazio</p>
+              <p className="max-w-xs text-xs leading-relaxed text-text-3">
+                Nenhuma publicação ainda. Tire uma foto, Boomerang ou vídeo para começar.
+              </p>
+              <button
+                type="button"
+                onClick={() => onOpenComposer('post')}
+                className="mt-1 rounded-full bg-white px-5 py-2.5 text-xs font-semibold text-black"
+              >
+                Criar Primeiro Post
+              </button>
+            </div>
+          ) : (
+            <div className="divide-y divide-white/[0.08]">
+              {visiblePosts.map((post) => {
+                const isMe = post.authorId === user.id;
+                const isLiked = post.likedByIds.includes(user.id);
+                const isSaved = post.savedByIds.includes(user.id);
+                const canDelete = isMe || user.role === 'owner';
+                const isAudioPlaying = playingPostId === post.id;
+                const shouldBlur = Boolean(
+                  user.settings?.blurSensitiveMedia &&
+                    !isMe &&
+                    !user.followingList.includes(post.authorId) &&
+                    !revealedPostIds.includes(post.id)
+                );
+
+                return (
+                  <article key={post.id} className="px-4 py-4">
+                    <div className="mb-3 flex items-center justify-between">
+                      <div className="flex min-w-0 items-center gap-3">
+                        <Avatar name={post.authorName} src={post.authorAvatar} size={38} />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-sm font-semibold text-text">
+                              {post.authorName}
+                            </span>
+                            <VerifiedBadge
+                              tier={post.authorBadgeTier}
+                              verified={post.authorVerified}
+                              isOfficial={post.isOfficial}
+                              size={14}
+                              holderHandle={post.authorHandle}
+                            />
+                            {isMe &&
+                              user.badges.slice(0, 2).map((b) => (
+                                <img
+                                  key={b.id}
+                                  src={b.dataUrl}
+                                  alt={b.label}
+                                  title={b.label}
+                                  className="h-4 w-4 object-contain"
+                                />
+                              ))}
+                          </div>
+                          <div className="text-xs text-text-3">
+                            {post.authorHandle} · {timeAgo(post.createdAt)}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="relative flex items-center gap-2">
+                        {post.kind === 'reel' && (
+                          <button
+                            onClick={() => {
+                              stopFeedAudio();
+                              onOpenReel(post.id);
+                            }}
+                            className="flex items-center gap-1 text-xs font-medium text-text-2 hover:text-text whitespace-nowrap shrink-0"
+                          >
+                            <Play size={12} fill="currentColor" />
+                            Ver Reel
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => setOpenMenuId((id) => (id === post.id ? null : post.id))}
+                          aria-label="Opções do post"
+                          className="flex h-8 w-8 items-center justify-center rounded-full text-text-3 hover:bg-white/5 hover:text-white"
+                        >
+                          <MoreHorizontal size={16} />
+                        </button>
+
+                        {openMenuId === post.id && (
+                          <div className="absolute right-0 top-9 z-30 w-44 overflow-hidden rounded-xl bg-surface-2 shadow-2xl hairline">
+                            {canDelete && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenMenuId(null);
+                                  onDeletePost(post.id);
+                                }}
+                                className="flex w-full items-center gap-2 px-3.5 py-2.5 text-left text-xs font-medium text-down hover:bg-white/5"
+                              >
+                                <Trash2 size={13} />
+                                Excluir
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenMenuId(null);
+                                onReport({
+                                  targetType: post.kind,
+                                  targetId: post.id,
+                                  targetUserId: post.authorId,
+                                  targetHandle: post.authorHandle,
+                                  contentPreview: post.caption || post.media?.name || 'Post',
+                                });
+                              }}
+                              className="flex w-full items-center gap-2 px-3.5 py-2.5 text-left text-xs font-medium text-white hover:bg-white/5"
+                            >
+                              <Flag size={13} />
+                              Denunciar
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {(post.caption || post.niche) && (
+                      <div className="mb-3 space-y-1.5">
+                        {post.niche && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMode('explore');
+                              setSelectedNiche(post.niche!);
+                            }}
+                            className="inline-flex items-center rounded-full bg-surface-2 px-2.5 py-0.5 text-[10px] font-semibold text-up hairline hover:bg-surface-3"
+                          >
+                            {post.niche}
+                          </button>
+                        )}
+                        {post.caption && (
+                          <p className="text-[14px] leading-relaxed text-text">{post.caption}</p>
+                        )}
+                      </div>
+                    )}
+
+                    {post.media && (
+                      <div
+                        className="relative mb-3 cursor-pointer overflow-hidden rounded-2xl bg-black hairline"
+                        onClick={() => {
+                          if (shouldBlur) {
+                            setRevealedPostIds((prev) => [...prev, post.id]);
+                            return;
+                          }
+                          stopFeedAudio();
+                          if (post.kind === 'reel') onOpenReel(post.id);
+                          else onOpenPhotoPost(post);
+                        }}
+                      >
+                        <div className={shouldBlur ? 'blur-xl scale-105 transition' : 'transition'}>
+                          {post.media.kind === 'video' ? (
+                            <div className="relative aspect-[9/12] max-h-[420px] w-full overflow-hidden bg-black">
+                              <video
+                                src={post.media.dataUrl}
+                                poster={post.media.posterUrl}
+                                autoPlay
+                                loop
+                                muted
+                                playsInline
+                                className="h-full w-full object-cover"
+                              />
+                              {post.media.textOverlays?.map((ov) => (
+                                <span
+                                  key={ov.id}
+                                  style={{ left: `${ov.x}%`, top: `${ov.y}%`, color: ov.color }}
+                                  className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-lg bg-black/50 px-2.5 py-1 text-sm font-bold shadow"
+                                >
+                                  {ov.text}
+                                </span>
+                              ))}
+                              <div className="pointer-events-none absolute right-3 top-3 flex h-8 w-8 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm">
+                                <Play size={14} fill="currentColor" />
+                              </div>
+                            </div>
+                          ) : (
+                            <img
+                              src={post.media.dataUrl}
+                              alt={post.caption || 'Imagem do post'}
+                              referrerPolicy="no-referrer"
+                              className="max-h-[420px] w-full object-cover"
+                            />
+                          )}
+                        </div>
+
+                        {shouldBlur && (
+                          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-1.5 bg-black/55 text-center">
+                            <EyeOff size={20} className="text-white" />
+                            <span className="text-xs font-semibold text-white">
+                              Mídia protegida (conta não seguida)
+                            </span>
+                            <span className="text-[11px] text-text-2">Toque para revelar</span>
+                          </div>
+                        )}
+
+                        {post.music && post.kind === 'post' && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              togglePostAudio(post);
+                            }}
+                            aria-label={isAudioPlaying ? 'Silenciar música do post' : 'Tocar música do post'}
+                            className="absolute bottom-3 left-3 right-3 flex items-center justify-between gap-2 rounded-xl bg-black/75 px-3 py-1.5 text-left backdrop-blur-md hairline"
+                          >
+                            <span className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium text-white">
+                              <Music2 size={12} className="shrink-0 text-up" />
+                              <span className="truncate">
+                                ♪ {post.music.title} — {post.music.artist}
+                              </span>
+                            </span>
+                            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white/15 text-white">
+                              {isAudioPlaying ? <Volume2 size={12} /> : <VolumeX size={12} />}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between pt-1 text-text-2">
+                      <div className="flex items-center gap-5">
+                        <button
+                          onClick={() => onToggleLike(post.id)}
+                          className={`flex min-h-[36px] items-center gap-1.5 text-xs tabular-nums transition ${
+                            isLiked ? 'text-down' : 'hover:text-text'
+                          }`}
+                        >
+                          <Heart size={18} fill={isLiked ? 'currentColor' : 'none'} />
+                          <span>{formatCount(post.likes)}</span>
+                        </button>
+
+                        <button
+                          onClick={() => onOpenComments(post)}
+                          className="flex min-h-[36px] items-center gap-1.5 text-xs tabular-nums transition hover:text-text"
+                        >
+                          <MessageCircle size={18} />
+                          <span>{formatCount(post.comments.length)}</span>
+                        </button>
+
+                        <button
+                          onClick={() => {
+                            if (navigator.clipboard) {
+                              void navigator.clipboard.writeText(window.location.href);
+                            }
+                          }}
+                          aria-label="Compartilhar post"
+                          className="flex min-h-[36px] items-center gap-1.5 text-xs transition hover:text-text"
+                        >
+                          <Share2 size={17} />
+                        </button>
+                      </div>
+
+                      <button
+                        onClick={() => onToggleSave(post.id)}
+                        aria-label="Salvar post"
+                        className={`flex min-h-[36px] min-w-[36px] items-center justify-center transition ${
+                          isSaved ? 'text-white' : 'text-text-2 hover:text-text'
+                        }`}
+                      >
+                        <Bookmark size={18} fill={isSaved ? 'currentColor' : 'none'} />
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </>
+      )}
+
+      <UserProfileSheet
+        open={Boolean(inspectingAccount)}
+        onClose={() => setInspectingAccountId(null)}
+        account={inspectingAccount}
+        currentUser={user}
+        accounts={mergedAccounts}
+        posts={posts}
+        onToggleFollow={onToggleFollow}
+        onStartDirectChat={onStartDirectChat}
+        onOpenPhotoPost={onOpenPhotoPost}
+        onOpenReel={onOpenReel}
+        onSelectAccount={(acct) => setInspectingAccountId(acct.id)}
+      />
+    </div>
+  );
+}

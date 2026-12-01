@@ -1,0 +1,940 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  BellOff,
+  Film,
+  Image as ImageIcon,
+  Info,
+  Music2,
+  Pause,
+  Phone,
+  Play,
+  Plus,
+  Search,
+  Send,
+  Trash2,
+  Users,
+  Video,
+  X,
+} from 'lucide-react';
+import {
+  canSendDirectMessage,
+  createChatThread,
+  createGroupThread,
+  deleteChatNote,
+  getBrandName,
+  OFFICIAL_AVATAR,
+  prepareFile,
+  upsertChatNote,
+  type AuthUser,
+  type ChatNote,
+  type ChatThread,
+  type CommunityRequest,
+  type MusicTrack,
+} from '@/store';
+import { Avatar } from '@/components/Avatar';
+import { Sheet } from '@/components/Sheet';
+import { VerifiedBadge } from '@/components/VerifiedBadge';
+import { OfficialChannelView } from '@/components/OfficialChannelView';
+import { ChatDetailsSheet } from '@/components/ChatDetailsSheet';
+import { MusicPickerSheet } from '@/components/MusicPickerSheet';
+import { PLATFORM_META, PlatformIcon } from '@/components/BrandIcons';
+import type { ConnectionPlatform } from '@/store';
+import type { ActiveCallSession } from '@/components/CallOverlay';
+import type { ReportTarget } from '@/components/ReportModal';
+import { ambientPlayer } from '@/utils/audio';
+import { formatDuration, timeAgo } from '@/utils/format';
+
+interface ChatViewProps {
+  user: AuthUser;
+  accounts: AuthUser[];
+  chats: ChatThread[];
+  chatNotes: ChatNote[];
+  requests: CommunityRequest[];
+  onSendMessage: (chatId: string, text: string, media?: Awaited<ReturnType<typeof prepareFile>>) => void;
+  onMarkRead: (chatId: string) => void;
+  onStartCall: (call: ActiveCallSession) => void;
+  onOpenWatchParty: (roomId: string, title: string, initialVideoUrl?: string) => void;
+  onChatsChanged: () => void;
+  onRequestsChanged: () => void;
+  onReport: (target: ReportTarget) => void;
+  initialChatId?: string | null;
+}
+
+function getPeerLiveActivity(peer: AuthUser | undefined, nowMs: number): {
+  kind: 'spotify' | 'game';
+  platform: ConnectionPlatform;
+  label: string;
+} | null {
+  if (!peer || peer.settings?.showActivityStatus === false) return null;
+  const spotifyConn = peer.connections?.find((c) => c.platform === 'spotify');
+  if (spotifyConn?.connected && peer.spotifyActivity?.active && peer.spotifyActivity?.title) {
+    return {
+      kind: 'spotify',
+      platform: 'spotify',
+      label: `Ouvindo ${peer.spotifyActivity.title} — ${peer.spotifyActivity.artist}`,
+    };
+  }
+  const activeGame = peer.connections?.find(
+    (c) => c.platform !== 'spotify' && c.connected && c.playingNow && c.currentGame?.trim()
+  );
+  if (activeGame && activeGame.currentGame) {
+    const elapsedSec = activeGame.startedAt
+      ? Math.max(0, Math.floor((nowMs - activeGame.startedAt) / 1000))
+      : 0;
+    const meta = PLATFORM_META[activeGame.platform];
+    return {
+      kind: 'game',
+      platform: activeGame.platform,
+      label: `Jogando ${activeGame.currentGame} (${meta.label}) · ${formatDuration(elapsedSec)}`,
+    };
+  }
+  return null;
+}
+
+export function ChatView({
+  user,
+  accounts,
+  chats,
+  chatNotes,
+  requests,
+  onSendMessage,
+  onMarkRead,
+  onStartCall,
+  onOpenWatchParty,
+  onChatsChanged,
+  onRequestsChanged,
+  onReport,
+  initialChatId = null,
+}: ChatViewProps) {
+  const [selectedId, setSelectedId] = useState<string | null>(initialChatId);
+  const [query, setQuery] = useState('');
+  const [draft, setDraft] = useState('');
+  const [newChatOpen, setNewChatOpen] = useState(false);
+  const [groupTitle, setGroupTitle] = useState('');
+  const [groupMembers, setGroupMembers] = useState<string[]>([]);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+
+  // Chat Note states
+  const myNote = chatNotes.find((n) => n.userId === user.id) || null;
+  const [noteComposerOpen, setNoteComposerOpen] = useState(false);
+  const [noteText, setNoteText] = useState('');
+  const [noteMusic, setNoteMusic] = useState<MusicTrack | undefined>(undefined);
+  const [noteMusicPickerOpen, setNoteMusicPickerOpen] = useState(false);
+  const [viewingNote, setViewingNote] = useState<ChatNote | null>(null);
+  const [notePlaying, setNotePlaying] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const fileRef = useRef<HTMLInputElement>(null);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  const activeThread = chats.find((c) => c.id === selectedId) || null;
+  const otherAccounts = accounts.filter((a) => a.id !== user.id && !a.suspended);
+
+  useEffect(() => {
+    if (initialChatId) setSelectedId(initialChatId);
+  }, [initialChatId]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [activeThread?.messages.length]);
+
+  const stopNoteAudio = () => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.currentTime = 0;
+    }
+    ambientPlayer.stop();
+    setNotePlaying(false);
+  };
+
+  useEffect(() => {
+    if (!viewingNote) {
+      stopNoteAudio();
+    }
+  }, [viewingNote]);
+
+  useEffect(() => {
+    return () => stopNoteAudio();
+  }, []);
+
+  const startNoteMusic = (track: MusicTrack) => {
+    stopNoteAudio();
+    setNotePlaying(true);
+    if (track.previewUrl) {
+      if (!audioRef.current) audioRef.current = new Audio();
+      const audio = audioRef.current;
+      const startAt = track.startSec ?? 0;
+      const endAt = startAt + (track.durationSec || 30);
+      audio.src = track.previewUrl;
+      audio.currentTime = startAt;
+      audio.ontimeupdate = () => {
+        if (audio.currentTime >= endAt) {
+          audio.currentTime = startAt;
+        }
+      };
+      audio.onended = () => {
+        audio.currentTime = startAt;
+        void audio.play().catch(() => setNotePlaying(false));
+      };
+      void audio.play().catch(() => ambientPlayer.start('bio'));
+    } else {
+      ambientPlayer.start('bio');
+    }
+  };
+
+  const openNoteViewer = (note: ChatNote) => {
+    setViewingNote(note);
+    if (note.music && user.settings?.autoPlayNotesMusic !== false) {
+      startNoteMusic(note.music);
+    } else {
+      stopNoteAudio();
+    }
+  };
+
+  const toggleNoteMusic = (track: MusicTrack) => {
+    if (notePlaying) {
+      stopNoteAudio();
+      return;
+    }
+    startNoteMusic(track);
+  };
+
+  const openNoteComposer = () => {
+    setNoteText(myNote?.text || '');
+    setNoteMusic(myNote?.music);
+    setNoteComposerOpen(true);
+  };
+
+  const saveMyNote = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!noteText.trim() && !noteMusic) return;
+    upsertChatNote({
+      userId: user.id,
+      handle: user.handle,
+      name: user.name,
+      avatar: user.avatar,
+      text: noteText.trim(),
+      music: noteMusic,
+      updatedAt: Date.now(),
+    });
+    setNoteComposerOpen(false);
+    onChatsChanged();
+  };
+
+  const openThread = (chat: ChatThread) => {
+    setSelectedId(chat.id);
+    if (chat.unread > 0) onMarkRead(chat.id);
+  };
+
+  const submitText = () => {
+    if (!activeThread || !draft.trim() || activeThread.blocked) return;
+    onSendMessage(activeThread.id, draft.trim());
+    setDraft('');
+  };
+
+  const onAttachFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !activeThread || activeThread.blocked) return;
+    const media = await prepareFile(file);
+    onSendMessage(activeThread.id, '', media);
+    if (fileRef.current) fileRef.current.value = '';
+  };
+
+  // Pinned Official channel view
+  if (activeThread?.isOfficial) {
+    return (
+      <OfficialChannelView
+        user={user}
+        requests={requests}
+        onBack={() => setSelectedId(null)}
+        onLaunchWatchParty={(videoUrl, title) =>
+          onOpenWatchParty(activeThread.id, title || `Cinema Oficial ${getBrandName()}`, videoUrl)
+        }
+        onRequestsChanged={onRequestsChanged}
+      />
+    );
+  }
+
+  const filteredChats = chats.filter((c) => {
+    const displayName = c.customNickname || c.peerName;
+    return (
+      displayName.toLowerCase().includes(query.toLowerCase()) ||
+      c.peerHandle.toLowerCase().includes(query.toLowerCase())
+    );
+  });
+
+  const activePeer =
+    activeThread && !activeThread.isGroup
+      ? accounts.find((a) => a.id === activeThread.peerId)
+      : undefined;
+  const activePeerLive = getPeerLiveActivity(activePeer, nowMs);
+
+  const otherNotes = chatNotes.filter((n) => n.userId !== user.id);
+
+  return (
+    <div className="relative flex min-h-[calc(100dvh-64px)] flex-col pb-20">
+      {activeThread ? (
+        <div className="flex flex-1 flex-col">
+          <header className="sticky top-0 z-20 flex h-14 items-center justify-between bg-[#0B0B0D]/95 px-2.5 backdrop-blur-md hairline-b">
+            <div className="flex min-w-0 items-center gap-2">
+              <button
+                onClick={() => setSelectedId(null)}
+                aria-label="Voltar às mensagens"
+                className="flex h-10 w-10 items-center justify-center rounded-full text-text-2 hover:bg-white/5 hover:text-text"
+              >
+                <ArrowLeft size={20} />
+              </button>
+              <Avatar
+                name={activeThread.customNickname || activeThread.peerName}
+                src={activeThread.peerAvatar}
+                size={34}
+              />
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="truncate text-sm font-semibold text-text">
+                    {activeThread.customNickname || activeThread.peerName}
+                  </span>
+                  {activePeer && (
+                    <VerifiedBadge
+                      tier={activePeer.badgeTier}
+                      verified={activePeer.verified}
+                      isOfficial={activePeer.isOfficial}
+                      size={13}
+                      holderHandle={activePeer.handle}
+                    />
+                  )}
+                  {activeThread.muted && <BellOff size={12} className="shrink-0 text-text-3" />}
+                </div>
+                <div className="truncate text-[11px] text-text-3">
+                  {activeThread.blocked
+                    ? 'Bloqueado'
+                    : activePeerLive
+                      ? activePeerLive.label
+                      : activeThread.statusText}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-0.5">
+              {/* Watch Together Cinema Room icon */}
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenWatchParty(
+                    activeThread.id,
+                    activeThread.customNickname || activeThread.peerName
+                  )
+                }
+                aria-label="Sala de Cinema Watch Party"
+                title="Assistir Juntos"
+                className="flex h-9 w-9 items-center justify-center rounded-full text-up hover:bg-white/5"
+              >
+                <Film size={18} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  onStartCall({
+                    peerName: activeThread.customNickname || activeThread.peerName,
+                    peerAvatar: activeThread.peerAvatar,
+                    video: false,
+                  })
+                }
+                aria-label="Iniciar chamada de voz"
+                className="flex h-9 w-9 items-center justify-center rounded-full text-text-2 hover:bg-white/5 hover:text-white"
+              >
+                <Phone size={17} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  onStartCall({
+                    peerName: activeThread.customNickname || activeThread.peerName,
+                    peerAvatar: activeThread.peerAvatar,
+                    video: true,
+                  })
+                }
+                aria-label="Iniciar chamada de vídeo"
+                className="flex h-9 w-9 items-center justify-center rounded-full text-text-2 hover:bg-white/5 hover:text-white"
+              >
+                <Video size={18} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setDetailsOpen(true)}
+                aria-label="Detalhes do chat"
+                className="flex h-9 w-9 items-center justify-center rounded-full text-text-2 hover:bg-white/5 hover:text-white"
+              >
+                <Info size={17} />
+              </button>
+            </div>
+          </header>
+
+          {/* Live Discord Activity Banner inside DM if active */}
+          {activePeerLive && !activeThread.blocked && (
+            <div className="flex items-center gap-2 bg-surface-1 px-4 py-2 text-xs text-up hairline-b">
+              <PlatformIcon platform={activePeerLive.platform} size={14} className="shrink-0" />
+              <span className="truncate font-medium">{activePeerLive.label}</span>
+            </div>
+          )}
+
+          {/* Messages */}
+          <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
+            {activeThread.messages.length === 0 && (
+              <p className="py-12 text-center text-xs text-text-3">
+                Diga olá ou toque no ícone de cinema acima para iniciar uma Watch Party.
+              </p>
+            )}
+            {activeThread.messages.map((msg) => {
+              const mine = msg.senderId === user.id;
+              return (
+                <div key={msg.id} className={`flex flex-col ${mine ? 'items-end' : 'items-start'}`}>
+                  <div
+                    className={`max-w-[78%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${
+                      mine ? 'bg-white text-black' : 'bg-surface-2 text-text hairline'
+                    }`}
+                  >
+                    {msg.media && (
+                      <div className="mb-2 overflow-hidden rounded-xl bg-black">
+                        {msg.media.kind === 'video' ? (
+                          <video src={msg.media.dataUrl} controls className="max-h-56 w-full object-contain" />
+                        ) : (
+                          <img src={msg.media.dataUrl} alt="Anexo" className="max-h-56 w-full object-cover" />
+                        )}
+                      </div>
+                    )}
+                    {msg.text && <p>{msg.text}</p>}
+                  </div>
+                  <span className="mt-1 px-1 text-[10px] text-text-3">{timeAgo(msg.createdAt)}</span>
+                </div>
+              );
+            })}
+            <div ref={messagesEndRef} />
+          </div>
+
+          {activeThread.blocked ? (
+            <div className="bg-surface-1 px-4 py-3 text-center text-xs text-down hairline-t">
+              Você bloqueou este contato. Abra Detalhes do chat para desbloquear.
+            </div>
+          ) : (
+            <div className="sticky bottom-16 z-20 flex items-center gap-2 bg-[#0B0B0D]/95 px-3 py-2.5 backdrop-blur-md hairline-t">
+              <button
+                onClick={() => fileRef.current?.click()}
+                aria-label="Anexar foto ou vídeo"
+                className="flex h-10 w-10 items-center justify-center rounded-full bg-surface-2 text-text-2 hover:text-text"
+              >
+                <ImageIcon size={18} />
+              </button>
+              <input ref={fileRef} type="file" accept="image/*,video/*" className="hidden" onChange={onAttachFile} />
+              <input
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && submitText()}
+                placeholder="Mensagem…"
+                className="flex-1 rounded-full bg-surface-2 px-4 py-2.5 text-sm text-text outline-none placeholder:text-text-3"
+              />
+              <button
+                onClick={submitText}
+                disabled={!draft.trim()}
+                aria-label="Enviar mensagem"
+                className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-black disabled:opacity-30"
+              >
+                <Send size={17} />
+              </button>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div>
+          <header className="sticky top-0 z-20 bg-[#0B0B0D]/90 px-4 pt-3.5 pb-3 backdrop-blur-md hairline-b">
+            <div className="flex items-center justify-between">
+              <h1 className="text-lg font-bold tracking-tight text-white">Comunidades & DMs</h1>
+              <button
+                type="button"
+                onClick={() => setNewChatOpen(true)}
+                className="flex min-h-[36px] items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-black whitespace-nowrap shrink-0"
+              >
+                <Plus size={14} />
+                Novo Chat
+              </button>
+            </div>
+
+            <div className="mt-2.5 flex items-center gap-2 rounded-xl bg-surface-1 px-3 py-2 hairline">
+              <Search size={15} className="text-text-3" />
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Buscar canais, DMs ou grupos…"
+                className="w-full bg-transparent text-sm text-text outline-none placeholder:text-text-3"
+              />
+            </div>
+          </header>
+
+          {/* Instagram-Style Chat Notes Row */}
+          <div className="no-scrollbar flex items-start gap-4 overflow-x-auto px-4 py-3.5 hairline-b">
+            <div className="flex w-16 shrink-0 flex-col items-center gap-1.5">
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => (myNote ? openNoteViewer(myNote) : openNoteComposer())}
+                  className="flex flex-col items-center"
+                >
+                  <div className="mb-1 flex min-h-[26px] max-w-[74px] items-center gap-1 rounded-xl bg-surface-2 px-2 py-1 text-[10px] leading-tight text-text-2 hairline">
+                    {myNote?.music && <Music2 size={10} className="shrink-0 text-up" />}
+                    <span className="truncate">
+                      {myNote ? myNote.text || myNote.music?.title : 'Nota…'}
+                    </span>
+                  </div>
+                  <Avatar name={user.name} src={user.avatar} size={48} ring={Boolean(myNote)} />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Editar sua nota"
+                  onClick={() => openNoteComposer()}
+                  className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-white text-black ring-2 ring-[#0B0B0D]"
+                >
+                  <Plus size={12} strokeWidth={2.6} />
+                </button>
+              </div>
+              <span className="max-w-full truncate text-[11px] text-text-2">Sua nota</span>
+            </div>
+
+            {otherNotes.map((note) => (
+              <button
+                key={note.userId}
+                type="button"
+                onClick={() => openNoteViewer(note)}
+                className="flex w-16 shrink-0 flex-col items-center gap-1.5"
+              >
+                <div className="flex flex-col items-center">
+                  <div className="mb-1 flex min-h-[26px] max-w-[74px] items-center gap-1 rounded-xl bg-surface-2 px-2 py-1 text-[10px] leading-tight text-white hairline">
+                    {note.music && <Music2 size={10} className="shrink-0 text-up" />}
+                    <span className="truncate">{note.text || note.music?.title}</span>
+                  </div>
+                  <Avatar name={note.name} src={note.avatar} size={48} ring />
+                </div>
+                <span className="max-w-full truncate text-[11px] text-text-2">{note.name}</span>
+              </button>
+            ))}
+          </div>
+
+          <div className="divide-y divide-white/[0.06]">
+            {filteredChats.map((chat) => {
+              const last = chat.messages[chat.messages.length - 1];
+              const displayName = chat.customNickname || chat.peerName;
+              const peerAcct = !chat.isGroup
+                ? accounts.find((a) => a.id === chat.peerId)
+                : undefined;
+              const peerLive = getPeerLiveActivity(peerAcct, nowMs);
+
+              return (
+                <div
+                  key={chat.id}
+                  className="flex items-center justify-between gap-3 px-4 py-3.5 transition hover:bg-surface-1/60"
+                >
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => openThread(chat)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        openThread(chat);
+                      }
+                    }}
+                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left"
+                  >
+                    <div className="relative shrink-0">
+                      <Avatar
+                        name={displayName}
+                        src={chat.isOfficial ? OFFICIAL_AVATAR : chat.peerAvatar}
+                        size={48}
+                        ring={chat.isOfficial}
+                      />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate text-sm font-semibold text-text">
+                            {displayName}
+                          </span>
+                          {(chat.isOfficial || peerAcct) && (
+                            <VerifiedBadge
+                              tier={chat.isOfficial ? 'platinum' : peerAcct?.badgeTier}
+                              verified={chat.isOfficial || peerAcct?.verified}
+                              isOfficial={chat.isOfficial}
+                              size={14}
+                              holderHandle={chat.peerHandle}
+                            />
+                          )}
+                          {chat.muted && <BellOff size={12} className="shrink-0 text-text-3" />}
+                        </div>
+                        {last && (
+                          <span className="shrink-0 text-[11px] text-text-3">{timeAgo(last.createdAt)}</span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 flex items-center justify-between gap-2">
+                        <p className={`truncate text-xs ${peerLive && !last ? 'text-up' : 'text-text-2'}`}>
+                          {last?.text ||
+                            (last?.media
+                              ? 'Anexo de mídia enviado'
+                              : peerLive
+                                ? peerLive.label
+                                : chat.statusText)}
+                        </p>
+                        {chat.unread > 0 && (
+                          <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-white px-1.5 text-[11px] font-semibold text-black tabular-nums">
+                            {chat.unread}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {!chat.isOfficial && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenWatchParty(chat.id, displayName)}
+                      aria-label={`Assistir juntos com ${displayName}`}
+                      title="Assistir Juntos"
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-surface-2 text-up hover:bg-surface-3"
+                    >
+                      <Film size={16} />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+            {filteredChats.length === 0 && (
+              <div className="px-6 py-12 text-center text-xs text-text-3">
+                {query.trim()
+                  ? `Nenhuma conversa encontrada para "${query}".`
+                  : 'Nenhuma conversa iniciada ainda. Toque em Novo Chat para conversar.'}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* New DM / Group Sheet */}
+      <Sheet open={newChatOpen} onClose={() => setNewChatOpen(false)} title="Iniciar Chat ou Grupo">
+        <div className="space-y-4 p-4 pb-8">
+          <div className="space-y-2 rounded-2xl bg-surface-2 p-3.5 hairline">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+              <Users size={14} />
+              Criar Grupo Watch Party
+            </div>
+            <input
+              value={groupTitle}
+              onChange={(e) => setGroupTitle(e.target.value)}
+              placeholder="Nome do grupo (ex: Cinema de Sexta)"
+              className="w-full rounded-xl bg-surface-3 px-3 py-2 text-xs text-white outline-none placeholder:text-text-3"
+            />
+            {otherAccounts.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {otherAccounts.map((a) => {
+                  const selected = groupMembers.includes(a.id);
+                  return (
+                    <button
+                      key={a.id}
+                      type="button"
+                      onClick={() =>
+                        setGroupMembers((prev) =>
+                          prev.includes(a.id) ? prev.filter((id) => id !== a.id) : [...prev, a.id]
+                        )
+                      }
+                      className={`rounded-full px-2.5 py-1 text-[11px] font-medium ${
+                        selected ? 'bg-white text-black' : 'bg-surface-3 text-text-2'
+                      }`}
+                    >
+                      {a.handle}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                const group = createGroupThread({
+                  currentUserId: user.id,
+                  title: groupTitle || 'Sala de Cinema',
+                  memberIds: groupMembers,
+                });
+                setGroupTitle('');
+                setGroupMembers([]);
+                setNewChatOpen(false);
+                onChatsChanged();
+                setSelectedId(group.id);
+              }}
+              className="w-full rounded-full bg-white py-2.5 text-xs font-semibold text-black"
+            >
+              Criar Sala em Grupo
+            </button>
+          </div>
+
+          <div className="space-y-2">
+            <div className="text-xs font-semibold text-text-2">Mensagem Direta para Contas</div>
+            {otherAccounts.length === 0 ? (
+              <p className="py-4 text-xs text-text-3">
+                Nenhuma outra conta encontrada no momento.
+              </p>
+            ) : (
+              otherAccounts.map((peer) => {
+                const dmCheck = canSendDirectMessage(user, peer);
+                const startDirectChat = () => {
+                  if (!dmCheck.allowed) return;
+                  const thread = createChatThread({ currentUserId: user.id, peer });
+                  setNewChatOpen(false);
+                  onChatsChanged();
+                  setSelectedId(thread.id);
+                };
+                return (
+                  <div
+                    key={peer.id}
+                    role="button"
+                    tabIndex={0}
+                    onClick={startDirectChat}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        startDirectChat();
+                      }
+                    }}
+                    className={`flex w-full items-center justify-between gap-3 rounded-2xl bg-surface-2 px-3.5 py-2.5 text-left hairline ${
+                      dmCheck.allowed ? 'cursor-pointer hover:bg-surface-3' : 'opacity-55 cursor-not-allowed'
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <Avatar name={peer.name} src={peer.avatar} size={36} />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-sm font-semibold text-white">{peer.name}</span>
+                          <VerifiedBadge
+                            tier={peer.badgeTier}
+                            verified={peer.verified}
+                            isOfficial={peer.isOfficial}
+                            size={13}
+                            holderHandle={peer.handle}
+                          />
+                        </div>
+                        <div className="truncate text-xs text-text-3">
+                          {dmCheck.allowed ? peer.handle : dmCheck.reason || 'DMs restritas'}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      </Sheet>
+
+      {/* Chat Note Composer Sheet */}
+      <Sheet open={noteComposerOpen} onClose={() => setNoteComposerOpen(false)} title="Deixar uma Nota">
+        <form onSubmit={saveMyNote} className="space-y-4 p-4 pb-8">
+          <div className="flex flex-col items-center gap-2 pt-2">
+            <Avatar name={user.name} src={user.avatar} size={64} ring />
+            <span className="text-xs text-text-3">{user.handle}</span>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-text-2">Texto da nota</label>
+            <input
+              value={noteText}
+              onChange={(e) => setNoteText(e.target.value)}
+              maxLength={60}
+              placeholder="Compartilhe um pensamento…"
+              className="w-full rounded-xl bg-surface-2 px-3.5 py-2.5 text-sm text-white outline-none hairline"
+            />
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-text-2">Música (trecho de 15s–30s)</span>
+              {noteMusic && (
+                <button
+                  type="button"
+                  onClick={() => setNoteMusic(undefined)}
+                  className="text-xs text-down hover:underline"
+                >
+                  Remover
+                </button>
+              )}
+            </div>
+
+            {noteMusic ? (
+              <div className="flex items-center justify-between gap-3 rounded-xl bg-surface-2 p-2.5 hairline">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <img
+                    src={noteMusic.cover}
+                    alt={noteMusic.title}
+                    referrerPolicy="no-referrer"
+                    className="h-10 w-10 rounded-lg object-cover"
+                  />
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-semibold text-white">{noteMusic.title}</div>
+                    <div className="truncate text-[11px] text-text-3">
+                      {noteMusic.artist} · {noteMusic.durationSec}s
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setNoteMusicPickerOpen(true)}
+                  className="rounded-lg bg-surface-3 px-2.5 py-1.5 text-[11px] font-medium text-white"
+                >
+                  Trocar
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setNoteMusicPickerOpen(true)}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-surface-2 py-3 text-xs font-medium text-white hairline hover:bg-surface-3"
+              >
+                <Music2 size={14} className="text-up" />
+                Pesquisar músicas
+              </button>
+            )}
+          </div>
+
+          <button
+            type="submit"
+            disabled={!noteText.trim() && !noteMusic}
+            className="min-h-[44px] w-full rounded-full bg-white py-2.5 text-sm font-semibold text-black disabled:opacity-40"
+          >
+            Compartilhar Nota
+          </button>
+        </form>
+      </Sheet>
+
+      {/* View Chat Note Modal */}
+      {viewingNote && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 px-4 backdrop-blur-sm">
+          <div className="w-full max-w-sm space-y-4 rounded-2xl bg-surface-1 p-5 hairline">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <Avatar name={viewingNote.name} src={viewingNote.avatar} size={38} ring />
+                <div>
+                  <div className="text-sm font-semibold text-white">{viewingNote.name}</div>
+                  <div className="text-xs text-text-3">{viewingNote.handle}</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewingNote(null)}
+                aria-label="Fechar nota"
+                className="text-text-3 hover:text-white"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {viewingNote.text && (
+              <p className="rounded-xl bg-surface-2 p-3.5 text-sm text-white hairline">
+                {viewingNote.text}
+              </p>
+            )}
+
+            {viewingNote.music && (
+              <div className="flex items-center justify-between gap-3 rounded-xl bg-surface-2 p-3 hairline">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <img
+                    src={viewingNote.music.cover}
+                    alt={viewingNote.music.title}
+                    referrerPolicy="no-referrer"
+                    className="h-11 w-11 shrink-0 rounded-lg object-cover"
+                  />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate text-xs font-semibold text-white">
+                        {viewingNote.music.title}
+                      </span>
+                      {notePlaying && (
+                        <span className="flex h-3 shrink-0 items-end gap-[2px]" aria-hidden="true">
+                          <span className="animate-eq-1 h-3 w-[2px] rounded-full bg-up" />
+                          <span className="animate-eq-2 h-3 w-[2px] rounded-full bg-up" />
+                          <span className="animate-eq-3 h-3 w-[2px] rounded-full bg-up" />
+                        </span>
+                      )}
+                    </div>
+                    <div className="truncate text-[11px] text-text-2">
+                      {viewingNote.music.artist} · {viewingNote.music.durationSec}s
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => toggleNoteMusic(viewingNote.music!)}
+                  aria-label={notePlaying ? 'Pausar música da nota' : 'Tocar música da nota'}
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white text-black"
+                >
+                  {notePlaying ? <Pause size={14} /> : <Play size={14} fill="currentColor" className="ml-0.5" />}
+                </button>
+              </div>
+            )}
+
+            {viewingNote.userId === user.id && (
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setViewingNote(null);
+                    openNoteComposer();
+                  }}
+                  className="flex-1 rounded-full bg-white py-2 text-xs font-semibold text-black"
+                >
+                  Editar Nota
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    deleteChatNote(user.id);
+                    setViewingNote(null);
+                    onChatsChanged();
+                  }}
+                  className="flex items-center justify-center gap-1 rounded-full bg-surface-2 px-4 py-2 text-xs font-medium text-down hairline hover:bg-down/15"
+                >
+                  <Trash2 size={13} />
+                  Excluir
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      <MusicPickerSheet
+        open={noteMusicPickerOpen}
+        onClose={() => setNoteMusicPickerOpen(false)}
+        onSelect={(track) => setNoteMusic(track)}
+        title="Adicionar Música à Nota"
+      />
+
+      <ChatDetailsSheet
+        open={detailsOpen}
+        onClose={() => setDetailsOpen(false)}
+        chat={activeThread}
+        onChanged={onChatsChanged}
+        onDeleted={() => {
+          setSelectedId(null);
+          onChatsChanged();
+        }}
+        onReport={onReport}
+      />
+    </div>
+  );
+}
+

@@ -1,0 +1,108 @@
+import type { AuthUser, Post } from '@/store';
+
+export function generateSalt(bytes = 16): string {
+  const arr = new Uint8Array(bytes);
+  crypto.getRandomValues(arr);
+  return Array.from(arr, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export async function sha256Hex(input: string): Promise<string> {
+  const data = new TextEncoder().encode(input);
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export async function hashSecret(secret: string, salt: string): Promise<string> {
+  return sha256Hex(`${salt}::synq-sec::${secret}`);
+}
+
+export function generateRecoveryCodes(count = 6): string[] {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const codes: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const bytes = new Uint8Array(8);
+    crypto.getRandomValues(bytes);
+    let raw = '';
+    for (let j = 0; j < 8; j++) {
+      raw += alphabet[bytes[j] % alphabet.length];
+    }
+    codes.push(`SYNQ-${raw.slice(0, 4)}-${raw.slice(4, 8)}`);
+  }
+  return codes;
+}
+
+export interface SecurityCheckItem {
+  id: string;
+  label: string;
+  passed: boolean;
+  points: number;
+}
+
+export function evaluateSecurityScore(user: AuthUser): {
+  score: number;
+  level: 'Básico' | 'Intermediário' | 'Blindado';
+  checks: SecurityCheckItem[];
+} {
+  const s = user.settings;
+  const sec = user.security;
+
+  const checks: SecurityCheckItem[] = [
+    {
+      id: 'exif',
+      label: 'Anti-OSINT EXIF Stripper ativo',
+      passed: s?.stripExifOnUpload !== false,
+      points: 20,
+    },
+    {
+      id: 'pin',
+      label: 'Bloqueio por PIN (App Lock)',
+      passed: Boolean(s?.appLockEnabled && sec?.pinHash),
+      points: 25,
+    },
+    {
+      id: 'passcode',
+      label: 'Senha de acesso da conta',
+      passed: Boolean(sec?.passcodeHash),
+      points: 20,
+    },
+    {
+      id: '2fa',
+      label: 'Códigos de recuperação 2FA',
+      passed: Boolean(s?.twoFactorEnabled && (sec?.recoveryCodesHashes?.length ?? 0) > 0),
+      points: 20,
+    },
+    {
+      id: 'links',
+      label: 'Confirmação de links externos',
+      passed: Boolean(s?.confirmExternalLinks),
+      points: 10,
+    },
+    {
+      id: 'privacy',
+      label: 'DMs restritas ou conta privada',
+      passed: Boolean(s?.privateAccount || (s?.allowDmsFrom && s.allowDmsFrom !== 'everyone')),
+      points: 5,
+    },
+  ];
+
+  const score = checks.reduce((acc, c) => acc + (c.passed ? c.points : 0), 0);
+  const level = score >= 80 ? 'Blindado' : score >= 45 ? 'Intermediário' : 'Básico';
+  return { score, level, checks };
+}
+
+export function buildSafeUserExport(user: AuthUser, posts: Post[]) {
+  const { security: _omitted, ...safeProfile } = user;
+  const userPosts = posts.filter((p) => p.authorId === user.id);
+  return {
+    exportedAt: new Date().toISOString(),
+    app: 'SYNQ',
+    profile: safeProfile,
+    securityStatus: {
+      hasPinLock: Boolean(user.security?.pinHash),
+      hasPasscode: Boolean(user.security?.passcodeHash),
+      twoFactorEnabled: Boolean(user.settings?.twoFactorEnabled),
+    },
+    postsCount: userPosts.length,
+    posts: userPosts,
+  };
+}

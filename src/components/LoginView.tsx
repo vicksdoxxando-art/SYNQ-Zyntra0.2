@@ -1,0 +1,543 @@
+import { useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Lock,
+  Mail,
+  UserCheck,
+} from 'lucide-react';
+import {
+  getAccounts,
+  getBrandName,
+  APP_LOGO,
+  upsertSyncedAccount,
+  type AuthUser,
+} from '@/store';
+import {
+  CloudAuthError,
+  cloudGhostLogin,
+  cloudLogin,
+  cloudRegister,
+  cloudRequestPasswordReset,
+} from '@/services/cloudSync';
+import { Avatar } from '@/components/Avatar';
+import { VerifiedBadge } from '@/components/VerifiedBadge';
+import { PWAInstallButton } from '@/components/PWAInstallButton';
+
+interface LoginViewProps {
+  onSuccess: (user: AuthUser) => void;
+}
+
+type AuthMode = 'login' | 'register' | 'forgot';
+
+function normalizeHandleInput(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/^@+/, '')
+    .replace(/[^a-z0-9._]/g, '');
+  return cleaned ? `@${cleaned}` : '';
+}
+
+export function LoginView({ onSuccess }: LoginViewProps) {
+  const [mode, setMode] = useState<AuthMode>('login');
+  const [name, setName] = useState('');
+  const [handle, setHandle] = useState('');
+  const [email, setEmail] = useState('');
+  const [identifier, setIdentifier] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [resetEmail, setResetEmail] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [errorCode, setErrorCode] = useState<string | undefined>(undefined);
+  const [infoMsg, setInfoMsg] = useState('');
+
+  const brandName = getBrandName();
+  const existingAccounts = getAccounts().filter((a) => !a.isOfficial && !a.isGhost);
+
+  const switchMode = (nextMode: AuthMode, prefillEmail?: string) => {
+    setMode(nextMode);
+    setError('');
+    setErrorCode(undefined);
+    setInfoMsg('');
+    if (prefillEmail) {
+      const clean = prefillEmail.trim();
+      if (nextMode === 'register') {
+        setEmail(clean);
+        if (!handle && clean.includes('@')) {
+          setHandle(`@${clean.split('@')[0].replace(/[^a-z0-9._]/gi, '').toLowerCase()}`);
+        }
+        if (!name && clean.includes('@')) {
+          setName(clean.split('@')[0]);
+        }
+      } else if (nextMode === 'login') {
+        setIdentifier(clean);
+      } else if (nextMode === 'forgot') {
+        setResetEmail(clean);
+      }
+    }
+  };
+
+  const openForgotFromLogin = () => {
+    const candidate = identifier.includes('@') && !identifier.startsWith('@') ? identifier.trim() : '';
+    switchMode('forgot', candidate);
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setErrorCode(undefined);
+    setInfoMsg('');
+
+    if (mode === 'forgot') {
+      const targetEmail = resetEmail.trim().toLowerCase();
+      if (!targetEmail || !targetEmail.includes('@')) {
+        setError('Informe um endereço de e-mail válido para receber o link de redefinição.');
+        return;
+      }
+      setLoading(true);
+      try {
+        const res = await cloudRequestPasswordReset(targetEmail);
+        setInfoMsg(res.message);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Não foi possível enviar o link de recuperação.');
+        if (err instanceof CloudAuthError) setErrorCode(err.code);
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
+    if (mode === 'login') {
+      if (!identifier.trim() || !password.trim()) {
+        setError('Informe seu e-mail (ou @usuário) e senha para entrar.');
+        return;
+      }
+      setLoading(true);
+      try {
+        const user = await cloudLogin({
+          identifier: identifier.trim(),
+          password: password.trim(),
+        });
+        const synced = upsertSyncedAccount(user);
+        onSuccess(synced);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Falha ao entrar na conta.');
+        if (err instanceof CloudAuthError) setErrorCode(err.code);
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
+    const cleanName = name.trim();
+    const normHandle = normalizeHandleInput(handle);
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanPass = password.trim();
+
+    if (!cleanName) {
+      setError('Informe seu nome de exibição.');
+      return;
+    }
+    if (!normHandle || normHandle.length < 3) {
+      setError('Escolha um @usuário com pelo menos 2 caracteres.');
+      return;
+    }
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setError('Informe um endereço de e-mail válido.');
+      return;
+    }
+    if (cleanPass.length < 6) {
+      setError('A senha precisa ter pelo menos 6 caracteres.');
+      return;
+    }
+    if (cleanPass !== confirmPassword.trim()) {
+      setError('As senhas digitadas não coincidem.');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const user = await cloudRegister({
+        name: cleanName,
+        handle: normHandle,
+        email: cleanEmail,
+        password: cleanPass,
+      });
+      const synced = upsertSyncedAccount(user);
+      onSuccess(synced);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Não foi possível criar a conta.');
+      if (err instanceof CloudAuthError) setErrorCode(err.code);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const enterWithGhostId = async () => {
+    setError('');
+    setErrorCode(undefined);
+    setInfoMsg('');
+    setLoading(true);
+    try {
+      const ghost = await cloudGhostLogin();
+      const synced = upsertSyncedAccount(ghost);
+      onSuccess(synced);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao iniciar sessão anônima.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleQuickFill = (acct: AuthUser) => {
+    switchMode('login', acct.email || acct.handle);
+    setPassword('');
+  };
+
+  const passwordValid = password.trim().length >= 6;
+  const passwordsMatch = password.trim().length > 0 && password.trim() === confirmPassword.trim();
+
+  return (
+    <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col justify-between bg-[#0B0B0D] px-6 py-8 text-text">
+      <div>
+        <div className="mb-6 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="h-12 w-12 overflow-hidden rounded-2xl bg-black hairline shadow-lg">
+              <img
+                src={APP_LOGO}
+                alt={`Logotipo ${brandName}`}
+                className="h-full w-full object-cover"
+              />
+            </div>
+            <div>
+              <span className="text-xl font-bold tracking-tight text-white">{brandName}</span>
+            </div>
+          </div>
+          <PWAInstallButton compact />
+        </div>
+
+        <h1 className="text-3xl font-bold tracking-tight text-white [text-wrap:balance]">
+          {mode === 'login'
+            ? `Entrar no ${brandName}`
+            : mode === 'register'
+              ? `Criar conta no ${brandName}`
+              : 'Recuperar senha'}
+        </h1>
+        <p className="mt-2 text-sm leading-relaxed text-text-2">
+          {mode === 'forgot'
+            ? 'Digite o e-mail da sua conta para receber um link seguro de redefinição de senha.'
+            : 'Sincronizado na nuvem entre PC, celular e APK em tempo real.'}
+        </p>
+
+        {mode !== 'forgot' ? (
+          <div className="mt-5 grid grid-cols-2 rounded-2xl bg-surface-1 p-1 hairline">
+            <button
+              type="button"
+              onClick={() => switchMode('login')}
+              className={`min-h-[40px] rounded-xl text-xs font-semibold transition ${
+                mode === 'login' ? 'bg-white text-black' : 'text-text-2 hover:text-white'
+              }`}
+            >
+              Entrar
+            </button>
+            <button
+              type="button"
+              onClick={() => switchMode('register')}
+              className={`min-h-[40px] rounded-xl text-xs font-semibold transition ${
+                mode === 'register' ? 'bg-white text-black' : 'text-text-2 hover:text-white'
+              }`}
+            >
+              Criar Conta
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => switchMode('login', resetEmail)}
+            className="mt-5 inline-flex items-center gap-1.5 text-xs font-semibold text-text-2 transition hover:text-white"
+          >
+            <ArrowLeft size={14} />
+            Voltar para Entrar
+          </button>
+        )}
+
+        {existingAccounts.length > 0 && mode === 'login' && (
+          <div className="mt-5 space-y-2">
+            <div className="text-xs font-medium text-text-2">Contas salvas neste aparelho</div>
+            <div className="space-y-2">
+              {existingAccounts.slice(0, 4).map((acct) => (
+                <button
+                  key={acct.id}
+                  type="button"
+                  onClick={() => handleQuickFill(acct)}
+                  className="flex w-full items-center justify-between rounded-2xl bg-surface-1 px-3.5 py-2.5 text-left hairline transition hover:bg-surface-2"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <Avatar name={acct.name} src={acct.avatar} size={36} />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-sm font-semibold text-white">
+                          {acct.name}
+                        </span>
+                        <VerifiedBadge
+                          tier={acct.badgeTier}
+                          verified={acct.verified}
+                          isOfficial={acct.isOfficial}
+                          size={14}
+                          holderHandle={acct.handle}
+                        />
+                      </div>
+                      <div className="truncate text-xs text-text-3">
+                        {acct.handle} {acct.suspended ? '· Suspensa' : ''}
+                      </div>
+                    </div>
+                  </div>
+                  <UserCheck size={16} className="shrink-0 text-text-2" />
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <form onSubmit={handleSubmit} className="mt-5 space-y-3.5">
+          {mode === 'forgot' ? (
+            <div>
+              <label className="mb-1 block text-xs font-medium text-text-2">
+                E-mail cadastrado
+              </label>
+              <div className="flex items-center gap-2 rounded-xl bg-surface-1 px-4 py-3 hairline focus-within:border-white/25">
+                <Mail size={15} className="shrink-0 text-text-3" />
+                <input
+                  type="email"
+                  value={resetEmail}
+                  onChange={(e) => setResetEmail(e.target.value)}
+                  placeholder="seu@email.com"
+                  autoComplete="email"
+                  className="w-full bg-transparent text-sm text-text outline-none"
+                />
+              </div>
+            </div>
+          ) : mode === 'login' ? (
+            <div>
+              <label className="mb-1 block text-xs font-medium text-text-2">
+                E-mail ou @usuário
+              </label>
+              <input
+                value={identifier}
+                onChange={(e) => setIdentifier(e.target.value)}
+                placeholder="seu@email.com ou @usuario"
+                autoComplete="username"
+                className="w-full rounded-xl bg-surface-1 px-4 py-3 text-sm text-text hairline outline-none focus:border-white/25"
+              />
+            </div>
+          ) : (
+            <>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-text-2">
+                  Nome de exibição
+                </label>
+                <input
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Como você quer aparecer"
+                  autoComplete="name"
+                  className="w-full rounded-xl bg-surface-1 px-4 py-3 text-sm text-text hairline outline-none focus:border-white/25"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-text-2">@usuário</label>
+                <input
+                  value={handle}
+                  onChange={(e) => setHandle(e.target.value)}
+                  onBlur={() => {
+                    if (handle.trim()) setHandle(normalizeHandleInput(handle));
+                  }}
+                  placeholder="@seuusuario"
+                  autoComplete="username"
+                  className="w-full rounded-xl bg-surface-1 px-4 py-3 text-sm text-text hairline outline-none focus:border-white/25"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-text-2">E-mail</label>
+                <input
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="voce@gmail.com"
+                  autoComplete="email"
+                  className="w-full rounded-xl bg-surface-1 px-4 py-3 text-sm text-text hairline outline-none focus:border-white/25"
+                />
+              </div>
+            </>
+          )}
+
+          {mode !== 'forgot' && (
+            <div>
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <label className="text-xs font-medium text-text-2">Senha</label>
+                {mode === 'login' && (
+                  <button
+                    type="button"
+                    onClick={openForgotFromLogin}
+                    className="text-xs font-medium text-text-2 underline-offset-4 transition hover:text-white hover:underline"
+                  >
+                    Esqueceu a senha?
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-2 rounded-xl bg-surface-1 px-4 py-3 hairline focus-within:border-white/25">
+                <Lock size={15} className="shrink-0 text-text-3" />
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={mode === 'register' ? 'Mínimo 6 caracteres' : '••••••••'}
+                  autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                  className="w-full bg-transparent text-sm text-text outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                  className="shrink-0 text-text-3 transition hover:text-white"
+                >
+                  {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {mode === 'register' && (
+            <>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-text-2">
+                  Confirmar senha
+                </label>
+                <div className="flex items-center gap-2 rounded-xl bg-surface-1 px-4 py-3 hairline focus-within:border-white/25">
+                  <Lock size={15} className="shrink-0 text-text-3" />
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Repita sua senha"
+                    autoComplete="new-password"
+                    className="w-full bg-transparent text-sm text-text outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-text-3">
+                <span className={`inline-flex items-center gap-1 ${passwordValid ? 'text-up' : ''}`}>
+                  <CheckCircle2 size={12} /> Mínimo 6 caracteres
+                </span>
+                <span className={`inline-flex items-center gap-1 ${passwordsMatch ? 'text-up' : ''}`}>
+                  <CheckCircle2 size={12} /> Senhas conferem
+                </span>
+              </div>
+            </>
+          )}
+
+          {error && (
+            <div className="rounded-2xl bg-down/10 px-3.5 py-2.5 text-xs leading-relaxed text-down hairline">
+              <p>{error}</p>
+              {mode === 'login' &&
+                (errorCode === 'ACCOUNT_NOT_FOUND' || errorCode === 'INVALID_CREDENTIALS') && (
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        switchMode(
+                          'register',
+                          identifier.includes('@') && !identifier.startsWith('@') ? identifier : ''
+                        )
+                      }
+                      className="rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-white/20"
+                    >
+                      Criar conta agora
+                    </button>
+                    <button
+                      type="button"
+                      onClick={openForgotFromLogin}
+                      className="rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-white/20"
+                    >
+                      Redefinir senha
+                    </button>
+                  </div>
+                )}
+              {mode === 'register' && errorCode === 'EMAIL_EXISTS' && (
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => switchMode('login', email)}
+                    className="rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-white/20"
+                  >
+                    Ir para Entrar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchMode('forgot', email)}
+                    className="rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-white/20"
+                  >
+                    Esqueceu a senha?
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {infoMsg && (
+            <div className="rounded-2xl bg-up/10 px-3.5 py-2.5 text-xs leading-relaxed text-up hairline">
+              {infoMsg}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={loading}
+            className="mt-2 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-full bg-white py-3 text-sm font-semibold text-black transition active:scale-[0.99] disabled:opacity-50"
+          >
+            {loading ? (
+              'Conectando…'
+            ) : mode === 'login' ? (
+              <>
+                Entrar na Conta
+                <ArrowRight size={16} />
+              </>
+            ) : mode === 'register' ? (
+              <>
+                Criar Conta na Nuvem
+                <ArrowRight size={16} />
+              </>
+            ) : (
+              <>
+                Enviar link de recuperação
+                <KeyRound size={16} />
+              </>
+            )}
+          </button>
+        </form>
+      </div>
+
+      <div className="space-y-2.5 pt-6">
+        <button
+          type="button"
+          disabled={loading}
+          onClick={enterWithGhostId}
+          className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-surface-2 py-2.5 text-xs font-semibold text-white hairline transition hover:bg-surface-3 disabled:opacity-50"
+        >
+          <EyeOff size={14} className="text-up" />
+          Entrar com ID Fantasma Anônimo
+        </button>
+      </div>
+    </div>
+  );
+}

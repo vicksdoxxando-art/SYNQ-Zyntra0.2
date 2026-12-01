@@ -1,0 +1,391 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  Bookmark,
+  Film,
+  Flag,
+  Heart,
+  MessageCircle,
+  Music2,
+  Pause,
+  Play,
+  Plus,
+  Share2,
+  Trash2,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import type { AuthUser, Post } from '@/store';
+import { Avatar } from '@/components/Avatar';
+import { VerifiedBadge } from '@/components/VerifiedBadge';
+import { formatCount } from '@/utils/format';
+import { ambientPlayer } from '@/utils/audio';
+import type { ReportTarget } from '@/components/ReportModal';
+
+interface ReelsViewProps {
+  user: AuthUser;
+  reels: Post[];
+  initialReelId?: string | null;
+  onToggleLike: (postId: string) => void;
+  onToggleSave: (postId: string) => void;
+  onOpenComments: (post: Post) => void;
+  onOpenComposer: () => void;
+  onDeletePost: (postId: string) => void;
+  onReport: (target: ReportTarget) => void;
+}
+
+interface ReelCardProps {
+  reel: Post;
+  user: AuthUser;
+  isActive: boolean;
+  muted: boolean;
+  onToggleMute: () => void;
+  onToggleLike: () => void;
+  onToggleSave: () => void;
+  onOpenComments: () => void;
+  onDelete: () => void;
+  onReport: () => void;
+}
+
+function ReelCard({
+  reel,
+  user,
+  isActive,
+  muted,
+  onToggleMute,
+  onToggleLike,
+  onToggleSave,
+  onOpenComments,
+  onDelete,
+  onReport,
+}: ReelCardProps) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const musicAudioRef = useRef<HTMLAudioElement | null>(null);
+  const [paused, setPaused] = useState(() => user.settings?.autoPlayReels === false);
+
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    if (isActive && !paused) {
+      const playPromise = vid.play();
+      if (playPromise !== undefined) {
+        playPromise.catch(() => {
+          vid.muted = true;
+          void vid.play().catch(() => {});
+        });
+      }
+    } else {
+      vid.pause();
+    }
+  }, [isActive, paused]);
+
+  // Play attached music track when reel is active, unmuted, and playing
+  useEffect(() => {
+    const stopMusic = () => {
+      if (musicAudioRef.current) {
+        musicAudioRef.current.pause();
+        musicAudioRef.current.currentTime = 0;
+      }
+      ambientPlayer.stop();
+    };
+
+    if (!reel.music || !isActive || paused || muted) {
+      stopMusic();
+      return;
+    }
+
+    if (reel.music.previewUrl) {
+      if (!musicAudioRef.current) musicAudioRef.current = new Audio();
+      musicAudioRef.current.src = reel.music.previewUrl;
+      musicAudioRef.current.currentTime = reel.music.startSec ?? 0;
+      musicAudioRef.current.loop = true;
+      void musicAudioRef.current.play().catch(() => ambientPlayer.start('bio'));
+    } else {
+      ambientPlayer.start('bio');
+    }
+
+    return stopMusic;
+  }, [reel.music?.id, isActive, paused, muted]);
+
+  const togglePlay = () => setPaused((p) => !p);
+  const media = reel.media;
+  const isLiked = reel.likedByIds.includes(user.id);
+  const isSaved = reel.savedByIds.includes(user.id);
+  const canDelete = reel.authorId === user.id || user.role === 'owner';
+
+  return (
+    <div className="relative h-full w-full snap-start overflow-hidden bg-black">
+      {media?.kind === 'video' ? (
+        <video
+          ref={videoRef}
+          src={media.dataUrl}
+          poster={media.posterUrl}
+          autoPlay={isActive}
+          loop
+          muted={muted || Boolean(reel.music)}
+          playsInline
+          preload="auto"
+          onClick={togglePlay}
+          className="h-full w-full cursor-pointer object-cover"
+        />
+      ) : media?.dataUrl ? (
+        <img
+          src={media.dataUrl}
+          alt={reel.caption || 'Reel visual'}
+          referrerPolicy="no-referrer"
+          onClick={togglePlay}
+          className="h-full w-full cursor-pointer object-cover"
+        />
+      ) : (
+        <div
+          onClick={togglePlay}
+          className="flex h-full w-full items-center justify-center bg-surface-1 px-8 text-center"
+        >
+          <p className="text-lg font-medium text-white">{reel.caption}</p>
+        </div>
+      )}
+
+      {media?.textOverlays?.map((ov) => (
+        <span
+          key={ov.id}
+          style={{ left: `${ov.x}%`, top: `${ov.y}%`, color: ov.color }}
+          className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-1/2 rounded-lg bg-black/50 px-3 py-1 text-base font-bold shadow"
+        >
+          {ov.text}
+        </span>
+      ))}
+
+      <div className="pointer-events-none absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-black/70 to-transparent" />
+
+      {paused && media?.kind === 'video' && (
+        <button
+          onClick={togglePlay}
+          aria-label="Retomar reel"
+          className="absolute left-1/2 top-1/2 z-20 flex h-16 w-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-md transition"
+        >
+          <Play size={28} fill="currentColor" className="ml-0.5" />
+        </button>
+      )}
+
+      {(media?.kind === 'video' || reel.music) && (
+        <button
+          onClick={onToggleMute}
+          aria-label={muted ? 'Ativar áudio' : 'Silenciar áudio'}
+          className="absolute right-4 top-16 z-20 flex h-10 w-10 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-md transition hover:bg-black/70"
+        >
+          {muted ? <VolumeX size={18} /> : <Volume2 size={18} />}
+        </button>
+      )}
+
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-60 bg-gradient-to-t from-black/90 via-black/45 to-transparent" />
+
+      <div className="absolute inset-x-0 bottom-4 z-20 flex items-end justify-between gap-3 px-4">
+        <div className="min-w-0 flex-1 space-y-2 pb-1">
+          <div className="flex items-center gap-2.5">
+            <Avatar name={reel.authorName} src={reel.authorAvatar} size={38} ring />
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="truncate text-sm font-semibold text-white">{reel.authorName}</span>
+                <VerifiedBadge
+                  tier={reel.authorBadgeTier}
+                  verified={reel.authorVerified}
+                  isOfficial={reel.isOfficial}
+                  size={14}
+                  holderHandle={reel.authorHandle}
+                />
+              </div>
+              <div className="truncate text-xs text-white/75">{reel.authorHandle}</div>
+            </div>
+          </div>
+
+          {reel.caption && (
+            <p className="line-clamp-2 text-[13px] leading-snug text-white/95">{reel.caption}</p>
+          )}
+
+          <div className="flex items-center gap-2 text-xs text-white/80">
+            <Music2 size={13} className="shrink-0 text-up" />
+            <span className="truncate">
+              {reel.music
+                ? `${reel.music.title} — ${reel.music.artist}`
+                : reel.audioTrack || 'Áudio Original'}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex flex-col items-center gap-3.5 pb-1">
+          <button
+            onClick={onToggleLike}
+            className="flex flex-col items-center gap-1 text-white transition active:scale-90"
+          >
+            <span className="flex h-11 w-11 items-center justify-center rounded-full bg-black/45 backdrop-blur-sm">
+              <Heart
+                size={21}
+                className={isLiked ? 'text-down' : 'text-white'}
+                fill={isLiked ? 'currentColor' : 'none'}
+              />
+            </span>
+            <span className="text-[11px] font-medium tabular-nums">{formatCount(reel.likes)}</span>
+          </button>
+
+          <button
+            onClick={onOpenComments}
+            className="flex flex-col items-center gap-1 text-white transition active:scale-90"
+          >
+            <span className="flex h-11 w-11 items-center justify-center rounded-full bg-black/45 backdrop-blur-sm">
+              <MessageCircle size={21} />
+            </span>
+            <span className="text-[11px] font-medium tabular-nums">{formatCount(reel.comments.length)}</span>
+          </button>
+
+          <button
+            onClick={onToggleSave}
+            aria-label="Salvar reel"
+            className="flex flex-col items-center gap-1 text-white transition active:scale-90"
+          >
+            <span className="flex h-11 w-11 items-center justify-center rounded-full bg-black/45 backdrop-blur-sm">
+              <Bookmark size={20} fill={isSaved ? 'currentColor' : 'none'} />
+            </span>
+            <span className="text-[11px] font-medium">Salvar</span>
+          </button>
+
+          {media?.kind === 'video' && (
+            <button
+              onClick={togglePlay}
+              aria-label={paused ? 'Reproduzir reel' : 'Pausar reel'}
+              className="flex h-11 w-11 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm"
+            >
+              {paused ? <Play size={18} fill="currentColor" /> : <Pause size={18} />}
+            </button>
+          )}
+
+          <button
+            onClick={onReport}
+            aria-label="Denunciar reel"
+            title="Denunciar"
+            className="flex h-10 w-10 items-center justify-center rounded-full bg-black/45 text-white/85 backdrop-blur-sm hover:text-down"
+          >
+            <Flag size={16} />
+          </button>
+
+          {canDelete && (
+            <button
+              onClick={onDelete}
+              aria-label="Excluir reel"
+              className="flex h-10 w-10 items-center justify-center rounded-full bg-black/45 text-down backdrop-blur-sm"
+            >
+              <Trash2 size={16} />
+            </button>
+          )}
+
+          <button
+            onClick={() => {
+              if (navigator.clipboard) {
+                void navigator.clipboard.writeText(window.location.href);
+              }
+            }}
+            aria-label="Compartilhar reel"
+            className="flex h-10 w-10 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm"
+          >
+            <Share2 size={17} />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function ReelsView({
+  user,
+  reels,
+  initialReelId,
+  onToggleLike,
+  onToggleSave,
+  onOpenComments,
+  onOpenComposer,
+  onDeletePost,
+  onReport,
+}: ReelsViewProps) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [muted, setMuted] = useState(() => Boolean(user.settings?.startVideosMuted));
+
+  useEffect(() => {
+    if (!initialReelId || !containerRef.current) return;
+    const idx = reels.findIndex((r) => r.id === initialReelId);
+    if (idx >= 0) {
+      setActiveIndex(idx);
+      const child = containerRef.current.children[idx] as HTMLElement | undefined;
+      child?.scrollIntoView({ behavior: 'instant' as ScrollBehavior });
+    }
+  }, [initialReelId, reels.length]);
+
+  const onScroll = () => {
+    const el = containerRef.current;
+    if (!el || el.clientHeight === 0) return;
+    const idx = Math.round(el.scrollTop / el.clientHeight);
+    if (idx !== activeIndex && idx >= 0 && idx < reels.length) {
+      setActiveIndex(idx);
+    }
+  };
+
+  return (
+    <div className="relative h-[calc(100dvh-64px)] w-full bg-[#0B0B0D]">
+      <div className="pointer-events-none absolute inset-x-0 top-0 z-30 flex items-center justify-between px-4 pt-3.5">
+        <span className="text-base font-bold tracking-tight text-white drop-shadow">Reels</span>
+        <button
+          onClick={onOpenComposer}
+          className="pointer-events-auto flex h-9 items-center gap-1.5 rounded-full bg-surface-2 px-3 text-xs font-medium text-white backdrop-blur-md hairline hover:bg-surface-3"
+        >
+          <Plus size={14} />
+          Criar
+        </button>
+      </div>
+
+      {reels.length === 0 ? (
+        <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
+          <Film size={28} className="text-text-3" />
+          <p className="text-sm font-semibold text-white">Nenhum Reel ainda</p>
+          <p className="max-w-xs text-xs text-text-3">
+            Grave com sua câmera, faça um Boomerang ou envie um vídeo da sua galeria.
+          </p>
+          <button
+            onClick={onOpenComposer}
+            className="mt-1 rounded-full bg-white px-5 py-2.5 text-xs font-semibold text-black"
+          >
+            Criar Reel
+          </button>
+        </div>
+      ) : (
+        <div
+          ref={containerRef}
+          onScroll={onScroll}
+          className="no-scrollbar h-full w-full snap-y snap-mandatory overflow-y-scroll"
+        >
+          {reels.map((reel, idx) => (
+            <div key={reel.id} className="h-full w-full snap-start">
+              <ReelCard
+                reel={reel}
+                user={user}
+                isActive={idx === activeIndex}
+                muted={muted}
+                onToggleMute={() => setMuted((m) => !m)}
+                onToggleLike={() => onToggleLike(reel.id)}
+                onToggleSave={() => onToggleSave(reel.id)}
+                onOpenComments={() => onOpenComments(reel)}
+                onDelete={() => onDeletePost(reel.id)}
+                onReport={() =>
+                  onReport({
+                    targetType: 'reel',
+                    targetId: reel.id,
+                    targetUserId: reel.authorId,
+                    targetHandle: reel.authorHandle,
+                    contentPreview: reel.caption || reel.audioTrack || 'Reel Vertical',
+                  })
+                }
+              />
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
