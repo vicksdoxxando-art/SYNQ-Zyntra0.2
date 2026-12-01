@@ -113,7 +113,7 @@ export function WatchPartyModal({
         uid: p.id,
         name: p.name,
         handle: p.handle || acct?.handle || `@${p.name.toLowerCase().replace(/\s+/g, '')}`,
-        sessionIp: p.sessionIp || acct?.lastSessionIp || '187.42.19.104',
+        sessionIp: p.sessionIp || acct?.lastSessionIp || getSessionIp(),
       });
     }
     return Array.from(map.values());

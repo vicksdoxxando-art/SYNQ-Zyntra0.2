@@ -97,48 +97,77 @@ function normalizeHandle(raw: string): string {
   return `@${cleaned || 'user'}`;
 }
 
-function buildUserFromSupabase(sbUser: {
-  id: string;
-  email?: string;
-  is_anonymous?: boolean;
-  user_metadata?: Record<string, unknown>;
-}) {
-  const cleanEmail = (sbUser.email || '').trim().toLowerCase();
-  const founder = cleanEmail === FOUNDER_EMAIL;
+function buildUserFromSupabase(
+  sbUser: {
+    id: string;
+    email?: string;
+    is_anonymous?: boolean;
+    user_metadata?: Record<string, unknown>;
+  },
+  profileRow?: Record<string, unknown> | null
+) {
+  const cleanEmail = (
+    (profileRow?.email ? String(profileRow.email) : '') ||
+    sbUser.email ||
+    ''
+  )
+    .trim()
+    .toLowerCase();
+  const founder = cleanEmail === FOUNDER_EMAIL || Boolean(profileRow?.is_founder);
   const isGhost = Boolean(sbUser.is_anonymous && !cleanEmail);
-  const metaHandle = String(sbUser.user_metadata?.username || '').trim();
+  const metaHandle = String(profileRow?.username || sbUser.user_metadata?.username || '').trim();
   const handle = metaHandle
     ? normalizeHandle(metaHandle)
     : isGhost
       ? `@ghost_${sbUser.id.slice(0, 6)}`
       : normalizeHandle(cleanEmail.split('@')[0] || 'user');
   const name =
-    String(sbUser.user_metadata?.display_name || '').trim() ||
+    String(profileRow?.display_name || sbUser.user_metadata?.display_name || '').trim() ||
     (founder ? 'Fundador SYNQ' : isGhost ? `Fantasma ${sbUser.id.slice(0, 6).toUpperCase()}` : handle.slice(1));
+
+  const remoteTier = String(profileRow?.badge_tier || '');
+  const badgeTier = founder
+    ? ('platinum' as const)
+    : remoteTier === 'blue' || remoteTier === 'monochrome' || remoteTier === 'gold'
+      ? remoteTier
+      : profileRow?.is_verified
+        ? ('blue' as const)
+        : ('none' as const);
 
   return {
     id: sbUser.id,
     name,
     handle,
     email: founder ? FOUNDER_EMAIL : cleanEmail,
-    banner: '',
-    bio: '',
-    statusBubble: { emoji: isGhost ? '👻' : '🌑', text: '' },
-    link: '',
-    spotifyActivity: EMPTY_SPOTIFY_ACTIVITY,
-    connections: DEFAULT_CONNECTIONS,
+    avatar: profileRow?.avatar_url ? String(profileRow.avatar_url) : undefined,
+    banner: profileRow?.banner_url ? String(profileRow.banner_url) : '',
+    bio: profileRow?.bio ? String(profileRow.bio) : '',
+    statusBubble:
+      (profileRow?.status_bubble as Record<string, unknown>) || {
+        emoji: isGhost ? '👻' : '🌑',
+        text: '',
+      },
+    link: profileRow?.link ? String(profileRow.link) : '',
+    bioSong: profileRow?.bio_song || undefined,
+    spotifyActivity:
+      (profileRow?.spotify_activity as Record<string, unknown>) || EMPTY_SPOTIFY_ACTIVITY,
+    connections: Array.isArray(profileRow?.connections)
+      ? profileRow.connections
+      : DEFAULT_CONNECTIONS,
     badges: founder ? [{ id: 'badge-founder', label: 'Fundador', dataUrl: OWNER_BADGE_SVG }] : [],
-    followersList: [],
-    followingList: [],
-    role: founder ? ('owner' as const) : ('user' as const),
-    badgeTier: founder ? ('platinum' as const) : ('none' as const),
-    verified: founder,
+    followersList: Array.isArray(profileRow?.followers_list) ? profileRow.followers_list : [],
+    followingList: Array.isArray(profileRow?.following_list) ? profileRow.following_list : [],
+    role: founder ? ('owner' as const) : profileRow?.role === 'owner' ? ('owner' as const) : ('user' as const),
+    badgeTier,
+    verified: badgeTier !== 'none',
     isFounder: founder,
     isOfficial: false,
     isGhost,
     suspended: false,
-    settings: {},
-    createdAt: Date.now(),
+    settings: (profileRow?.settings as Record<string, unknown>) || {},
+    createdAt: profileRow?.created_at
+      ? new Date(String(profileRow.created_at)).getTime()
+      : Date.now(),
   };
 }
 
@@ -164,6 +193,25 @@ async function fetchSupabaseUser(accessToken: string) {
     is_anonymous?: boolean;
     user_metadata?: Record<string, unknown>;
   };
+}
+
+async function fetchSupabaseProfile(userId: string, accessToken?: string) {
+  try {
+    const res = await fetch(
+      `${SUPABASE_URL}/rest/v1/profiles?select=*&id=eq.${encodeURIComponent(userId)}&limit=1`,
+      {
+        headers: {
+          apikey: SUPABASE_KEY,
+          ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+        },
+      }
+    );
+    if (!res.ok) return null;
+    const rows = (await res.json()) as Array<Record<string, unknown>>;
+    return rows[0] || null;
+  } catch {
+    return null;
+  }
 }
 
 export default async function handler(req: ServerlessReq, res: ServerlessRes): Promise<void> {
@@ -332,7 +380,8 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
       sendJson(res, 401, { user: null });
       return;
     }
-    sendJson(res, 200, { user: buildUserFromSupabase(sbUser), token });
+    const profileRow = await fetchSupabaseProfile(sbUser.id, token);
+    sendJson(res, 200, { user: buildUserFromSupabase(sbUser, profileRow), token });
     return;
   }
 
@@ -348,7 +397,8 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
       sendJson(res, 401, { error: 'Sessão Supabase inválida ou expirada.' });
       return;
     }
-    const user = buildUserFromSupabase(sbUser);
+    const profileRow = await fetchSupabaseProfile(sbUser.id, accessToken);
+    const user = buildUserFromSupabase(sbUser, profileRow);
     sendJson(res, 200, { user, token: accessToken });
     return;
   }
@@ -410,8 +460,9 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
       return;
     }
 
+    const profileRow = await fetchSupabaseProfile(sbData.user.id, sbData.access_token);
     sendJson(res, 200, {
-      user: buildUserFromSupabase(sbData.user),
+      user: buildUserFromSupabase(sbData.user, profileRow),
       token: sbData.access_token,
     });
     return;
@@ -468,8 +519,11 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
       return;
     }
 
+    const profileRow = sbData.access_token
+      ? await fetchSupabaseProfile(sbData.user.id, sbData.access_token)
+      : null;
     sendJson(res, 200, {
-      user: buildUserFromSupabase(sbData.user),
+      user: buildUserFromSupabase(sbData.user, profileRow),
       token: sbData.access_token || '',
     });
     return;
@@ -597,7 +651,9 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
       const filter = q
         ? `&or=(username.ilike.*${encodeURIComponent(q)}*,display_name.ilike.*${encodeURIComponent(q)}*)`
         : '';
-      const r = await fetch(`${SUPABASE_URL}/rest/v1/profiles?select=*&limit=30${filter}`, {
+      const publicCols =
+        'id,username,display_name,avatar_url,banner_url,bio,link,is_verified,is_founder,badge_tier,role,followers_list,following_list,connections,spotify_activity,status_bubble,bio_song,created_at';
+      const r = await fetch(`${SUPABASE_URL}/rest/v1/profiles?select=${publicCols}&limit=30${filter}`, {
         headers: { apikey: SUPABASE_KEY },
       });
       if (r.ok) {
@@ -606,7 +662,7 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
           id: String(row.id),
           name: String(row.display_name || row.username || 'Usuário'),
           handle: String(row.username || '@user'),
-          email: String(row.email || ''),
+          email: '',
           avatar: row.avatar_url ? String(row.avatar_url) : undefined,
           banner: row.banner_url ? String(row.banner_url) : '',
           bio: String(row.bio || ''),
@@ -618,6 +674,7 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
           followersList: Array.isArray(row.followers_list) ? row.followers_list : [],
           followingList: Array.isArray(row.following_list) ? row.following_list : [],
           role: row.is_founder ? 'owner' : 'user',
+          isFounder: Boolean(row.is_founder),
           badgeTier: String(row.badge_tier || 'none'),
           verified: Boolean(row.is_verified),
           createdAt: row.created_at ? new Date(String(row.created_at)).getTime() : Date.now(),

@@ -303,12 +303,25 @@ async function verifyPassword(password: string, storedHash: string): Promise<boo
   return crypto.timingSafeEqual(storedBuf, derived);
 }
 
-function sanitizeAccountForClient(acc: ServerAccountRecord) {
+function sanitizeAccountForClient(
+  acc: ServerAccountRecord,
+  options?: { includePrivate?: boolean }
+) {
   const safe = enforceAccountInvariant(acc);
-  const { passwordHash: _ignored, ...rest } = safe;
+  const { passwordHash, lastSessionIp, settings, email, ...publicFields } = safe;
+  if (options?.includePrivate) {
+    return {
+      ...publicFields,
+      email,
+      settings,
+      lastSessionIp: lastSessionIp ? 'Sessão Atual' : undefined,
+      hasPassword: Boolean(passwordHash),
+    };
+  }
   return {
-    ...rest,
-    hasPassword: Boolean(_ignored),
+    ...publicFields,
+    email: '',
+    hasPassword: Boolean(passwordHash),
   };
 }
 
@@ -618,20 +631,73 @@ async function startServer() {
   });
 
   // Bootstrap full synced state
-  app.get('/api/bootstrap', (_req, res) => {
+  app.get('/api/bootstrap', (req, res) => {
+    const { user: caller } = getRequestAuth(req);
+    const canSeeModeration = Boolean(caller && isFounderOrOfficialCaller(caller, db.accounts));
+    const accountsRaw = db.accounts.map((a) =>
+      sanitizeAccountForClient(a, { includePrivate: Boolean(caller && caller.id === a.id) })
+    );
+    const followerSets = new Map<string, Set<string>>();
+    for (const a of accountsRaw) {
+      followerSets.set(a.id, new Set(Array.isArray(a.followersList) ? a.followersList : []));
+    }
+    for (const a of accountsRaw) {
+      for (const tid of Array.isArray(a.followingList) ? a.followingList : []) {
+        followerSets.get(tid)?.add(a.id);
+      }
+    }
+    const accounts = accountsRaw.map((a) => ({
+      ...a,
+      followingList: Array.from(new Set(Array.isArray(a.followingList) ? a.followingList : [])),
+      followersList: Array.from(followerSets.get(a.id) ?? []),
+    }));
+    const accMap = new Map(accounts.map((a) => [a.id, a]));
+    const posts = db.posts.map((p) => {
+      const pAuthor = accMap.get(String(p.authorId));
+      const comments = Array.isArray(p.comments)
+        ? (p.comments as Array<Record<string, unknown>>).map((c) => {
+            const cAuthor = accMap.get(String(c.authorId));
+            return {
+              ...c,
+              author: cAuthor?.name || c.author,
+              handle: cAuthor?.handle || c.handle,
+              authorAvatar: cAuthor?.avatar ?? c.authorAvatar,
+              authorVerified: cAuthor ? Boolean(cAuthor.verified || cAuthor.isOfficial) : c.authorVerified,
+              authorBadgeTier: cAuthor ? cAuthor.badgeTier : c.authorBadgeTier,
+              isOfficial: cAuthor ? Boolean(cAuthor.isOfficial) : Boolean(c.isOfficial),
+              likedByIds: Array.isArray(c.likedByIds) ? c.likedByIds : [],
+            };
+          })
+        : [];
+      return {
+        ...p,
+        ...(pAuthor
+          ? {
+              authorName: pAuthor.name,
+              authorHandle: pAuthor.handle,
+              authorAvatar: pAuthor.avatar,
+              authorVerified: Boolean(pAuthor.verified || pAuthor.isOfficial),
+              authorBadgeTier: pAuthor.badgeTier,
+              isOfficial: Boolean(pAuthor.isOfficial),
+            }
+          : {}),
+        comments,
+      };
+    });
+
     res.json({
       brandName: db.brandName,
-      accounts: db.accounts.map(sanitizeAccountForClient),
-      posts: db.posts,
+      accounts,
+      posts,
       stories: db.stories,
       highlights: db.highlights,
       chats: db.chats,
       chatNotes: db.chatNotes,
-      reports: db.reports,
+      reports: canSeeModeration ? db.reports : [],
       requests: db.requests,
       officialAnnouncements: db.officialAnnouncements,
-      notifications: db.notifications,
-      sentinelaAlerts: db.sentinelaAlerts,
+      notifications: caller ? db.notifications : [],
+      sentinelaAlerts: canSeeModeration ? db.sentinelaAlerts : [],
     });
   });
 
@@ -642,7 +708,7 @@ async function startServer() {
       res.status(401).json({ user: null });
       return;
     }
-    res.json({ user: sanitizeAccountForClient(user), token });
+    res.json({ user: sanitizeAccountForClient(user, { includePrivate: true }), token });
   });
 
   // Auth: Register or Login with Email + Password (with Founder lock for vandalizmu@gmail.com)
@@ -693,7 +759,7 @@ async function startServer() {
       const token = createSession(updated.id);
       setSessionCookie(req, res, token);
       broadcastWs({ type: 'sync_state', scope: 'profiles' });
-      res.json({ user: sanitizeAccountForClient(updated), token });
+      res.json({ user: sanitizeAccountForClient(updated, { includePrivate: true }), token });
       return;
     }
 
@@ -736,7 +802,7 @@ async function startServer() {
     const token = createSession(created.id);
     setSessionCookie(req, res, token);
     broadcastWs({ type: 'sync_state', scope: 'profiles' });
-    res.json({ user: sanitizeAccountForClient(created), token });
+    res.json({ user: sanitizeAccountForClient(created, { includePrivate: true }), token });
   });
 
   app.post('/api/auth/login', async (req, res) => {
@@ -780,7 +846,7 @@ async function startServer() {
     const token = createSession(updated.id);
     setSessionCookie(req, res, token);
     broadcastWs({ type: 'sync_state', scope: 'profiles' });
-    res.json({ user: sanitizeAccountForClient(updated), token });
+    res.json({ user: sanitizeAccountForClient(updated, { includePrivate: true }), token });
   });
 
   // Bridge verified Supabase Auth session to Express cloud session
@@ -847,14 +913,48 @@ async function startServer() {
           : undefined;
 
       if (existing) {
+        const oldId = existing.id;
+        if (oldId !== sbUser.id) {
+          db.accounts = db.accounts.map((a) => ({
+            ...a,
+            followersList: a.followersList.map((id) => (id === oldId ? sbUser.id : id)),
+            followingList: a.followingList.map((id) => (id === oldId ? sbUser.id : id)),
+            authorizedUserIds: a.authorizedUserIds?.map((id) => (id === oldId ? sbUser.id : id)),
+          }));
+          db.posts = db.posts.map((p) => ({
+            ...p,
+            authorId: p.authorId === oldId ? sbUser.id : p.authorId,
+            likedByIds: Array.isArray(p.likedByIds)
+              ? (p.likedByIds as string[]).map((id) => (id === oldId ? sbUser.id : id))
+              : [],
+            savedByIds: Array.isArray(p.savedByIds)
+              ? (p.savedByIds as string[]).map((id) => (id === oldId ? sbUser.id : id))
+              : [],
+            comments: Array.isArray(p.comments)
+              ? (p.comments as Array<Record<string, unknown>>).map((c) => ({
+                  ...c,
+                  authorId: c.authorId === oldId ? sbUser.id : c.authorId,
+                }))
+              : [],
+          }));
+          db.stories = db.stories.map((s) => ({
+            ...s,
+            authorId: s.authorId === oldId ? sbUser.id : s.authorId,
+          }));
+          db.chatNotes = db.chatNotes.map((n) => ({
+            ...n,
+            userId: n.userId === oldId ? sbUser.id : n.userId,
+          }));
+        }
         existing = enforceAccountInvariant({
           ...existing,
+          id: sbUser.id,
           email: cleanEmail || existing.email,
           name: existing.name || displayName,
           passwordHash: passwordHash ?? existing.passwordHash,
           lastSessionIp: getClientIp(req),
         });
-        db.accounts = db.accounts.map((a) => (a.id === existing!.id ? existing! : a));
+        db.accounts = db.accounts.map((a) => (a.id === oldId || a.id === sbUser.id ? existing! : a));
       } else {
         const handleTaken = db.accounts.some((a) => a.handle.toLowerCase() === normHandle);
         const safeHandle = handleTaken ? `${normHandle}_${sbUser.id.slice(0, 4)}` : normHandle;
@@ -890,7 +990,7 @@ async function startServer() {
       const sessionToken = createSession(existing.id);
       setSessionCookie(req, res, sessionToken);
       broadcastWs({ type: 'sync_state', scope: 'profiles' });
-      res.json({ user: sanitizeAccountForClient(existing), token: sessionToken });
+      res.json({ user: sanitizeAccountForClient(existing, { includePrivate: true }), token: sessionToken });
     } catch {
       res.status(502).json({ error: 'Falha ao validar sessão com a nuvem.' });
     }
@@ -942,7 +1042,7 @@ async function startServer() {
     const token = createSession(created.id);
     setSessionCookie(req, res, token);
     broadcastWs({ type: 'sync_state', scope: 'profiles' });
-    res.json({ user: sanitizeAccountForClient(created), token });
+    res.json({ user: sanitizeAccountForClient(created, { includePrivate: true }), token });
   };
   app.post('/api/auth/ghost', handleGhostAuth);
   app.post('/api/auth/ghost/', handleGhostAuth);
@@ -970,7 +1070,7 @@ async function startServer() {
           (a.bio || '').toLowerCase().includes(q)
         );
       })
-      .map(sanitizeAccountForClient);
+      .map((a) => sanitizeAccountForClient(a, { includePrivate: false }));
     res.json({ profiles: list });
   });
 
@@ -1016,8 +1116,8 @@ async function startServer() {
     }
 
     const u = updated as ServerAccountRecord;
-    db.posts = db.posts.map((p) =>
-      p.authorId === u.id
+    db.posts = db.posts.map((p) => ({
+      ...(p.authorId === u.id
         ? {
             ...p,
             authorName: u.name,
@@ -1025,12 +1125,40 @@ async function startServer() {
             authorAvatar: u.avatar,
             authorVerified: u.verified,
             authorBadgeTier: u.badgeTier,
+            isOfficial: Boolean(u.isOfficial),
           }
-        : p
+        : p),
+      comments: Array.isArray(p.comments)
+        ? (p.comments as Array<Record<string, unknown>>).map((c) =>
+            c.authorId === u.id
+              ? {
+                  ...c,
+                  author: u.name,
+                  handle: u.handle,
+                  authorAvatar: u.avatar,
+                  authorVerified: u.verified,
+                  authorBadgeTier: u.badgeTier,
+                  isOfficial: Boolean(u.isOfficial),
+                }
+              : c
+          )
+        : [],
+    }));
+    db.stories = db.stories.map((s) =>
+      s.authorId === u.id
+        ? {
+            ...s,
+            authorName: u.name,
+            authorHandle: u.handle,
+            authorAvatar: u.avatar,
+            authorVerified: u.verified,
+            authorBadgeTier: u.badgeTier,
+          }
+        : s
     );
     persistDb();
     broadcastWs({ type: 'sync_state', scope: 'profiles' });
-    res.json({ user: sanitizeAccountForClient(u) });
+    res.json({ user: sanitizeAccountForClient(u, { includePrivate: authUser.id === u.id }) });
   });
 
   // Follow / Unfollow
@@ -1042,7 +1170,7 @@ async function startServer() {
         ? req.body.actorId
         : authUser.id;
     if (followerId === targetId) {
-      res.json({ accounts: db.accounts.map(sanitizeAccountForClient) });
+      res.json({ accounts: db.accounts.map((a) => sanitizeAccountForClient(a, { includePrivate: a.id === authUser.id })) });
       return;
     }
     const actor = db.accounts.find((a) => a.id === followerId);
@@ -1053,26 +1181,28 @@ async function startServer() {
     const already = actor.followingList.includes(targetId);
     db.accounts = db.accounts.map((a) => {
       if (a.id === followerId) {
+        const base = Array.from(new Set(a.followingList));
         return {
           ...a,
           followingList: already
-            ? a.followingList.filter((id) => id !== targetId)
-            : [...a.followingList, targetId],
+            ? base.filter((id) => id !== targetId)
+            : Array.from(new Set([...base, targetId])),
         };
       }
       if (a.id === targetId) {
+        const base = Array.from(new Set(a.followersList));
         return {
           ...a,
           followersList: already
-            ? a.followersList.filter((id) => id !== followerId)
-            : [...a.followersList, followerId],
+            ? base.filter((id) => id !== followerId)
+            : Array.from(new Set([...base, followerId])),
         };
       }
       return a;
     });
     persistDb();
     broadcastWs({ type: 'sync_state', scope: 'profiles' });
-    res.json({ accounts: db.accounts.map(sanitizeAccountForClient) });
+    res.json({ accounts: db.accounts.map((a) => sanitizeAccountForClient(a, { includePrivate: a.id === authUser.id })) });
   });
 
   // Posts, Likes, Saves, Comments
@@ -1140,18 +1270,50 @@ async function startServer() {
       return;
     }
     const comment = {
-      id: `c-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      id:
+        typeof req.body?.id === 'string' && req.body.id.trim()
+          ? req.body.id.trim()
+          : `c-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
       authorId: authUser.id,
       author: authUser.name,
       handle: authUser.handle,
+      authorAvatar: authUser.avatar,
+      authorVerified: Boolean(authUser.verified || authUser.isOfficial),
+      authorBadgeTier: authUser.badgeTier,
+      isOfficial: Boolean(authUser.isOfficial),
       text,
       createdAt: Date.now(),
       likes: 0,
+      likedByIds: [] as string[],
     };
     db.posts = db.posts.map((p) => {
       if (p.id !== postId) return p;
       const comments = Array.isArray(p.comments) ? p.comments : [];
+      if (comments.some((c) => (c as { id?: string }).id === comment.id)) return p;
       return { ...p, comments: [...comments, comment] };
+    });
+    persistDb();
+    broadcastWs({ type: 'sync_state', scope: 'posts' });
+    res.json({ posts: db.posts });
+  });
+
+  app.post('/api/posts/:id/comments/:commentId/like', requireAuth, (req, res) => {
+    const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
+    const postId = String(req.params.id);
+    const commentId = String(req.params.commentId);
+    db.posts = db.posts.map((p) => {
+      if (p.id !== postId) return p;
+      const comments = Array.isArray(p.comments) ? (p.comments as Array<Record<string, unknown>>) : [];
+      const nextComments = comments.map((c) => {
+        if (String(c.id) !== commentId) return c;
+        const list = Array.isArray(c.likedByIds) ? (c.likedByIds as string[]) : [];
+        const liked = list.includes(authUser.id);
+        const nextList = liked
+          ? list.filter((id) => id !== authUser.id)
+          : Array.from(new Set([...list, authUser.id]));
+        return { ...c, likedByIds: nextList, likes: nextList.length };
+      });
+      return { ...p, comments: nextComments };
     });
     persistDb();
     broadcastWs({ type: 'sync_state', scope: 'posts' });
@@ -1546,9 +1708,29 @@ async function startServer() {
         if (isFounderEmail(a.email) || a.isOfficial) return a; // Founder badge is protected!
         return enforceAccountInvariant({ ...a, badgeTier: safeTier, verified: safeTier !== 'none' });
       });
+      const updatedTarget = db.accounts.find((a) => a.id === targetId);
+      if (updatedTarget) {
+        db.posts = db.posts.map((p) => ({
+          ...(p.authorId === targetId
+            ? { ...p, authorVerified: updatedTarget.verified, authorBadgeTier: updatedTarget.badgeTier }
+            : p),
+          comments: Array.isArray(p.comments)
+            ? (p.comments as Array<Record<string, unknown>>).map((c) =>
+                c.authorId === targetId
+                  ? { ...c, authorVerified: updatedTarget.verified, authorBadgeTier: updatedTarget.badgeTier }
+                  : c
+              )
+            : [],
+        }));
+        db.stories = db.stories.map((s) =>
+          s.authorId === targetId
+            ? { ...s, authorVerified: updatedTarget.verified, authorBadgeTier: updatedTarget.badgeTier }
+            : s
+        );
+      }
       persistDb();
       broadcastWs({ type: 'sync_state', scope: 'profiles' });
-      res.json({ accounts: db.accounts.map(sanitizeAccountForClient) });
+      res.json({ accounts: db.accounts.map((a) => sanitizeAccountForClient(a)) });
       return;
     }
 
@@ -1566,7 +1748,7 @@ async function startServer() {
       );
       persistDb();
       broadcastWs({ type: 'sync_state', scope: 'profiles' });
-      res.json({ accounts: db.accounts.map(sanitizeAccountForClient) });
+      res.json({ accounts: db.accounts.map((a) => sanitizeAccountForClient(a)) });
       return;
     }
 
@@ -1583,7 +1765,7 @@ async function startServer() {
       db.chatNotes = db.chatNotes.filter((n) => n.userId !== targetId);
       persistDb();
       broadcastWs({ type: 'sync_state', scope: 'all' });
-      res.json({ accounts: db.accounts.map(sanitizeAccountForClient) });
+      res.json({ accounts: db.accounts.map((a) => sanitizeAccountForClient(a)) });
       return;
     }
 
@@ -1623,7 +1805,7 @@ async function startServer() {
       db.accounts.push(created);
       persistDb();
       broadcastWs({ type: 'sync_state', scope: 'profiles' });
-      res.json({ user: sanitizeAccountForClient(created), accounts: db.accounts.map(sanitizeAccountForClient) });
+      res.json({ user: sanitizeAccountForClient(created), accounts: db.accounts.map((a) => sanitizeAccountForClient(a)) });
       return;
     }
 
@@ -1652,7 +1834,7 @@ async function startServer() {
       db.accounts.push(official);
       persistDb();
       broadcastWs({ type: 'sync_state', scope: 'profiles' });
-      res.json({ user: sanitizeAccountForClient(official), accounts: db.accounts.map(sanitizeAccountForClient) });
+      res.json({ user: sanitizeAccountForClient(official), accounts: db.accounts.map((a) => sanitizeAccountForClient(a)) });
       return;
     }
 
@@ -1667,7 +1849,7 @@ async function startServer() {
       });
       persistDb();
       broadcastWs({ type: 'sync_state', scope: 'profiles' });
-      res.json({ accounts: db.accounts.map(sanitizeAccountForClient) });
+      res.json({ accounts: db.accounts.map((a) => sanitizeAccountForClient(a)) });
       return;
     }
 
@@ -1680,7 +1862,7 @@ async function startServer() {
       });
       persistDb();
       broadcastWs({ type: 'sync_state', scope: 'profiles' });
-      res.json({ accounts: db.accounts.map(sanitizeAccountForClient) });
+      res.json({ accounts: db.accounts.map((a) => sanitizeAccountForClient(a)) });
       return;
     }
 

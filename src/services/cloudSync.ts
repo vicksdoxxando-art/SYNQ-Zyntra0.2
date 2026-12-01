@@ -4,6 +4,9 @@ import {
   DEFAULT_CONNECTIONS,
   EMPTY_SPOTIFY_ACTIVITY,
   hydrateFromCloudPayload,
+  isFounderEmail,
+  reconcileFollowSymmetry,
+  resolveBadgeTier,
   type AuthUser,
   type ChatMessage,
   type ChatNote,
@@ -13,6 +16,7 @@ import {
   type NotificationItem,
   type OfficialAnnouncement,
   type Post,
+  type PostComment,
   type PreparedMedia,
   type ProfileHighlight,
   type ReportEntry,
@@ -26,7 +30,7 @@ import {
   type WatchPartyState,
 } from '@/store';
 
-const FOUNDER_EMAIL = 'vandalizmu@gmail.com';
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 let inMemoryToken: string | null = null;
 let socketInstance: WebSocket | null = null;
 let reconnectTimer: number | null = null;
@@ -35,6 +39,74 @@ let lastSchemaProbeAt = 0;
 let schemaProbePromise: Promise<boolean> | null = null;
 const syncListeners = new Set<(scope: string) => void>();
 const watchPartyListeners = new Map<string, Set<(state: WatchPartyState) => void>>();
+
+let activeBootstrapPromise: Promise<CloudBootstrapPayload | null> | null = null;
+let bootstrapNeedsRerun = false;
+
+const postCreationPromises = new Map<string, Promise<void>>();
+const pendingPosts = new Map<string, Post>();
+const pendingDeletedPostIds = new Set<string>();
+const pendingLikes = new Map<string, Map<string, boolean>>();
+const pendingComments = new Map<string, PostComment[]>();
+const pendingCommentLikes = new Map<
+  string,
+  { postId: string; commentId: string; userId: string; liked: boolean; likes: number; likedByIds: string[] }
+>();
+const pendingFollows = new Map<string, { actorId: string; targetId: string; following: boolean }>();
+
+function readLocalPostsCache(): Post[] {
+  try {
+    const raw = localStorage.getItem('synq_v4_posts');
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as Post[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function readLocalAccountsCache(): AuthUser[] {
+  try {
+    const raw = localStorage.getItem('synq_v4_accounts');
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as AuthUser[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function mergeSupabaseAndBridgedUser(profileUser: AuthUser, bridged: AuthUser | null): AuthUser {
+  if (!bridged) return profileUser;
+  const followersList = Array.from(
+    new Set([...(profileUser.followersList || []), ...(bridged.followersList || [])])
+  );
+  const followingList =
+    profileUser.followingList.length > 0
+      ? Array.from(new Set(profileUser.followingList))
+      : Array.from(new Set(bridged.followingList || []));
+  return {
+    ...bridged,
+    ...profileUser,
+    id: UUID_RE.test(profileUser.id) ? profileUser.id : bridged.id,
+    avatar: profileUser.avatar || bridged.avatar,
+    banner: profileUser.banner || bridged.banner,
+    bio: profileUser.bio || bridged.bio || '',
+    link: profileUser.link || bridged.link || '',
+    followersList,
+    followingList,
+    connections:
+      profileUser.connections?.some((c) => c.connected)
+        ? profileUser.connections
+        : bridged.connections?.some((c) => c.connected)
+          ? bridged.connections
+          : profileUser.connections,
+    badges: profileUser.badges?.length ? profileUser.badges : bridged.badges,
+    role: profileUser.role,
+    badgeTier: profileUser.badgeTier,
+    verified: profileUser.verified,
+  };
+}
 
 export class CloudAuthError extends Error {
   code?: string;
@@ -176,14 +248,21 @@ interface SupabaseProfileRow {
   created_at: string;
 }
 
-function mapSupabaseProfileToUser(row: SupabaseProfileRow): AuthUser {
+const PUBLIC_PROFILE_COLUMNS =
+  'id,username,display_name,avatar_url,banner_url,bio,link,is_verified,is_founder,badge_tier,role,followers_list,following_list,connections,spotify_activity,status_bubble,bio_song,created_at';
+
+function mapSupabaseProfileToUser(
+  row: SupabaseProfileRow,
+  options?: { includeEmail?: boolean }
+): AuthUser {
   const cleanEmail = (row.email || '').trim().toLowerCase();
-  const isFounder = cleanEmail === FOUNDER_EMAIL || row.is_founder;
+  const isFounder = Boolean(row.is_founder) || isFounderEmail(cleanEmail);
+  const exposedEmail = options?.includeEmail ? cleanEmail : '';
   const base = buildNewUser({
     id: row.id,
     name: row.display_name || row.username.replace(/^@/, ''),
     handle: row.username.startsWith('@') ? row.username : `@${row.username}`,
-    email: cleanEmail,
+    email: exposedEmail,
     bio: row.bio || '',
   });
   const mergedConnections = Array.isArray(row.connections) && row.connections.length > 0
@@ -196,7 +275,7 @@ function mapSupabaseProfileToUser(row: SupabaseProfileRow): AuthUser {
   return {
     ...base,
     id: row.id,
-    email: isFounder ? FOUNDER_EMAIL : cleanEmail,
+    email: exposedEmail,
     avatar: row.avatar_url || base.avatar,
     banner: row.banner_url || base.banner,
     link: row.link || '',
@@ -210,6 +289,7 @@ function mapSupabaseProfileToUser(row: SupabaseProfileRow): AuthUser {
     bioSong: row.bio_song || undefined,
     settings: row.settings ? ({ ...base.settings, ...row.settings } as UserSettings) : base.settings,
     role: isFounder ? 'owner' : row.role === 'owner' ? 'owner' : 'user',
+    isFounder,
     badgeTier: isFounder ? 'platinum' : (row.badge_tier || (row.is_verified ? 'blue' : 'none')),
     verified: isFounder ? true : Boolean(row.is_verified),
     createdAt: row.created_at ? new Date(row.created_at).getTime() : Date.now(),
@@ -222,7 +302,7 @@ function buildFallbackAuthUserFromSupabase(sbUser: {
   user_metadata?: Record<string, unknown>;
 }): AuthUser {
   const cleanEmail = (sbUser.email || '').trim().toLowerCase();
-  const isFounder = cleanEmail === FOUNDER_EMAIL;
+  const isFounder = isFounderEmail(cleanEmail);
   const metaUsername = String(sbUser.user_metadata?.username || '').trim();
   const rawHandle =
     metaUsername ||
@@ -241,8 +321,8 @@ function buildFallbackAuthUserFromSupabase(sbUser: {
   if (isFounder) {
     return {
       ...user,
-      email: FOUNDER_EMAIL,
       role: 'owner',
+      isFounder: true,
       verified: true,
       badgeTier: 'platinum',
     };
@@ -267,7 +347,7 @@ async function ensureSupabaseProfileRow(
   }
 
   const cleanEmail = (sbUser.email || '').trim().toLowerCase();
-  const isFounder = cleanEmail === FOUNDER_EMAIL;
+  const isFounder = isFounderEmail(cleanEmail);
 
   const existing = await supabase
     .from('profiles')
@@ -285,7 +365,7 @@ async function ensureSupabaseProfileRow(
       const updated = await supabase
         .from('profiles')
         .update({
-          email: FOUNDER_EMAIL,
+          ...(cleanEmail ? { email: cleanEmail } : {}),
           is_founder: true,
           is_verified: true,
           badge_tier: 'platinum',
@@ -295,19 +375,19 @@ async function ensureSupabaseProfileRow(
         .select('*')
         .maybeSingle();
       if (updated.data) {
-        return mapSupabaseProfileToUser(updated.data as SupabaseProfileRow);
+        return mapSupabaseProfileToUser(updated.data as SupabaseProfileRow, { includeEmail: true });
       }
     }
-    return mapSupabaseProfileToUser(row);
+    return mapSupabaseProfileToUser(row, { includeEmail: true });
   }
 
   const handle = override?.handle || fallback.handle;
   const displayName = override?.name || fallback.name;
-  const inserted = await supabase
+  let inserted = await supabase
     .from('profiles')
     .upsert({
       id: sbUser.id,
-      email: cleanEmail,
+      email: cleanEmail ? cleanEmail : null,
       username: handle,
       display_name: displayName,
       bio: fallback.bio,
@@ -318,6 +398,24 @@ async function ensureSupabaseProfileRow(
     })
     .select('*')
     .maybeSingle();
+
+  if (inserted.error && inserted.error.code === '23505') {
+    inserted = await supabase
+      .from('profiles')
+      .upsert({
+        id: sbUser.id,
+        email: cleanEmail ? cleanEmail : null,
+        username: `${handle}_${sbUser.id.slice(0, 4)}`,
+        display_name: displayName,
+        bio: fallback.bio,
+        is_founder: isFounder,
+        is_verified: isFounder,
+        badge_tier: isFounder ? 'platinum' : 'none',
+        role: isFounder ? 'owner' : 'user',
+      })
+      .select('*')
+      .maybeSingle();
+  }
 
   if (inserted.data) {
     return mapSupabaseProfileToUser(inserted.data as SupabaseProfileRow);
@@ -340,12 +438,184 @@ export interface CloudBootstrapPayload {
   sentinelaAlerts?: SentinelaAlert[];
 }
 
-export async function bootstrapFromCloud(): Promise<CloudBootstrapPayload | null> {
-  if (await isSupabaseSchemaReady() && supabase) {
+function applyPendingMutationsToState(
+  rawAccounts: AuthUser[],
+  rawPosts: Post[]
+): { accounts: AuthUser[]; posts: Post[] } {
+  const localAccounts = readLocalAccountsCache();
+  const localAccMap = new Map(localAccounts.map((a) => [a.id, a]));
+  const localPosts = readLocalPostsCache();
+  const localPostMap = new Map(localPosts.map((p) => [p.id, p]));
+
+  // 1. Preserve official / local-only follow lists before applying pendingFollows
+  const remoteIds = new Set(rawAccounts.map((a) => a.id));
+  const combinedAccounts: AuthUser[] = [
+    ...rawAccounts,
+    ...localAccounts.filter(
+      (a) =>
+        !remoteIds.has(a.id) &&
+        (a.isOfficial || a.id.startsWith('synq-') || a.id.startsWith('ghost-') || a.id.startsWith('usr-'))
+    ),
+  ];
+
+  let nextAccounts = combinedAccounts.map((acc) => {
+    const localAcc = localAccMap.get(acc.id);
+    if (!localAcc) return acc;
+    // Preserve follows targeting non-UUID accounts if remote doesn't have them
+    const nonUuidFollowing = (localAcc.followingList || []).filter((id) => !UUID_RE.test(id));
+    const nonUuidFollowers = (localAcc.followersList || []).filter((id) => !UUID_RE.test(id));
+    return {
+      ...acc,
+      followingList: Array.from(new Set([...(acc.followingList || []), ...nonUuidFollowing])),
+      followersList: Array.from(new Set([...(acc.followersList || []), ...nonUuidFollowers])),
+    };
+  });
+
+  // Apply pending follow/unfollow mutations
+  if (pendingFollows.size > 0) {
+    for (const { actorId, targetId, following } of pendingFollows.values()) {
+      nextAccounts = nextAccounts.map((a) => {
+        if (a.id === actorId) {
+          const base = Array.isArray(a.followingList) ? a.followingList : [];
+          return {
+            ...a,
+            followingList: following
+              ? Array.from(new Set([...base, targetId]))
+              : base.filter((id) => id !== targetId),
+          };
+        }
+        if (a.id === targetId) {
+          const base = Array.isArray(a.followersList) ? a.followersList : [];
+          return {
+            ...a,
+            followersList: following
+              ? Array.from(new Set([...base, actorId]))
+              : base.filter((id) => id !== actorId),
+          };
+        }
+        return a;
+      });
+    }
+  }
+
+  nextAccounts = reconcileFollowSymmetry(nextAccounts);
+  const accMap = new Map(nextAccounts.map((a) => [a.id, a]));
+
+  // 2. Merge posts with pendingPosts + local non-UUID posts (e.g. official accounts)
+  const postMap = new Map<string, Post>();
+  for (const p of rawPosts) {
+    if (!pendingDeletedPostIds.has(p.id)) {
+      postMap.set(p.id, p);
+    }
+  }
+  for (const [id, p] of pendingPosts.entries()) {
+    if (!pendingDeletedPostIds.has(id) && !postMap.has(id)) {
+      postMap.set(id, p);
+    }
+  }
+  for (const lp of localPosts) {
+    if (
+      !pendingDeletedPostIds.has(lp.id) &&
+      !postMap.has(lp.id) &&
+      !UUID_RE.test(lp.authorId)
+    ) {
+      postMap.set(lp.id, lp);
+    }
+  }
+
+  const nextPosts = Array.from(postMap.values())
+    .map((post) => {
+      const localPost = localPostMap.get(post.id);
+      // Merge likes + preserve non-UUID likes (e.g. @synq.official) + apply pendingLikes
+      const nonUuidLikes = (localPost?.likedByIds || []).filter((uid) => !UUID_RE.test(uid));
+      const likeSet = new Set<string>([...(post.likedByIds || []), ...nonUuidLikes]);
+      const pLikeMap = pendingLikes.get(post.id);
+      if (pLikeMap) {
+        for (const [uid, liked] of pLikeMap.entries()) {
+          if (liked) likeSet.add(uid);
+          else likeSet.delete(uid);
+        }
+      }
+      const likedByIds = Array.from(likeSet);
+
+      // Merge comments + preserve local non-UUID comments + pendingComments + comment likes
+      const commentMap = new Map<string, PostComment>();
+      const localCommentMap = new Map((localPost?.comments || []).map((c) => [c.id, c]));
+
+      for (const c of post.comments || []) {
+        const lc = localCommentMap.get(c.id);
+        const cAuthor = accMap.get(c.authorId);
+        const tier = cAuthor
+          ? resolveBadgeTier(cAuthor)
+          : c.authorBadgeTier ?? lc?.authorBadgeTier ?? (c.authorVerified ? 'blue' : 'none');
+        const mergedLikedByIds = Array.from(
+          new Set([...(c.likedByIds || []), ...(lc?.likedByIds || [])])
+        );
+        commentMap.set(c.id, {
+          ...c,
+          author: cAuthor?.name || c.author || 'Usuário SYNQ',
+          handle: cAuthor?.handle || c.handle || '@synq',
+          authorAvatar: cAuthor?.avatar ?? c.authorAvatar ?? lc?.authorAvatar,
+          authorBadgeTier: tier,
+          authorVerified: tier !== 'none',
+          isOfficial: Boolean(cAuthor?.isOfficial ?? c.isOfficial ?? lc?.isOfficial),
+          likedByIds: mergedLikedByIds,
+          likes: Math.max(Number(c.likes || 0), mergedLikedByIds.length),
+        });
+      }
+
+      for (const lc of localPost?.comments || []) {
+        if (!commentMap.has(lc.id) && !UUID_RE.test(lc.authorId)) {
+          commentMap.set(lc.id, lc);
+        }
+      }
+
+      for (const pc of pendingComments.get(post.id) || []) {
+        if (!commentMap.has(pc.id)) {
+          commentMap.set(pc.id, pc);
+        }
+      }
+
+      // Apply pendingCommentLikes
+      for (const pendingCL of pendingCommentLikes.values()) {
+        if (pendingCL.postId !== post.id) continue;
+        const existingC = commentMap.get(pendingCL.commentId);
+        if (existingC) {
+          const set = new Set(existingC.likedByIds || []);
+          if (pendingCL.liked) set.add(pendingCL.userId);
+          else set.delete(pendingCL.userId);
+          const nextIds = Array.from(set);
+          commentMap.set(existingC.id, {
+            ...existingC,
+            likedByIds: nextIds,
+            likes: Math.max(pendingCL.likes, nextIds.length),
+          });
+        }
+      }
+
+      const comments = Array.from(commentMap.values()).sort((a, b) => a.createdAt - b.createdAt);
+
+      return {
+        ...post,
+        likedByIds,
+        likes: likedByIds.length,
+        comments,
+      };
+    })
+    .sort((a, b) => b.createdAt - a.createdAt);
+
+  return { accounts: nextAccounts, posts: nextPosts };
+}
+
+async function runBootstrapFromCloud(): Promise<CloudBootstrapPayload | null> {
+  if ((await isSupabaseSchemaReady()) && supabase) {
     try {
+      const { data: authSess } = await supabase.auth.getSession();
+      const currentAuthUser = authSess?.session?.user;
+
       const [profilesRes, postsRes, likesRes, commentsRes, chatsRes, msgsRes, storiesRes, notesRes] =
         await Promise.all([
-          supabase.from('profiles').select('*').order('created_at', { ascending: true }),
+          supabase.from('profiles').select(PUBLIC_PROFILE_COLUMNS).order('created_at', { ascending: true }),
           supabase.from('posts').select('*').order('created_at', { ascending: false }),
           supabase.from('likes').select('*'),
           supabase.from('comments').select('*').order('created_at', { ascending: true }),
@@ -357,38 +627,64 @@ export async function bootstrapFromCloud(): Promise<CloudBootstrapPayload | null
 
       // Só assume dados do Supabase se as tabelas principais existirem sem erro (ex: PGRST205)
       if (!profilesRes.error && !postsRes.error && !chatsRes.error) {
-        const accounts = (profilesRes.data || []).map((r) =>
-          mapSupabaseProfileToUser(r as SupabaseProfileRow)
-        );
-        const accMap = new Map(accounts.map((a) => [a.id, a]));
-        const likeRows = likesRes.error ? [] : likesRes.data || [];
-        const commentRows = commentsRes.error ? [] : commentsRes.data || [];
+        const rawAccounts = (profilesRes.data || []).map((r) => {
+          const row = r as SupabaseProfileRow;
+          const isSelf = Boolean(currentAuthUser && row.id === currentAuthUser.id);
+          return mapSupabaseProfileToUser(
+            isSelf && currentAuthUser?.email ? { ...row, email: currentAuthUser.email } : row,
+            { includeEmail: isSelf }
+          );
+        });
+        const rawAccMap = new Map(rawAccounts.map((a) => [a.id, a]));
+        const localPostsMap = new Map(readLocalPostsCache().map((p) => [p.id, p]));
+        const likeRows = likesRes.error ? null : likesRes.data || [];
+        const commentRows = commentsRes.error ? null : commentsRes.data || [];
         const msgRows = msgsRes.error ? [] : msgsRes.data || [];
 
-        const posts: Post[] = (postsRes.data || []).map((p: Record<string, unknown>) => {
-          const author = accMap.get(String(p.author_id));
+        const rawPosts: Post[] = (postsRes.data || []).map((p: Record<string, unknown>) => {
+          const postId = String(p.id);
+          const localMatch = localPostsMap.get(postId);
+          const author = rawAccMap.get(String(p.author_id));
           const likes = likeRows
-            .filter((l: Record<string, unknown>) => l.post_id === p.id)
-            .map((l: Record<string, unknown>) => String(l.user_id));
-          const comments = commentRows
-            .filter((c: Record<string, unknown>) => c.post_id === p.id)
-            .map((c: Record<string, unknown>) => ({
-              id: String(c.id),
-              authorId: String(c.author_id),
-              author: String(c.author_name || 'Usuário'),
-              handle: String(c.author_handle || '@user'),
-              text: String(c.text || ''),
-              createdAt: new Date(String(c.created_at || Date.now())).getTime(),
-              likes: Number(c.likes || 0),
-            }));
+            ? likeRows
+                .filter((l: Record<string, unknown>) => l.post_id === p.id)
+                .map((l: Record<string, unknown>) => String(l.user_id))
+            : localMatch?.likedByIds || [];
+          const comments: PostComment[] = commentRows
+            ? commentRows
+                .filter((c: Record<string, unknown>) => c.post_id === p.id)
+                .map((c: Record<string, unknown>) => {
+                  const cAuthor = rawAccMap.get(String(c.author_id));
+                  const tier = cAuthor ? resolveBadgeTier(cAuthor) : 'none';
+                  const likedByIds = Array.isArray(c.liked_by_ids)
+                    ? (c.liked_by_ids as string[])
+                    : [];
+                  return {
+                    id: String(c.id),
+                    authorId: String(c.author_id),
+                    author: cAuthor?.name || String(c.author_name || 'Usuário SYNQ'),
+                    handle: cAuthor?.handle || String(c.author_handle || '@synq'),
+                    authorAvatar: cAuthor?.avatar,
+                    authorBadgeTier: tier,
+                    authorVerified: tier !== 'none',
+                    isOfficial: Boolean(cAuthor?.isOfficial),
+                    text: String(c.text || ''),
+                    createdAt: new Date(String(c.created_at || Date.now())).getTime(),
+                    likes: Math.max(Number(c.likes || 0), likedByIds.length),
+                    likedByIds,
+                  };
+                })
+            : localMatch?.comments || [];
+
+          const postTier = author ? resolveBadgeTier(author) : 'none';
           return {
-            id: String(p.id),
+            id: postId,
             authorId: String(p.author_id),
             authorName: author?.name || 'Usuário SYNQ',
             authorHandle: author?.handle || '@synq',
             authorAvatar: author?.avatar,
-            authorVerified: author?.verified,
-            authorBadgeTier: author?.badgeTier,
+            authorVerified: postTier !== 'none',
+            authorBadgeTier: postTier,
             isOfficial: author?.isOfficial,
             caption: String(p.caption || ''),
             media: (p.media as PreparedMedia | undefined) || undefined,
@@ -404,6 +700,9 @@ export async function bootstrapFromCloud(): Promise<CloudBootstrapPayload | null
             createdAt: new Date(String(p.created_at || Date.now())).getTime(),
           };
         });
+
+        const { accounts, posts } = applyPendingMutationsToState(rawAccounts, rawPosts);
+        const accMap = new Map(accounts.map((a) => [a.id, a]));
 
         const chats: ChatThread[] = (chatsRes.data || []).map((c: Record<string, unknown>) => {
           const participantIds = Array.isArray(c.participant_ids)
@@ -488,11 +787,41 @@ export async function bootstrapFromCloud(): Promise<CloudBootstrapPayload | null
 
   try {
     const payload = await apiFetch<CloudBootstrapPayload>('/api/bootstrap');
-    hydrateFromCloudPayload(payload);
-    return payload;
+    const applied = applyPendingMutationsToState(payload.accounts || [], payload.posts || []);
+    const nextPayload: CloudBootstrapPayload = {
+      ...payload,
+      ...(payload.accounts && payload.accounts.length > 0 ? { accounts: applied.accounts } : {}),
+      ...(payload.posts ? { posts: applied.posts } : {}),
+    };
+    hydrateFromCloudPayload(nextPayload);
+    return nextPayload;
   } catch {
     return null;
   }
+}
+
+export async function bootstrapFromCloud(): Promise<CloudBootstrapPayload | null> {
+  if (activeBootstrapPromise) {
+    bootstrapNeedsRerun = true;
+    return activeBootstrapPromise;
+  }
+
+  activeBootstrapPromise = (async () => {
+    try {
+      let result = await runBootstrapFromCloud();
+      while (bootstrapNeedsRerun) {
+        bootstrapNeedsRerun = false;
+        const rerunResult = await runBootstrapFromCloud();
+        if (rerunResult) result = rerunResult;
+      }
+      return result;
+    } finally {
+      activeBootstrapPromise = null;
+      bootstrapNeedsRerun = false;
+    }
+  })();
+
+  return activeBootstrapPromise;
 }
 
 async function bridgeSupabaseSessionToExpress(
@@ -525,9 +854,7 @@ export async function restoreCloudSession(): Promise<AuthUser | null> {
       if (session?.user) {
         const bridged = await bridgeSupabaseSessionToExpress(session.access_token);
         const profileUser = await ensureSupabaseProfileRow(session.user);
-        return bridged
-          ? { ...profileUser, ...bridged, role: profileUser.role, badgeTier: profileUser.badgeTier, verified: profileUser.verified }
-          : profileUser;
+        return mergeSupabaseAndBridgedUser(profileUser, bridged);
       }
     } catch {
       // ignore
@@ -586,9 +913,7 @@ export async function cloudRegister(input: {
         handle: cleanHandle,
       });
       await bootstrapFromCloud();
-      return bridged
-        ? { ...profileUser, ...bridged, role: profileUser.role, badgeTier: profileUser.badgeTier, verified: profileUser.verified }
-        : profileUser;
+      return mergeSupabaseAndBridgedUser(profileUser, bridged);
     }
   }
 
@@ -627,19 +952,6 @@ export async function cloudLogin(input: {
           emailToUse = String(foundProfile.email);
         }
       }
-      if (!emailToUse.includes('@') || emailToUse.startsWith('@')) {
-        try {
-          const searchRes = await apiFetch<{ profiles: AuthUser[] }>(
-            `/api/profiles/search?q=${encodeURIComponent(searchHandle)}`
-          );
-          const matched = searchRes.profiles?.find(
-            (p) => p.handle.toLowerCase() === searchHandle && p.email
-          );
-          if (matched?.email) emailToUse = matched.email;
-        } catch {
-          // ignore
-        }
-      }
     }
 
     if (emailToUse.includes('@') && !emailToUse.startsWith('@')) {
@@ -654,9 +966,7 @@ export async function cloudLogin(input: {
         });
         const profileUser = await ensureSupabaseProfileRow(data.user);
         await bootstrapFromCloud();
-        return bridged
-          ? { ...profileUser, ...bridged, role: profileUser.role, badgeTier: profileUser.badgeTier, verified: profileUser.verified }
-          : profileUser;
+        return mergeSupabaseAndBridgedUser(profileUser, bridged);
       }
 
       if (error) {
@@ -808,12 +1118,12 @@ export async function cloudSearchProfiles(query: string): Promise<AuthUser[]> {
   const q = query.trim().toLowerCase();
   if (await isSupabaseSchemaReady() && supabase) {
     try {
-      const req = supabase.from('profiles').select('*');
+      const req = supabase.from('profiles').select(PUBLIC_PROFILE_COLUMNS);
       const { data, error } = q
         ? await req.or(`username.ilike.%${q}%,display_name.ilike.%${q}%`).limit(30)
         : await req.limit(30);
       if (!error && data) {
-        return data.map((r) => mapSupabaseProfileToUser(r as SupabaseProfileRow));
+        return data.map((r) => mapSupabaseProfileToUser(r as SupabaseProfileRow, { includeEmail: false }));
       }
     } catch {
       // fall back to Express
@@ -876,81 +1186,184 @@ export async function cloudUpdateProfile(userId: string, patch: Partial<AuthUser
   }
 }
 
-export async function cloudToggleFollow(targetUserId: string, actorId?: string): Promise<void> {
-  if (actorId && (await isSupabaseSchemaReady()) && supabase) {
-    try {
-      const { data: actorRow } = await supabase
-        .from('profiles')
-        .select('following_list')
-        .eq('id', actorId)
-        .maybeSingle();
-      if (actorRow) {
-        const list = Array.isArray(actorRow.following_list) ? (actorRow.following_list as string[]) : [];
-        const next = list.includes(targetUserId)
-          ? list.filter((id) => id !== targetUserId)
-          : [...list, targetUserId];
-        await supabase.from('profiles').update({ following_list: next }).eq('id', actorId);
-      }
-    } catch {
-      // ignore
-    }
+export async function cloudToggleFollow(
+  targetUserId: string,
+  actorId?: string,
+  nowFollowing?: boolean
+): Promise<void> {
+  const key = actorId ? `${actorId}->${targetUserId}` : '';
+  if (actorId && key && nowFollowing !== undefined) {
+    pendingFollows.set(key, { actorId, targetId: targetUserId, following: nowFollowing });
   }
 
   try {
-    await apiFetch(`/api/profiles/${encodeURIComponent(targetUserId)}/follow`, {
-      method: 'POST',
-      body: JSON.stringify({ actorId }),
-    });
-  } catch {
-    // ignore
+    if (actorId && (await isSupabaseSchemaReady()) && supabase) {
+      try {
+        const { data: authData } = await supabase.auth.getUser();
+        const authUid = authData.user?.id;
+
+        if (UUID_RE.test(actorId) && authUid === actorId) {
+          const { data: actorRow } = await supabase
+            .from('profiles')
+            .select('following_list')
+            .eq('id', actorId)
+            .maybeSingle();
+          const list = Array.isArray(actorRow?.following_list)
+            ? (actorRow.following_list as string[])
+            : [];
+          const shouldFollow =
+            nowFollowing !== undefined ? nowFollowing : !list.includes(targetUserId);
+          const next = shouldFollow
+            ? Array.from(new Set([...list, targetUserId]))
+            : list.filter((id) => id !== targetUserId);
+          await supabase.from('profiles').update({ following_list: next }).eq('id', actorId);
+        }
+
+        if (UUID_RE.test(targetUserId) && authUid === targetUserId) {
+          const { data: targetRow } = await supabase
+            .from('profiles')
+            .select('followers_list')
+            .eq('id', targetUserId)
+            .maybeSingle();
+          const list = Array.isArray(targetRow?.followers_list)
+            ? (targetRow.followers_list as string[])
+            : [];
+          const shouldFollow =
+            nowFollowing !== undefined ? nowFollowing : !list.includes(actorId);
+          const next = shouldFollow
+            ? Array.from(new Set([...list, actorId]))
+            : list.filter((id) => id !== actorId);
+          await supabase.from('profiles').update({ followers_list: next }).eq('id', targetUserId);
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    try {
+      await apiFetch(`/api/profiles/${encodeURIComponent(targetUserId)}/follow`, {
+        method: 'POST',
+        body: JSON.stringify({ actorId }),
+      });
+    } catch {
+      // ignore
+    }
+  } finally {
+    if (key && pendingFollows.get(key)?.following === nowFollowing) {
+      window.setTimeout(() => {
+        if (pendingFollows.get(key)?.following === nowFollowing) {
+          pendingFollows.delete(key);
+        }
+      }, 1500);
+    }
   }
+}
+
+async function upsertSupabasePostRow(post: Post): Promise<boolean> {
+  if (!supabase || !UUID_RE.test(post.authorId)) return false;
+  const { error } = await supabase.from('posts').upsert({
+    id: post.id,
+    author_id: post.authorId,
+    caption: post.caption,
+    kind: post.kind,
+    niche: post.niche || null,
+    tags: post.tags || [],
+    media: post.media || null,
+    music: post.music || null,
+    audio_track: post.audioTrack || null,
+    saved_by_ids: post.savedByIds || [],
+  });
+  return !error;
 }
 
 export async function cloudCreatePost(post: Post): Promise<void> {
-  if (await isSupabaseSchemaReady() && supabase) {
+  pendingPosts.set(post.id, post);
+  pendingDeletedPostIds.delete(post.id);
+
+  const work = (async () => {
     try {
-      await supabase.from('posts').insert({
-        id: post.id,
-        author_id: post.authorId,
-        caption: post.caption,
-        kind: post.kind,
-        niche: post.niche || null,
-        tags: post.tags || [],
-        media: post.media || null,
-        music: post.music || null,
-        audio_track: post.audioTrack || null,
-        saved_by_ids: [],
-      });
-    } catch {
-      // fall through
+      if ((await isSupabaseSchemaReady()) && supabase && UUID_RE.test(post.authorId)) {
+        try {
+          await upsertSupabasePostRow(post);
+        } catch {
+          // fall through
+        }
+      }
+      try {
+        await apiFetch('/api/posts', {
+          method: 'POST',
+          body: JSON.stringify(post),
+        });
+      } catch {
+        // ignore
+      }
+    } finally {
+      window.setTimeout(() => {
+        pendingPosts.delete(post.id);
+      }, 4000);
+      postCreationPromises.delete(post.id);
     }
-  }
-  try {
-    await apiFetch('/api/posts', {
-      method: 'POST',
-      body: JSON.stringify(post),
-    });
-  } catch {
-    // ignore
-  }
+  })();
+
+  postCreationPromises.set(post.id, work);
+  return work;
 }
 
 export async function cloudToggleLike(postId: string, userId: string, nowLiked: boolean): Promise<void> {
-  if (await isSupabaseSchemaReady() && supabase) {
-    try {
-      if (nowLiked) {
-        await supabase.from('likes').upsert({ post_id: postId, user_id: userId });
-      } else {
-        await supabase.from('likes').delete().eq('post_id', postId).eq('user_id', userId);
+  let postMap = pendingLikes.get(postId);
+  if (!postMap) {
+    postMap = new Map();
+    pendingLikes.set(postId, postMap);
+  }
+  postMap.set(userId, nowLiked);
+
+  try {
+    const pendingCreate = postCreationPromises.get(postId);
+    if (pendingCreate) await pendingCreate;
+
+    if ((await isSupabaseSchemaReady()) && supabase && UUID_RE.test(userId)) {
+      try {
+        if (nowLiked) {
+          let { error } = await supabase
+            .from('likes')
+            .upsert({ post_id: postId, user_id: userId }, { onConflict: 'post_id,user_id', ignoreDuplicates: true });
+
+          if (error?.code === '23503') {
+            const localPost = readLocalPostsCache().find((p) => p.id === postId);
+            if (localPost && UUID_RE.test(localPost.authorId)) {
+              const created = await upsertSupabasePostRow(localPost);
+              if (created) {
+                const retry = await supabase
+                  .from('likes')
+                  .upsert({ post_id: postId, user_id: userId }, { onConflict: 'post_id,user_id', ignoreDuplicates: true });
+                error = retry.error;
+              }
+            }
+          }
+          if (error) {
+            await supabase.from('likes').insert({ post_id: postId, user_id: userId });
+          }
+        } else {
+          await supabase.from('likes').delete().eq('post_id', postId).eq('user_id', userId);
+        }
+      } catch {
+        // ignore
       }
+    }
+
+    try {
+      await apiFetch(`/api/posts/${encodeURIComponent(postId)}/like`, { method: 'POST' });
     } catch {
       // ignore
     }
-  }
-  try {
-    await apiFetch(`/api/posts/${encodeURIComponent(postId)}/like`, { method: 'POST' });
-  } catch {
-    // ignore
+  } finally {
+    window.setTimeout(() => {
+      const m = pendingLikes.get(postId);
+      if (m && m.get(userId) === nowLiked) {
+        m.delete(userId);
+        if (m.size === 0) pendingLikes.delete(postId);
+      }
+    }, 2000);
   }
 }
 
@@ -984,33 +1397,127 @@ export async function cloudToggleSave(postId: string): Promise<void> {
 
 export async function cloudAddComment(
   postId: string,
-  comment: { id: string; authorId: string; author: string; handle: string; text: string }
+  comment: PostComment
 ): Promise<void> {
-  if (await isSupabaseSchemaReady() && supabase) {
+  const existingPending = pendingComments.get(postId) || [];
+  pendingComments.set(postId, [...existingPending, comment]);
+
+  try {
+    const pendingCreate = postCreationPromises.get(postId);
+    if (pendingCreate) await pendingCreate;
+
+    if ((await isSupabaseSchemaReady()) && supabase && UUID_RE.test(comment.authorId)) {
+      try {
+        const basePayload = {
+          id: comment.id,
+          post_id: postId,
+          author_id: comment.authorId,
+          author_name: comment.author,
+          author_handle: comment.handle,
+          text: comment.text,
+          likes: comment.likes || 0,
+        };
+        let { error } = await supabase.from('comments').insert({
+          ...basePayload,
+          liked_by_ids: comment.likedByIds || [],
+        });
+
+        if (error && (error.code === '42703' || error.code === 'PGRST204')) {
+          const fallbackRes = await supabase.from('comments').insert(basePayload);
+          error = fallbackRes.error;
+        }
+
+        if (error?.code === '23503') {
+          const localPost = readLocalPostsCache().find((p) => p.id === postId);
+          if (localPost && UUID_RE.test(localPost.authorId)) {
+            const created = await upsertSupabasePostRow(localPost);
+            if (created) {
+              const retry = await supabase.from('comments').insert(basePayload);
+              error = retry.error;
+            }
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
     try {
-      await supabase.from('comments').insert({
-        id: comment.id,
-        post_id: postId,
-        author_id: comment.authorId,
-        author_name: comment.author,
-        author_handle: comment.handle,
-        text: comment.text,
+      await apiFetch(`/api/posts/${encodeURIComponent(postId)}/comments`, {
+        method: 'POST',
+        body: JSON.stringify({
+          id: comment.id,
+          text: comment.text,
+          authorAvatar: comment.authorAvatar,
+          authorVerified: comment.authorVerified,
+          authorBadgeTier: comment.authorBadgeTier,
+          isOfficial: comment.isOfficial,
+        }),
       });
     } catch {
       // ignore
     }
+  } finally {
+    window.setTimeout(() => {
+      const list = pendingComments.get(postId);
+      if (list) {
+        const filtered = list.filter((c) => c.id !== comment.id);
+        if (filtered.length > 0) pendingComments.set(postId, filtered);
+        else pendingComments.delete(postId);
+      }
+    }, 3500);
   }
+}
+
+export async function cloudToggleCommentLike(
+  postId: string,
+  commentId: string,
+  userId: string,
+  liked: boolean,
+  likes: number,
+  likedByIds: string[]
+): Promise<void> {
+  const key = `${postId}:${commentId}:${userId}`;
+  pendingCommentLikes.set(key, { postId, commentId, userId, liked, likes, likedByIds });
+
   try {
-    await apiFetch(`/api/posts/${encodeURIComponent(postId)}/comments`, {
-      method: 'POST',
-      body: JSON.stringify({ text: comment.text }),
-    });
-  } catch {
-    // ignore
+    const pendingCreate = postCreationPromises.get(postId);
+    if (pendingCreate) await pendingCreate;
+
+    if ((await isSupabaseSchemaReady()) && supabase && UUID_RE.test(userId)) {
+      try {
+        const { error } = await supabase
+          .from('comments')
+          .update({ likes, liked_by_ids: likedByIds })
+          .eq('id', commentId);
+        if (error && (error.code === '42703' || error.code === 'PGRST204')) {
+          await supabase.from('comments').update({ likes }).eq('id', commentId);
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    try {
+      await apiFetch(
+        `/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}/like`,
+        { method: 'POST' }
+      );
+    } catch {
+      // ignore
+    }
+  } finally {
+    window.setTimeout(() => {
+      if (pendingCommentLikes.get(key)?.liked === liked) {
+        pendingCommentLikes.delete(key);
+      }
+    }, 2500);
   }
 }
 
 export async function cloudDeletePost(postId: string): Promise<void> {
+  pendingDeletedPostIds.add(postId);
+  pendingPosts.delete(postId);
   if (await isSupabaseSchemaReady() && supabase) {
     try {
       await supabase.from('posts').delete().eq('id', postId);

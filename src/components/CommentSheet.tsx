@@ -2,7 +2,14 @@ import { useState } from 'react';
 import { Heart, Send } from 'lucide-react';
 import { Sheet } from '@/components/Sheet';
 import { Avatar } from '@/components/Avatar';
-import { addComment, type Post, type AuthUser } from '@/store';
+import { VerifiedBadge } from '@/components/VerifiedBadge';
+import {
+  addComment,
+  resolveBadgeTier,
+  toggleCommentLike,
+  type AuthUser,
+  type Post,
+} from '@/store';
 import { formatCount, timeAgo } from '@/utils/format';
 
 interface CommentSheetProps {
@@ -10,14 +17,28 @@ interface CommentSheetProps {
   onClose: () => void;
   post: Post | null;
   user: AuthUser;
+  accounts: AuthUser[];
   onChanged: () => void;
+  onSelectAccount?: (account: AuthUser) => void;
+  zIndexClass?: string;
 }
 
-export function CommentSheet({ open, onClose, post, user, onChanged }: CommentSheetProps) {
+export function CommentSheet({
+  open,
+  onClose,
+  post,
+  user,
+  accounts,
+  onChanged,
+  onSelectAccount,
+  zIndexClass = 'z-[60]',
+}: CommentSheetProps) {
   const [text, setText] = useState('');
-  const [likedComments, setLikedComments] = useState<Set<string>>(new Set());
 
   if (!post) return null;
+
+  const accountById = new Map(accounts.map((a) => [a.id, a]));
+  const accountByHandle = new Map(accounts.map((a) => [a.handle.toLowerCase(), a]));
 
   const submit = () => {
     if (!text.trim()) return;
@@ -31,42 +52,99 @@ export function CommentSheet({ open, onClose, post, user, onChanged }: CommentSh
     onChanged();
   };
 
-  const toggleCommentLike = (id: string) => {
-    setLikedComments((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+  const handleToggleCommentLike = (commentId: string) => {
+    toggleCommentLike(post.id, commentId, user.id);
+    onChanged();
   };
 
   return (
-    <Sheet open={open} onClose={onClose} title="Comentários">
+    <Sheet open={open} onClose={onClose} title="Comentários" zIndexClass={zIndexClass}>
       <div className="flex flex-col" style={{ minHeight: '40vh' }}>
         <div className="thin-scroll flex-1 overflow-y-auto px-4 py-3" style={{ maxHeight: '52vh' }}>
           {post.comments.length === 0 && (
-            <p className="py-10 text-center text-sm text-text-3">Nenhum comentário ainda. Seja o primeiro.</p>
+            <p className="py-10 text-center text-sm text-text-3">
+              Nenhum comentário ainda. Seja o primeiro.
+            </p>
           )}
           <div className="space-y-4">
             {post.comments.map((c) => {
-              const liked = likedComments.has(c.id);
+              const liveAuthor =
+                accountById.get(c.authorId) ??
+                accountByHandle.get((c.handle || '').toLowerCase());
+              const displayName = liveAuthor?.name || c.author || 'Usuário SYNQ';
+              const displayHandle = liveAuthor?.handle || c.handle || '@synq';
+              const avatarSrc = liveAuthor?.avatar ?? c.authorAvatar;
+              const isOfficial = Boolean(liveAuthor?.isOfficial ?? c.isOfficial);
+              const badgeTier = liveAuthor
+                ? resolveBadgeTier(liveAuthor)
+                : c.authorBadgeTier ?? (c.authorVerified ? 'blue' : 'none');
+              const liked = (c.likedByIds || []).includes(user.id);
+              const likesCount = Math.max(Number(c.likes || 0), (c.likedByIds || []).length);
+              const canInspect = Boolean(liveAuthor && onSelectAccount);
+
               return (
                 <div key={c.id} className="flex gap-3">
-                  <Avatar name={c.author} size={36} />
+                  <button
+                    type="button"
+                    disabled={!canInspect}
+                    onClick={() => liveAuthor && onSelectAccount?.(liveAuthor)}
+                    aria-label={`Ver perfil de ${displayName}`}
+                    className={`shrink-0 ${canInspect ? 'cursor-pointer' : 'cursor-default'}`}
+                  >
+                    <Avatar
+                      name={displayName}
+                      src={avatarSrc}
+                      size={36}
+                      ring={isOfficial}
+                    />
+                  </button>
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-baseline gap-2">
-                      <span className="text-[14px] font-semibold text-text">{c.handle}</span>
-                      <span className="text-[12px] text-text-3">{timeAgo(c.createdAt)}</span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={!canInspect}
+                        onClick={() => liveAuthor && onSelectAccount?.(liveAuthor)}
+                        className={`flex items-center gap-1 text-left ${
+                          canInspect ? 'cursor-pointer hover:underline' : 'cursor-default'
+                        }`}
+                      >
+                        <span className="truncate text-[13px] font-semibold text-white">
+                          {displayName}
+                        </span>
+                        <VerifiedBadge
+                          tier={badgeTier}
+                          verified={badgeTier !== 'none'}
+                          isOfficial={isOfficial}
+                          size={13}
+                          holderHandle={displayHandle}
+                        />
+                        {isOfficial && (
+                          <span className="rounded bg-up/15 px-1.5 py-0.5 text-[9px] font-semibold text-up">
+                            Oficial
+                          </span>
+                        )}
+                      </button>
+                      <span className="truncate text-[12px] text-text-3">{displayHandle}</span>
+                      <span className="text-[11px] text-text-3">· {timeAgo(c.createdAt)}</span>
                     </div>
-                    <p className="text-[14px] leading-snug text-text">{c.text}</p>
+                    <p className="mt-0.5 break-words text-[14px] leading-snug text-text">
+                      {c.text}
+                    </p>
                   </div>
                   <button
-                    onClick={() => toggleCommentLike(c.id)}
+                    type="button"
+                    onClick={() => handleToggleCommentLike(c.id)}
                     aria-label="Curtir comentário"
-                    className="flex min-h-[36px] min-w-[36px] flex-col items-center justify-center gap-0.5 pt-1"
+                    className="flex min-h-[36px] min-w-[36px] shrink-0 flex-col items-center justify-center gap-0.5 pt-1"
                   >
-                    <Heart size={15} className={liked ? 'text-down' : 'text-text-3'} fill={liked ? 'currentColor' : 'none'} />
-                    <span className="text-[11px] tabular-nums text-text-3">{formatCount(c.likes + (liked ? 1 : 0))}</span>
+                    <Heart
+                      size={15}
+                      className={liked ? 'text-down' : 'text-text-3'}
+                      fill={liked ? 'currentColor' : 'none'}
+                    />
+                    <span className="text-[11px] tabular-nums text-text-3">
+                      {formatCount(likesCount)}
+                    </span>
                   </button>
                 </div>
               );
@@ -74,7 +152,7 @@ export function CommentSheet({ open, onClose, post, user, onChanged }: CommentSh
           </div>
         </div>
         <div className="hairline-t flex items-center gap-2 p-3">
-          <Avatar name={user.name} src={user.avatar} size={32} />
+          <Avatar name={user.name} src={user.avatar} size={32} ring={Boolean(user.isOfficial)} />
           <input
             value={text}
             onChange={(e) => setText(e.target.value)}
@@ -83,6 +161,7 @@ export function CommentSheet({ open, onClose, post, user, onChanged }: CommentSh
             className="flex-1 rounded-full bg-surface-2 px-4 py-2.5 text-[14px] text-text outline-none placeholder:text-text-3"
           />
           <button
+            type="button"
             onClick={submit}
             disabled={!text.trim()}
             aria-label="Enviar comentário"

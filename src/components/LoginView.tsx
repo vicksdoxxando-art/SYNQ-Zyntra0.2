@@ -11,8 +11,8 @@ import {
   UserCheck,
 } from 'lucide-react';
 import {
-  getAccounts,
   getBrandName,
+  getDeviceKnownAccounts,
   APP_LOGO,
   upsertSyncedAccount,
   type AuthUser,
@@ -59,7 +59,7 @@ export function LoginView({ onSuccess }: LoginViewProps) {
   const [infoMsg, setInfoMsg] = useState('');
 
   const brandName = getBrandName();
-  const existingAccounts = getAccounts().filter((a) => !a.isOfficial && !a.isGhost);
+  const existingAccounts = getDeviceKnownAccounts();
 
   const switchMode = (nextMode: AuthMode, prefillEmail?: string) => {
     setMode(nextMode);
@@ -197,7 +197,7 @@ export function LoginView({ onSuccess }: LoginViewProps) {
   };
 
   const handleQuickFill = (acct: AuthUser) => {
-    switchMode('login', acct.email || acct.handle);
+    switchMode('login', acct.handle);
     setPassword('');
   };
 

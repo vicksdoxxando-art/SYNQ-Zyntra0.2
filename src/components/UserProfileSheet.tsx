@@ -40,6 +40,7 @@ interface UserProfileSheetProps {
   onOpenPhotoPost: (post: Post) => void;
   onOpenReel: (reelId: string) => void;
   onSelectAccount?: (account: AuthUser) => void;
+  zIndexClass?: string;
 }
 
 export function UserProfileSheet({
@@ -54,6 +55,7 @@ export function UserProfileSheet({
   onOpenPhotoPost,
   onOpenReel,
   onSelectAccount,
+  zIndexClass = 'z-[65]',
 }: UserProfileSheetProps) {
   const [playingBioSong, setPlayingBioSong] = useState(false);
   const [followModalTab, setFollowModalTab] = useState<'followers' | 'following' | null>(null);
@@ -75,46 +77,66 @@ export function UserProfileSheet({
       stopAudio();
       setDmNotice('');
       setPendingExternalUrl(null);
+      setFollowModalTab(null);
+    } else {
+      setFollowModalTab(null);
     }
     return () => stopAudio();
   }, [open, account?.id]);
 
   if (!account) return null;
 
-  const isFollowing = currentUser.followingList.includes(account.id);
+  const accountMap = new Map(accounts.map((a) => [a.id, a]));
+  const liveAccount = accountMap.get(account.id) ?? account;
+  const followerIdSet = new Set<string>(liveAccount.followersList || []);
+  for (const a of accounts) {
+    if ((a.followingList || []).includes(liveAccount.id)) {
+      followerIdSet.add(a.id);
+    }
+  }
+  const followerCount = Array.from(followerIdSet).filter((id) => {
+    const found = accountMap.get(id);
+    return Boolean(found && !found.suspended);
+  }).length;
+  const followingCount = Array.from(new Set(liveAccount.followingList || [])).filter((id) => {
+    const found = accountMap.get(id);
+    return Boolean(found && !found.suspended);
+  }).length;
+
+  const isFollowing = currentUser.followingList.includes(liveAccount.id);
   const isPrivateHidden = Boolean(
-    account.settings?.privateAccount &&
-      account.id !== currentUser.id &&
+    liveAccount.settings?.privateAccount &&
+      liveAccount.id !== currentUser.id &&
       !isFollowing &&
       !isFounderUser(currentUser)
   );
-  const userPosts = isPrivateHidden ? [] : posts.filter((p) => p.authorId === account.id);
-  const safeHref = sanitizeExternalUrl(account.link);
-  const dmCheck = canSendDirectMessage(currentUser, account);
-  const connectedPlatforms = (account.connections || []).filter(
+  const userPosts = isPrivateHidden ? [] : posts.filter((p) => p.authorId === liveAccount.id);
+  const safeHref = sanitizeExternalUrl(liveAccount.link);
+  const dmCheck = canSendDirectMessage(currentUser, liveAccount);
+  const connectedPlatforms = (liveAccount.connections || []).filter(
     (c) => c.connected && c.showOnProfile
   );
-  const spotifyConn = (account.connections || []).find((c) => c.platform === 'spotify');
+  const spotifyConn = (liveAccount.connections || []).find((c) => c.platform === 'spotify');
   const showSpotifyCard = Boolean(
     spotifyConn?.connected &&
-      account.spotifyActivity?.active &&
-      account.spotifyActivity?.title
+      liveAccount.spotifyActivity?.active &&
+      liveAccount.spotifyActivity?.title
   );
-  const activeGames = (account.connections || []).filter(
+  const activeGames = (liveAccount.connections || []).filter(
     (c) => c.platform !== 'spotify' && c.connected && c.playingNow && c.currentGame?.trim()
   );
 
   const toggleBioSong = () => {
-    if (!account.bioSong) return;
+    if (!liveAccount.bioSong) return;
     if (playingBioSong) {
       stopAudio();
       return;
     }
     setPlayingBioSong(true);
-    if (account.bioSong.previewUrl) {
+    if (liveAccount.bioSong.previewUrl) {
       if (!audioRef.current) audioRef.current = new Audio();
-      audioRef.current.src = account.bioSong.previewUrl;
-      audioRef.current.currentTime = account.bioSong.startSec ?? 0;
+      audioRef.current.src = liveAccount.bioSong.previewUrl;
+      audioRef.current.currentTime = liveAccount.bioSong.startSec ?? 0;
       audioRef.current.onended = () => setPlayingBioSong(false);
       void audioRef.current.play().catch(() => ambientPlayer.start('bio'));
     } else {
@@ -123,14 +145,20 @@ export function UserProfileSheet({
   };
 
   return (
-    <Sheet open={open} onClose={onClose} title={account.handle} maxHeight="90vh">
+    <Sheet
+      open={open}
+      onClose={onClose}
+      title={liveAccount.handle}
+      maxHeight="90vh"
+      zIndexClass={zIndexClass}
+    >
       <div className="pb-8">
         {/* Clean banner */}
         <div className="relative h-28 w-full overflow-hidden bg-surface-2">
-          {account.banner ? (
+          {liveAccount.banner ? (
             <img
-              src={account.banner}
-              alt={`Capa de ${account.name}`}
+              src={liveAccount.banner}
+              alt={`Capa de ${liveAccount.name}`}
               referrerPolicy="no-referrer"
               className="h-full w-full object-cover"
             />
@@ -142,23 +170,23 @@ export function UserProfileSheet({
 
         <div className="px-4">
           <div className="-mt-10 relative z-10 w-fit">
-            <Avatar name={account.name} src={account.avatar} size={76} ring={Boolean(account.isOfficial)} />
+            <Avatar name={liveAccount.name} src={liveAccount.avatar} size={76} ring={Boolean(liveAccount.isOfficial)} />
           </div>
 
           <div className="mt-2.5 flex items-center gap-2">
-            <h2 className="text-lg font-bold text-white">{account.name}</h2>
+            <h2 className="text-lg font-bold text-white">{liveAccount.name}</h2>
             <VerifiedBadge
-              tier={account.badgeTier}
-              verified={account.verified}
-              isOfficial={account.isOfficial}
+              tier={liveAccount.badgeTier}
+              verified={liveAccount.verified}
+              isOfficial={liveAccount.isOfficial}
               size={16}
-              holderHandle={account.handle}
+              holderHandle={liveAccount.handle}
             />
           </div>
 
           <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-2">
-            <span>{account.handle}</span>
-            {account.isOfficial && (
+            <span>{liveAccount.handle}</span>
+            {liveAccount.isOfficial && (
               <span className="rounded bg-up/15 px-1.5 py-0.5 text-[10px] font-semibold text-up">
                 Oficial SYNQ
               </span>
@@ -168,19 +196,19 @@ export function UserProfileSheet({
               onClick={() => accounts.length > 0 && setFollowModalTab('followers')}
               className="tabular-nums hover:text-white transition"
             >
-              <strong className="text-white">{formatCount(account.followersList.length)}</strong> seguidores
+              <strong className="text-white">{formatCount(followerCount)}</strong> seguidores
             </button>
             <button
               type="button"
               onClick={() => accounts.length > 0 && setFollowModalTab('following')}
               className="tabular-nums hover:text-white transition"
             >
-              <strong className="text-white">{formatCount(account.followingList.length)}</strong> seguindo
+              <strong className="text-white">{formatCount(followingCount)}</strong> seguindo
             </button>
           </div>
 
-          {account.bio && (
-            <p className="mt-2.5 text-xs leading-relaxed text-text-2">{account.bio}</p>
+          {liveAccount.bio && (
+            <p className="mt-2.5 text-xs leading-relaxed text-text-2">{liveAccount.bio}</p>
           )}
 
           {safeHref && (
@@ -252,10 +280,10 @@ export function UserProfileSheet({
           {showSpotifyCard && (
             <div className="mt-3 flex items-center justify-between gap-2.5 rounded-xl bg-surface-2 p-2.5 hairline">
               <div className="flex min-w-0 items-center gap-2.5">
-                {account.spotifyActivity.cover ? (
+                {liveAccount.spotifyActivity.cover ? (
                   <img
-                    src={account.spotifyActivity.cover}
-                    alt={account.spotifyActivity.title}
+                    src={liveAccount.spotifyActivity.cover}
+                    alt={liveAccount.spotifyActivity.title}
                     referrerPolicy="no-referrer"
                     className="h-10 w-10 shrink-0 rounded-lg object-cover"
                   />
@@ -270,16 +298,16 @@ export function UserProfileSheet({
                     Ouvindo no Spotify
                   </div>
                   <div className="truncate text-xs font-semibold text-white">
-                    {account.spotifyActivity.title}
+                    {liveAccount.spotifyActivity.title}
                   </div>
                   <div className="truncate text-[11px] text-text-3">
-                    {account.spotifyActivity.artist}
+                    {liveAccount.spotifyActivity.artist}
                   </div>
                 </div>
               </div>
-              {account.spotifyActivity.externalUrl && (
+              {liveAccount.spotifyActivity.externalUrl && (
                 <a
-                  href={account.spotifyActivity.externalUrl}
+                  href={liveAccount.spotifyActivity.externalUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   aria-label="Abrir no Spotify"
@@ -327,15 +355,15 @@ export function UserProfileSheet({
             );
           })}
 
-          {account.bioSong && (
+          {liveAccount.bioSong && (
             <div className="mt-3 flex items-center justify-between gap-2.5 rounded-xl bg-surface-2 px-3 py-2 hairline">
               <div className="flex min-w-0 items-center gap-2.5">
                 <Music2 size={14} className="shrink-0 text-up" />
                 <div className="min-w-0">
                   <div className="truncate text-xs font-semibold text-white">
-                    {account.bioSong.title}
+                    {liveAccount.bioSong.title}
                   </div>
-                  <div className="truncate text-[11px] text-text-3">{account.bioSong.artist}</div>
+                  <div className="truncate text-[11px] text-text-3">{liveAccount.bioSong.artist}</div>
                 </div>
               </div>
               <button
@@ -356,7 +384,7 @@ export function UserProfileSheet({
           <div className="mt-4 flex items-center gap-2">
             <button
               type="button"
-              onClick={() => onToggleFollow(account.id)}
+              onClick={() => onToggleFollow(liveAccount.id)}
               className={`flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-full py-2 text-xs font-semibold transition ${
                 isFollowing
                   ? 'bg-surface-2 text-white hairline hover:bg-surface-3'
@@ -375,7 +403,7 @@ export function UserProfileSheet({
                   return;
                 }
                 onClose();
-                onStartDirectChat(account);
+                onStartDirectChat(liveAccount);
               }}
               className={`flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-full bg-surface-2 py-2 text-xs font-semibold hairline transition ${
                 dmCheck.allowed ? 'text-white hover:bg-surface-3' : 'text-text-3 opacity-70'
@@ -468,7 +496,7 @@ export function UserProfileSheet({
         <FollowListSheet
           open={followModalTab !== null}
           onClose={() => setFollowModalTab(null)}
-          targetUser={account}
+          targetUser={liveAccount}
           initialTab={followModalTab ?? 'followers'}
           currentUser={currentUser}
           accounts={accounts}

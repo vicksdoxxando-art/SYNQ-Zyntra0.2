@@ -40,7 +40,7 @@ export const BADGE_TIER_META: Record<Exclude<VerificationTier, 'none'>, BadgeTie
     shortLabel: 'Platinum - Fundador / Oficial',
     title: 'Fundador / Oficial SYNQ',
     description:
-      'Selo Platinum iridescente de autoridade máxima, reservado exclusivamente ao Fundador (vandalizmu@gmail.com) e ao canal oficial @synq.official.',
+      'Selo Platinum iridescente de autoridade máxima, reservado exclusivamente ao Fundador e aos canais oficiais verificados da plataforma.',
     accentClass: 'text-[#A5F3FC]',
   },
 };

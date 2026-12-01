@@ -774,21 +774,24 @@ export function FeedView({
 
               {peerStoryGroups.map(([authorId, group]) => {
                 const first = group[0];
+                const storyAuthor = accountMap.get(authorId);
+                const storyAuthorName = storyAuthor?.name || first.authorName;
+                const storyAuthorAvatar = storyAuthor?.avatar ?? first.authorAvatar;
                 const unseen = group.some((s) => !s.viewedByIds.includes(user.id));
                 return (
                   <button
                     key={authorId}
-                    onClick={() => onViewStories(group, 0, first.authorName)}
+                    onClick={() => onViewStories(group, 0, storyAuthorName)}
                     className="flex shrink-0 flex-col items-center gap-1.5"
                   >
                     <Avatar
-                      name={first.authorName}
-                      src={first.authorAvatar}
+                      name={storyAuthorName}
+                      src={storyAuthorAvatar}
                       size={56}
                       ring={unseen}
                     />
                     <span className="max-w-[64px] truncate text-[11px] text-text-2">
-                      {first.authorName.split(' ')[0]}
+                      {storyAuthorName.split(' ')[0]}
                     </span>
                   </button>
                 );
@@ -827,23 +830,47 @@ export function FeedView({
                     !revealedPostIds.includes(post.id)
                 );
 
+                const postAuthor = accountMap.get(post.authorId);
+                const authorName = postAuthor?.name || post.authorName;
+                const authorHandle = postAuthor?.handle || post.authorHandle;
+                const authorAvatar = postAuthor?.avatar ?? post.authorAvatar;
+                const authorVerified = postAuthor ? postAuthor.verified : post.authorVerified;
+                const authorBadgeTier = postAuthor ? postAuthor.badgeTier : post.authorBadgeTier;
+                const authorIsOfficial = Boolean(postAuthor?.isOfficial ?? post.isOfficial);
+
                 return (
                   <article key={post.id} className="px-4 py-4">
                     <div className="mb-3 flex items-center justify-between">
-                      <div className="flex min-w-0 items-center gap-3">
-                        <Avatar name={post.authorName} src={post.authorAvatar} size={38} />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (postAuthor) setInspectingAccountId(postAuthor.id);
+                        }}
+                        className="flex min-w-0 items-center gap-3 text-left transition hover:opacity-90"
+                      >
+                        <Avatar
+                          name={authorName}
+                          src={authorAvatar}
+                          size={38}
+                          ring={authorIsOfficial}
+                        />
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
                             <span className="truncate text-sm font-semibold text-text">
-                              {post.authorName}
+                              {authorName}
                             </span>
                             <VerifiedBadge
-                              tier={post.authorBadgeTier}
-                              verified={post.authorVerified}
-                              isOfficial={post.isOfficial}
+                              tier={authorBadgeTier}
+                              verified={authorVerified}
+                              isOfficial={authorIsOfficial}
                               size={14}
-                              holderHandle={post.authorHandle}
+                              holderHandle={authorHandle}
                             />
+                            {authorIsOfficial && (
+                              <span className="rounded bg-up/15 px-1.5 py-0.5 text-[9px] font-semibold text-up">
+                                Oficial
+                              </span>
+                            )}
                             {isMe &&
                               user.badges.slice(0, 2).map((b) => (
                                 <img
@@ -856,10 +883,10 @@ export function FeedView({
                               ))}
                           </div>
                           <div className="text-xs text-text-3">
-                            {post.authorHandle} · {timeAgo(post.createdAt)}
+                            {authorHandle} · {timeAgo(post.createdAt)}
                           </div>
                         </div>
-                      </div>
+                      </button>
 
                       <div className="relative flex items-center gap-2">
                         {post.kind === 'reel' && (

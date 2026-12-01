@@ -247,13 +247,88 @@ drop policy if exists "Curtidas visíveis" on public.likes;
 create policy "Curtidas visíveis" on public.likes for select using (true);
 drop policy if exists "Usuário curte" on public.likes;
 create policy "Usuário curte" on public.likes for insert with check (auth.uid() = user_id);
+drop policy if exists "Usuário atualiza curtida" on public.likes;
+create policy "Usuário atualiza curtida" on public.likes for update using (auth.uid() = user_id) with check (auth.uid() = user_id);
 drop policy if exists "Usuário descurte" on public.likes;
 create policy "Usuário descurte" on public.likes for delete using (auth.uid() = user_id);
+
+alter table public.comments add column if not exists liked_by_ids jsonb not null default '[]'::jsonb;
 
 drop policy if exists "Comentários visíveis" on public.comments;
 create policy "Comentários visíveis" on public.comments for select using (true);
 drop policy if exists "Usuário comenta" on public.comments;
 create policy "Usuário comenta" on public.comments for insert with check (auth.uid() = author_id);
+drop policy if exists "Usuários curtem comentários" on public.comments;
+create policy "Usuários curtem comentários" on public.comments for update using (auth.uid() is not null);
+drop policy if exists "Autor ou Fundador apaga comentário" on public.comments;
+create policy "Autor ou Fundador apaga comentário" on public.comments for delete using (
+  auth.uid() = author_id or exists (
+    select 1 from public.profiles p where p.id = auth.uid() and p.is_founder = true
+  )
+);
+
+-- 2b. Tabela FOLLOWS (Seguidores & Seguindo bidirecionais sincronizados)
+create table if not exists public.follows (
+  follower_id uuid not null references public.profiles(id) on delete cascade,
+  following_id uuid not null references public.profiles(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (follower_id, following_id),
+  constraint follows_no_self check (follower_id <> following_id)
+);
+
+create index if not exists idx_follows_follower on public.follows (follower_id);
+create index if not exists idx_follows_following on public.follows (following_id);
+
+alter table public.follows enable row level security;
+
+drop policy if exists "Seguidores visíveis" on public.follows;
+create policy "Seguidores visíveis" on public.follows for select using (true);
+drop policy if exists "Usuário segue" on public.follows;
+create policy "Usuário segue" on public.follows for insert with check (auth.uid() = follower_id);
+drop policy if exists "Usuário deixa de seguir ou remove seguidor" on public.follows;
+create policy "Usuário deixa de seguir ou remove seguidor" on public.follows for delete using (
+  auth.uid() = follower_id or auth.uid() = following_id
+);
+
+create or replace function public.sync_profile_follow_lists()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_follower uuid;
+  v_following uuid;
+begin
+  v_follower := coalesce(new.follower_id, old.follower_id);
+  v_following := coalesce(new.following_id, old.following_id);
+
+  update public.profiles
+  set following_list = coalesce(
+    (select jsonb_agg(f.following_id::text order by f.created_at asc)
+     from public.follows f
+     where f.follower_id = v_follower),
+    '[]'::jsonb
+  )
+  where id = v_follower;
+
+  update public.profiles
+  set followers_list = coalesce(
+    (select jsonb_agg(f.follower_id::text order by f.created_at asc)
+     from public.follows f
+     where f.following_id = v_following),
+    '[]'::jsonb
+  )
+  where id = v_following;
+
+  return coalesce(new, old);
+end;
+$$;
+
+drop trigger if exists trg_sync_profile_follows on public.follows;
+create trigger trg_sync_profile_follows
+after insert or delete on public.follows
+for each row execute function public.sync_profile_follow_lists();
 
 -- 3. Stories e Notas com Música
 create table if not exists public.stories (
@@ -347,6 +422,7 @@ declare
 begin
   foreach tbl in array array[
     'profiles',
+    'follows',
     'posts',
     'likes',
     'comments',

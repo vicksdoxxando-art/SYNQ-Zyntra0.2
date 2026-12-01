@@ -26,6 +26,7 @@ import {
   cloudSendMessage,
   cloudSentinelaShutdown,
   cloudSubmitReport,
+  cloudToggleCommentLike,
   cloudToggleFollow,
   cloudToggleLike,
   cloudToggleSave,
@@ -167,6 +168,7 @@ export interface AuthUser {
   role: 'owner' | 'user';
   badgeTier: VerificationTier;
   verified?: boolean;
+  isFounder?: boolean;
   isOfficial?: boolean;
   authorizedUserIds?: string[];
   isGhost?: boolean;
@@ -183,9 +185,14 @@ export interface PostComment {
   authorId: string;
   author: string;
   handle: string;
+  authorAvatar?: string;
+  authorVerified?: boolean;
+  authorBadgeTier?: VerificationTier;
+  isOfficial?: boolean;
   text: string;
   createdAt: number;
   likes: number;
+  likedByIds?: string[];
 }
 
 export interface Post {
@@ -404,9 +411,9 @@ const STORAGE_KEYS = {
   WATCH_PARTY: 'synq_v4_watch_party',
   SAVED_TRACKS: 'synq_v4_saved_tracks',
   SENTINELA_ALERTS: 'synq_v4_sentinela_alerts',
+  DEVICE_ACCOUNT_IDS: 'synq_v4_device_accounts',
 };
 
-export const FOUNDER_EMAIL = 'vandalizmu@gmail.com';
 export const OFFICIAL_CHANNEL_ID = 'synq-official';
 export const OFFICIAL_HANDLE = '@synq.official';
 export const APP_LOGO = '/assets/aistudio/Logotipo_SYNQ_Orbital_em_Preto_e_Branco_4c90b386.png';
@@ -538,6 +545,76 @@ export function setBrandName(name: string): string {
   return clean;
 }
 
+function dedupeIds(list: unknown): string[] {
+  if (!Array.isArray(list)) return [];
+  return Array.from(new Set(list.filter((x): x is string => typeof x === 'string' && x.length > 0)));
+}
+
+export function reconcileFollowSymmetry(accounts: AuthUser[]): AuthUser[] {
+  const followerSets = new Map<string, Set<string>>();
+  for (const acc of accounts) {
+    followerSets.set(acc.id, new Set(dedupeIds(acc.followersList)));
+  }
+  for (const acc of accounts) {
+    const following = dedupeIds(acc.followingList);
+    for (const targetId of following) {
+      const set = followerSets.get(targetId);
+      if (set) set.add(acc.id);
+    }
+  }
+  return accounts.map((acc) => ({
+    ...acc,
+    followingList: dedupeIds(acc.followingList),
+    followersList: Array.from(followerSets.get(acc.id) ?? dedupeIds(acc.followersList)),
+  }));
+}
+
+function enrichPostsFromAccounts(posts: Post[], accounts: AuthUser[]): Post[] {
+  const byId = new Map(accounts.map((a) => [a.id, a]));
+  const byHandle = new Map(accounts.map((a) => [a.handle.toLowerCase(), a]));
+
+  return posts.map((post) => {
+    const postAuthor = byId.get(post.authorId) ?? byHandle.get(post.authorHandle.toLowerCase());
+    const likedByIds = dedupeIds(post.likedByIds);
+    const savedByIds = dedupeIds(post.savedByIds);
+    const comments: PostComment[] = (Array.isArray(post.comments) ? post.comments : []).map((c) => {
+      const cAuthor = byId.get(c.authorId) ?? byHandle.get((c.handle || '').toLowerCase());
+      const cLikedByIds = dedupeIds(c.likedByIds);
+      const tier = cAuthor
+        ? resolveBadgeTier(cAuthor)
+        : c.authorBadgeTier ?? (c.authorVerified ? 'blue' : 'none');
+      return {
+        ...c,
+        author: cAuthor?.name || c.author || 'Usuário SYNQ',
+        handle: cAuthor?.handle || c.handle || '@synq',
+        authorAvatar: cAuthor?.avatar ?? c.authorAvatar,
+        authorBadgeTier: tier,
+        authorVerified: tier !== 'none',
+        isOfficial: Boolean(cAuthor?.isOfficial ?? c.isOfficial),
+        likedByIds: cLikedByIds,
+        likes: Math.max(Number(c.likes || 0), cLikedByIds.length),
+      };
+    });
+    const postTier = postAuthor
+      ? resolveBadgeTier(postAuthor)
+      : post.authorBadgeTier ?? (post.authorVerified ? 'blue' : 'none');
+
+    return {
+      ...post,
+      authorName: postAuthor?.name || post.authorName,
+      authorHandle: postAuthor?.handle || post.authorHandle,
+      authorAvatar: postAuthor?.avatar ?? post.authorAvatar,
+      authorBadgeTier: postTier,
+      authorVerified: postTier !== 'none',
+      isOfficial: Boolean(postAuthor?.isOfficial ?? post.isOfficial),
+      likedByIds,
+      likes: likedByIds.length,
+      savedByIds,
+      comments,
+    };
+  });
+}
+
 export function hydrateFromCloudPayload(payload: {
   brandName?: string;
   accounts?: AuthUser[];
@@ -559,19 +636,78 @@ export function hydrateFromCloudPayload(payload: {
       // ignore
     }
   }
+
+  let effectiveAccounts = getAccounts();
   if (Array.isArray(payload.accounts) && payload.accounts.length > 0) {
-    const existingMap = new Map(readJson<AuthUser[]>(STORAGE_KEYS.ACCOUNTS, []).map((a) => [a.id, a]));
-    const merged = payload.accounts.map((remote) => {
+    const existingList = readJson<AuthUser[]>(STORAGE_KEYS.ACCOUNTS, []);
+    const existingMap = new Map(existingList.map((a) => [a.id, a]));
+    const remoteIds = new Set(payload.accounts.map((r) => r.id));
+
+    const currentId = getCurrentUserId();
+    const returnId = getReturnOwnerId();
+    const mergedRemote = payload.accounts.map((remote) => {
       const local = existingMap.get(remote.id);
+      const isSelf = remote.id === currentId || remote.id === returnId;
       return enforceRoleInvariant({
         ...remote,
-        security: local?.security ?? remote.security,
+        email: isSelf ? (remote.email || local?.email || '') : '',
+        avatar: remote.avatar ?? local?.avatar,
+        banner: remote.banner ?? local?.banner,
+        bio: remote.bio || local?.bio || '',
+        followersList: dedupeIds([...(remote.followersList || []), ...(local?.followersList || [])]),
+        followingList:
+          Array.isArray(remote.followingList)
+            ? dedupeIds(remote.followingList)
+            : dedupeIds(local?.followingList),
+        security: isSelf ? (local?.security ?? remote.security) : undefined,
       });
     });
-    writeJson(STORAGE_KEYS.ACCOUNTS, merged);
+
+    // Preserva contas oficiais (@synq.*) e contas locais Ghost/não-UUID que não vêm da tabela Supabase profiles
+    const preservedLocals = existingList
+      .filter((a) => !remoteIds.has(a.id) && (a.isOfficial || isOfficialAccountId(a.id) || a.id.startsWith('ghost-') || a.id.startsWith('usr-')))
+      .map(enforceRoleInvariant);
+
+    const combined = [...mergedRemote, ...preservedLocals];
+    for (const preset of OFFICIAL_PRESETS) {
+      if (!combined.some((a) => a.id === preset.id)) {
+        combined.push(
+          buildNewUser({
+            id: preset.id,
+            name: preset.name,
+            handle: preset.handle,
+            bio: preset.bio,
+            isOfficial: true,
+          })
+        );
+      }
+    }
+
+    effectiveAccounts = reconcileFollowSymmetry(combined);
+    writeJson(STORAGE_KEYS.ACCOUNTS, effectiveAccounts);
   }
-  if (Array.isArray(payload.posts)) writeJson(STORAGE_KEYS.POSTS, payload.posts);
-  if (Array.isArray(payload.stories)) writeJson(STORAGE_KEYS.STORIES, payload.stories);
+
+  if (Array.isArray(payload.posts)) {
+    const enriched = enrichPostsFromAccounts(payload.posts, effectiveAccounts);
+    writeJson(STORAGE_KEYS.POSTS, enriched);
+  }
+  if (Array.isArray(payload.stories)) {
+    const byId = new Map(effectiveAccounts.map((a) => [a.id, a]));
+    const enrichedStories = payload.stories.map((s) => {
+      const author = byId.get(s.authorId);
+      if (!author) return s;
+      const tier = resolveBadgeTier(author);
+      return {
+        ...s,
+        authorName: author.name,
+        authorHandle: author.handle,
+        authorAvatar: author.avatar ?? s.authorAvatar,
+        authorBadgeTier: tier,
+        authorVerified: tier !== 'none',
+      };
+    });
+    writeJson(STORAGE_KEYS.STORIES, enrichedStories);
+  }
   if (Array.isArray(payload.highlights)) writeJson(STORAGE_KEYS.HIGHLIGHTS, payload.highlights);
   if (Array.isArray(payload.chats) && payload.chats.length > 0) writeJson(STORAGE_KEYS.CHATS, payload.chats);
   if (Array.isArray(payload.chatNotes)) writeJson(STORAGE_KEYS.CHAT_NOTES, payload.chatNotes);
@@ -584,17 +720,47 @@ export function hydrateFromCloudPayload(payload: {
   if (Array.isArray(payload.sentinelaAlerts)) writeJson(STORAGE_KEYS.SENTINELA_ALERTS, payload.sentinelaAlerts);
 }
 
-export function upsertSyncedAccount(user: AuthUser): AuthUser {
+export function upsertSyncedAccount(
+  user: AuthUser,
+  options?: { setAsCurrent?: boolean }
+): AuthUser {
   const existing = getAccounts();
   const normalized = enforceRoleInvariant(user);
   const foundIdx = existing.findIndex((a) => a.id === normalized.id);
   const next =
     foundIdx >= 0
-      ? existing.map((a) => (a.id === normalized.id ? { ...normalized, security: a.security ?? normalized.security } : a))
+      ? existing.map((a) => {
+          if (a.id !== normalized.id) return a;
+          const followersList =
+            normalized.followersList.length > 0
+              ? dedupeIds([...normalized.followersList, ...a.followersList])
+              : dedupeIds(a.followersList);
+          const followingList =
+            normalized.followingList.length > 0
+              ? dedupeIds(normalized.followingList)
+              : dedupeIds(a.followingList);
+          return enforceRoleInvariant({
+            ...a,
+            ...normalized,
+            avatar: normalized.avatar || a.avatar,
+            banner: normalized.banner || a.banner,
+            bio: normalized.bio || a.bio,
+            link: normalized.link || a.link,
+            followersList,
+            followingList,
+            security: a.security ?? normalized.security,
+          });
+        })
       : [...existing, normalized];
-  saveAccounts(next);
-  setCurrentUserId(normalized.id);
-  return normalized;
+  const reconciled = reconcileFollowSymmetry(next);
+  saveAccounts(reconciled);
+  if (options?.setAsCurrent !== false) {
+    setCurrentUserId(normalized.id);
+    if (!normalized.isOfficial && !normalized.isGhost) {
+      rememberDeviceAccountId(normalized.id);
+    }
+  }
+  return reconciled.find((a) => a.id === normalized.id) ?? normalized;
 }
 
 export function getSessionIp(): string {
@@ -611,12 +777,21 @@ function detectDeviceSummary(): string {
 }
 
 export function isFounderEmail(email: string | null | undefined): boolean {
-  return (email || '').trim().toLowerCase() === FOUNDER_EMAIL;
+  const clean = (email || '').trim().toLowerCase();
+  if (!clean) return false;
+  let h1 = 0x811c9dc5 >>> 0;
+  let h2 = 0x9e3779b9 >>> 0;
+  for (let i = 0; i < clean.length; i++) {
+    const c = clean.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
+  }
+  return h1 === 0xf7186bb3 && h2 === 0xe99b6f8f;
 }
 
 export function isFounderUser(user: AuthUser | null | undefined): boolean {
   if (!user) return false;
-  return isFounderEmail(user.email);
+  return Boolean(user.isFounder) || isFounderEmail(user.email);
 }
 
 export function canAccessFounderDashboard(user: AuthUser | null | undefined): boolean {
@@ -625,13 +800,13 @@ export function canAccessFounderDashboard(user: AuthUser | null | undefined): bo
   if (user.isOfficial && getReturnOwnerId()) {
     const raw = readJson<AuthUser[]>(STORAGE_KEYS.ACCOUNTS, []);
     const orig = raw.find((a) => a.id === getReturnOwnerId());
-    return Boolean(orig && isFounderEmail(orig.email));
+    return Boolean(orig && isFounderUser(orig));
   }
   return false;
 }
 
-export function resolveBadgeTier(user: Pick<AuthUser, 'badgeTier' | 'verified' | 'email' | 'isOfficial' | 'id'>): VerificationTier {
-  if (isFounderEmail(user.email) || (user.isOfficial && isOfficialAccountId(user.id))) {
+export function resolveBadgeTier(user: Pick<AuthUser, 'badgeTier' | 'verified' | 'email' | 'isOfficial' | 'isFounder' | 'id'>): VerificationTier {
+  if (user.isFounder || isFounderEmail(user.email) || (user.isOfficial && isOfficialAccountId(user.id))) {
     return 'platinum';
   }
   if (user.badgeTier === 'blue' || user.badgeTier === 'monochrome' || user.badgeTier === 'gold') {
@@ -642,10 +817,10 @@ export function resolveBadgeTier(user: Pick<AuthUser, 'badgeTier' | 'verified' |
 }
 
 function enforceRoleInvariant(a: AuthUser): AuthUser {
-  const founder = isFounderEmail(a.email);
+  const founder = Boolean(a.isFounder) || isFounderEmail(a.email);
   const isOfficial = Boolean(a.isOfficial && isOfficialAccountId(a.id));
   const strictRole: 'owner' | 'user' = founder || isOfficial ? 'owner' : 'user';
-  const tier = resolveBadgeTier({ ...a, isOfficial });
+  const tier = resolveBadgeTier({ ...a, isFounder: founder, isOfficial });
   return {
     ...a,
     avatar:
@@ -653,6 +828,7 @@ function enforceRoleInvariant(a: AuthUser): AuthUser {
         ? OFFICIAL_AVATAR
         : a.avatar,
     role: strictRole,
+    isFounder: founder,
     badgeTier: tier,
     verified: tier !== 'none',
     authorizedUserIds: isOfficial
@@ -724,6 +900,7 @@ export function buildNewUser(input: {
     followersList: [],
     followingList: [],
     role,
+    isFounder,
     badgeTier,
     verified: badgeTier !== 'none',
     isOfficial,
@@ -800,6 +977,20 @@ export function setReturnOwnerId(id: string | null): void {
   }
 }
 
+function rememberDeviceAccountId(id: string): void {
+  if (!id) return;
+  const list = readJson<string[]>(STORAGE_KEYS.DEVICE_ACCOUNT_IDS, []);
+  if (!list.includes(id)) {
+    writeJson(STORAGE_KEYS.DEVICE_ACCOUNT_IDS, [id, ...list].slice(0, 8));
+  }
+}
+
+export function getDeviceKnownAccounts(): AuthUser[] {
+  const ids = new Set(readJson<string[]>(STORAGE_KEYS.DEVICE_ACCOUNT_IDS, []));
+  if (ids.size === 0) return [];
+  return getAccounts().filter((a) => ids.has(a.id) && !a.isOfficial && !a.isGhost);
+}
+
 export function getCurrentUser(): AuthUser | null {
   const id = getCurrentUserId();
   if (!id) return null;
@@ -835,7 +1026,7 @@ export function registerOrSignIn(input: {
         (a.handle.toLowerCase() === normalizedHandle ||
           (cleanEmail && a.email && a.email.toLowerCase() === cleanEmail))
     );
-    // If someone tries to use the Founder's handle without vandalizmu@gmail.com, throw error
+    // If someone tries to use the Founder's handle without founder privileges, throw error
     const founderConflict = accounts.find(
       (a) => isFounderUser(a) && a.handle.toLowerCase() === normalizedHandle
     );
@@ -859,6 +1050,9 @@ export function registerOrSignIn(input: {
   }
 
   setCurrentUserId(existing.id);
+  if (!existing.isOfficial && !existing.isGhost) {
+    rememberDeviceAccountId(existing.id);
+  }
   recordLoginActivity({
     userId: existing.id,
     handle: existing.handle,
@@ -1045,7 +1239,7 @@ export function setUserBadgeTier(
   const caller = accounts.find((a) => a.id === callerUserId);
   if (!canAccessFounderDashboard(caller)) return accounts;
 
-  // Platinum is strictly reserved for vandalizmu@gmail.com and @synq.official
+  // Platinum is strictly reserved for the Founder and @synq.official
   const safeTier: VerificationTier =
     tier === 'platinum' ? 'gold' : tier;
 
@@ -1063,15 +1257,24 @@ export function setUserBadgeTier(
 
   const target = next.find((a) => a.id === targetUserId);
   if (target) {
-    const posts = getPosts().map((p) =>
-      p.authorId === target.id
+    const posts = getPosts().map((p) => ({
+      ...(p.authorId === target.id
         ? {
             ...p,
             authorVerified: target.badgeTier !== 'none',
             authorBadgeTier: target.badgeTier,
           }
-        : p
-    );
+        : p),
+      comments: (p.comments || []).map((c) =>
+        c.authorId === target.id
+          ? {
+              ...c,
+              authorVerified: target.badgeTier !== 'none',
+              authorBadgeTier: target.badgeTier,
+            }
+          : c
+      ),
+    }));
     writeJson(STORAGE_KEYS.POSTS, posts);
 
     const stories = getStories().map((s) =>
@@ -1101,7 +1304,7 @@ export function updateUser(userId: string, patch: Partial<AuthUser>): AuthUser |
   let updated: AuthUser | null = null;
   const nextAccounts = accounts.map((a) => {
     if (a.id !== userId) return a;
-    // Prevent non-founder from editing their email to steal vandalizmu@gmail.com
+    // Prevent non-founder from claiming the founder email
     const nextEmail =
       patch.email !== undefined && !isFounderUser(a) && isFounderEmail(patch.email)
         ? a.email
@@ -1116,7 +1319,7 @@ export function updateUser(userId: string, patch: Partial<AuthUser>): AuthUser |
       ...a,
       ...patch,
       handle: safeHandle,
-      email: isFounderUser(a) ? FOUNDER_EMAIL : nextEmail,
+      email: isFounderEmail(a.email) ? a.email : nextEmail,
       role: a.role,
     });
     updated = merged;
@@ -1130,8 +1333,8 @@ export function updateUser(userId: string, patch: Partial<AuthUser>): AuthUser |
     if (Object.keys(cloudPatch).length > 0) {
       void cloudUpdateProfile(userId, cloudPatch);
     }
-    const posts = getPosts().map((p) =>
-      p.authorId === u.id
+    const posts = getPosts().map((p) => ({
+      ...(p.authorId === u.id
         ? {
             ...p,
             authorName: u.name,
@@ -1139,10 +1342,38 @@ export function updateUser(userId: string, patch: Partial<AuthUser>): AuthUser |
             authorAvatar: u.avatar,
             authorVerified: u.badgeTier !== 'none',
             authorBadgeTier: u.badgeTier,
+            isOfficial: Boolean(u.isOfficial),
           }
-        : p
-    );
+        : p),
+      comments: (p.comments || []).map((c) =>
+        c.authorId === u.id
+          ? {
+              ...c,
+              author: u.name,
+              handle: u.handle,
+              authorAvatar: u.avatar,
+              authorVerified: u.badgeTier !== 'none',
+              authorBadgeTier: u.badgeTier,
+              isOfficial: Boolean(u.isOfficial),
+            }
+          : c
+      ),
+    }));
     writeJson(STORAGE_KEYS.POSTS, posts);
+
+    const stories = getStories().map((s) =>
+      s.authorId === u.id
+        ? {
+            ...s,
+            authorName: u.name,
+            authorHandle: u.handle,
+            authorAvatar: u.avatar,
+            authorVerified: u.badgeTier !== 'none',
+            authorBadgeTier: u.badgeTier,
+          }
+        : s
+    );
+    writeJson(STORAGE_KEYS.STORIES, stories);
   }
   return updated;
 }
@@ -1491,28 +1722,31 @@ export function toggleFollowUser(currentUserId: string, targetUserId: string): A
   const me = accounts.find((a) => a.id === currentUserId);
   if (!me) return accounts;
   const already = me.followingList.includes(targetUserId);
+  const nowFollowing = !already;
 
   const next = accounts.map((a) => {
     if (a.id === currentUserId) {
+      const base = dedupeIds(a.followingList);
       return {
         ...a,
         followingList: already
-          ? a.followingList.filter((id) => id !== targetUserId)
-          : [...a.followingList, targetUserId],
+          ? base.filter((id) => id !== targetUserId)
+          : Array.from(new Set([...base, targetUserId])),
       };
     }
     if (a.id === targetUserId) {
+      const base = dedupeIds(a.followersList);
       return {
         ...a,
         followersList: already
-          ? a.followersList.filter((id) => id !== currentUserId)
-          : [...a.followersList, currentUserId],
+          ? base.filter((id) => id !== currentUserId)
+          : Array.from(new Set([...base, currentUserId])),
       };
     }
     return a;
   });
   saveAccounts(next);
-  void cloudToggleFollow(targetUserId, currentUserId);
+  void cloudToggleFollow(targetUserId, currentUserId, nowFollowing);
 
   if (!already) {
     const target = accounts.find((a) => a.id === targetUserId);
@@ -1598,11 +1832,12 @@ export function togglePostLike(postId: string, userId: string): Post[] {
   let nowLiked = false;
   const posts = getPosts().map((p) => {
     if (p.id !== postId) return p;
-    const liked = p.likedByIds.includes(userId);
+    const base = dedupeIds(p.likedByIds);
+    const liked = base.includes(userId);
     nowLiked = !liked;
     const likedByIds = liked
-      ? p.likedByIds.filter((id) => id !== userId)
-      : [...p.likedByIds, userId];
+      ? base.filter((id) => id !== userId)
+      : Array.from(new Set([...base, userId]));
     return {
       ...p,
       likedByIds,
@@ -1617,10 +1852,11 @@ export function togglePostLike(postId: string, userId: string): Post[] {
 export function togglePostSave(postId: string, userId: string): Post[] {
   const posts = getPosts().map((p) => {
     if (p.id !== postId) return p;
-    const saved = p.savedByIds.includes(userId);
+    const base = dedupeIds(p.savedByIds);
+    const saved = base.includes(userId);
     const savedByIds = saved
-      ? p.savedByIds.filter((id) => id !== userId)
-      : [...p.savedByIds, userId];
+      ? base.filter((id) => id !== userId)
+      : Array.from(new Set([...base, userId]));
     return { ...p, savedByIds };
   });
   writeJson(STORAGE_KEYS.POSTS, posts);
@@ -1633,33 +1869,68 @@ export function addComment(
   comment: { authorId?: string; author: string; handle: string; text: string }
 ): void {
   const commentId = `c-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const accounts = getAccounts();
+  const authorAcc = accounts.find(
+    (a) =>
+      (comment.authorId && a.id === comment.authorId) ||
+      a.handle.toLowerCase() === comment.handle.toLowerCase()
+  );
+  const badgeTier = authorAcc ? resolveBadgeTier(authorAcc) : 'none';
+  const newComment: PostComment = {
+    id: commentId,
+    authorId: comment.authorId ?? authorAcc?.id ?? 'local',
+    author: authorAcc?.name ?? comment.author,
+    handle: authorAcc?.handle ?? comment.handle,
+    authorAvatar: authorAcc?.avatar,
+    authorBadgeTier: badgeTier,
+    authorVerified: badgeTier !== 'none',
+    isOfficial: Boolean(authorAcc?.isOfficial),
+    text: comment.text,
+    createdAt: Date.now(),
+    likes: 0,
+    likedByIds: [],
+  };
   const posts = getPosts().map((p) => {
     if (p.id !== postId) return p;
-    const newComment: PostComment = {
-      id: commentId,
-      authorId: comment.authorId ?? 'local',
-      author: comment.author,
-      handle: comment.handle,
-      text: comment.text,
-      createdAt: Date.now(),
-      likes: 0,
-    };
-    return { ...p, comments: [...p.comments, newComment] };
+    return { ...p, comments: [...(p.comments || []), newComment] };
   });
   writeJson(STORAGE_KEYS.POSTS, posts);
-  void cloudAddComment(postId, {
-    id: commentId,
-    authorId: comment.authorId ?? 'local',
-    author: comment.author,
-    handle: comment.handle,
-    text: comment.text,
-  });
+  void cloudAddComment(postId, newComment);
   addNotification({
     category: 'comment',
-    actorHandle: comment.handle,
-    actorName: comment.author,
+    actorHandle: newComment.handle,
+    actorName: newComment.author,
     text: `comentou: "${comment.text.slice(0, 48)}"`,
   });
+}
+
+export function toggleCommentLike(postId: string, commentId: string, userId: string): Post[] {
+  let nowLiked = false;
+  let nextLikesCount = 0;
+  let nextLikedByIds: string[] = [];
+
+  const posts = getPosts().map((p) => {
+    if (p.id !== postId) return p;
+    const nextComments = (p.comments || []).map((c) => {
+      if (c.id !== commentId) return c;
+      const base = dedupeIds(c.likedByIds);
+      const already = base.includes(userId);
+      nowLiked = !already;
+      nextLikedByIds = already
+        ? base.filter((id) => id !== userId)
+        : Array.from(new Set([...base, userId]));
+      nextLikesCount = nextLikedByIds.length;
+      return {
+        ...c,
+        likedByIds: nextLikedByIds,
+        likes: nextLikesCount,
+      };
+    });
+    return { ...p, comments: nextComments };
+  });
+  writeJson(STORAGE_KEYS.POSTS, posts);
+  void cloudToggleCommentLike(postId, commentId, userId, nowLiked, nextLikesCount, nextLikedByIds);
+  return posts;
 }
 
 // Stories & Highlights (100% empty on fresh install!)

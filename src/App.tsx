@@ -13,14 +13,17 @@ import {
   getCommunityRequests,
   getCryptoAssets,
   getCurrentUser,
+  getCurrentUserId,
   getHighlights,
   getLoginActivity,
   getNotifications,
   getPosts,
   getReports,
+  getReturnOwnerId,
   getSentinelaAlerts,
   getStarredCryptoIds,
   getStories,
+  isOfficialAccountId,
   markChatRead,
   returnFromOfficialAccount,
   saveCryptoAssets,
@@ -77,6 +80,7 @@ import { WatchPartyModal } from '@/components/WatchPartyModal';
 import { CallOverlay, type ActiveCallSession } from '@/components/CallOverlay';
 import { NotificationsSheet } from '@/components/NotificationsSheet';
 import { AppLockScreen } from '@/components/AppLockScreen';
+import { UserProfileSheet } from '@/components/UserProfileSheet';
 import {
   HighlightComposerSheet,
   StoryComposerSheet,
@@ -140,6 +144,7 @@ export default function App() {
   const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
   const [activeCall, setActiveCall] = useState<ActiveCallSession | null>(null);
   const [targetReelId, setTargetReelId] = useState<string | null>(null);
+  const [inspectingCommentAuthorId, setInspectingCommentAuthorId] = useState<string | null>(null);
   const [appLocked, setAppLocked] = useState<boolean>(() => {
     const initial = getCurrentUser();
     return Boolean(initial?.settings?.appLockEnabled && initial.security?.pinHash);
@@ -190,12 +195,18 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
+    let syncTimer: number | null = null;
+
     const syncNow = async () => {
       const sessionUser = await restoreCloudSession();
       await bootstrapFromCloud();
       if (!active) return;
       if (sessionUser) {
-        upsertSyncedAccount(sessionUser);
+        const currentId = getCurrentUserId();
+        const preserveSwitched = Boolean(
+          getReturnOwnerId() && currentId && isOfficialAccountId(currentId)
+        );
+        upsertSyncedAccount(sessionUser, { setAsCurrent: !preserveSwitched });
       }
       refreshAll();
     };
@@ -205,17 +216,26 @@ export default function App() {
       if (!active) return;
       if (event === 'PASSWORD_RECOVERY') {
         setRecoveryOpen(true);
+      } else if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') {
+        void bootstrapFromCloud().then(() => {
+          if (active) refreshAll();
+        });
       }
     });
 
     const disconnect = connectCloudSocket(() => {
-      void bootstrapFromCloud().then(() => {
-        if (active) refreshAll();
-      });
+      if (syncTimer !== null) window.clearTimeout(syncTimer);
+      syncTimer = window.setTimeout(() => {
+        syncTimer = null;
+        void bootstrapFromCloud().then(() => {
+          if (active) refreshAll();
+        });
+      }, 250);
     });
 
     return () => {
       active = false;
+      if (syncTimer !== null) window.clearTimeout(syncTimer);
       authSub?.data.subscription.unsubscribe();
       disconnect();
     };
@@ -337,6 +357,9 @@ export default function App() {
 
   const handleLogout = () => {
     setOwnerPanelOpen(false);
+    setCommentPostId(null);
+    setPhotoPostId(null);
+    setInspectingCommentAuthorId(null);
     setAppLocked(false);
     setCurrentUserId(null);
     setUser(null);
@@ -527,6 +550,7 @@ export default function App() {
   const reels = posts.filter((p) => p.kind === 'reel' || p.media?.kind === 'video');
   const commentPost = posts.find((p) => p.id === commentPostId) ?? null;
   const photoPost = posts.find((p) => p.id === photoPostId) ?? null;
+  const inspectingCommentAuthor = accounts.find((a) => a.id === inspectingCommentAuthorId) ?? null;
   const unreadTotal = chats.reduce((acc, c) => acc + c.unread, 0);
   const unreadNotifs = notifications.filter((n) => !n.read).length;
 
@@ -795,7 +819,41 @@ export default function App() {
           onClose={() => setCommentPostId(null)}
           post={commentPost}
           user={user}
+          accounts={accounts}
+          onSelectAccount={(acct) => setInspectingCommentAuthorId(acct.id)}
           onChanged={refreshAll}
+        />
+
+        <UserProfileSheet
+          open={Boolean(inspectingCommentAuthor)}
+          onClose={() => setInspectingCommentAuthorId(null)}
+          account={inspectingCommentAuthor}
+          currentUser={user}
+          accounts={accounts}
+          posts={posts}
+          onToggleFollow={handleToggleFollow}
+          onStartDirectChat={(peer) => {
+            setInspectingCommentAuthorId(null);
+            setCommentPostId(null);
+            setPhotoPostId(null);
+            const thread = createChatThread({ currentUserId: user.id, peer });
+            refreshAll();
+            setActiveChatId(thread.id);
+            setTab('chat');
+          }}
+          onOpenPhotoPost={(p) => {
+            setInspectingCommentAuthorId(null);
+            setCommentPostId(null);
+            setPhotoPostId(p.id);
+          }}
+          onOpenReel={(id) => {
+            setInspectingCommentAuthorId(null);
+            setCommentPostId(null);
+            setPhotoPostId(null);
+            handleOpenReel(id);
+          }}
+          onSelectAccount={(acct) => setInspectingCommentAuthorId(acct.id)}
+          zIndexClass="z-[70]"
         />
 
         <EditProfileSheet
@@ -891,7 +949,6 @@ export default function App() {
               name: a.name,
               handle: a.handle,
               avatar: a.avatar,
-              sessionIp: a.lastSessionIp,
             }))}
           onSentinelaTriggered={refreshAll}
           onClose={() => setWatchParty((w) => ({ ...w, open: false }))}

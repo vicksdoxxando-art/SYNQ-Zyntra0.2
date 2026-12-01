@@ -22,7 +22,6 @@ import {
   createAccountFromAdmin,
   createOfficialAccount,
   deleteAccountPermanently,
-  FOUNDER_EMAIL,
   getBrandName,
   getReturnOwnerId,
   grantOfficialAccess,
@@ -85,7 +84,7 @@ export function OwnerPanelSheet({
   const [grantPickByOfficial, setGrantPickByOfficial] = useState<Record<string, string>>({});
   const [exportedAlertId, setExportedAlertId] = useState<string | null>(null);
 
-  // Strict Founder Lock (vandalizmu@gmail.com)
+  // Strict Founder Lock
   if (!canAccessFounderDashboard(currentUser)) return null;
 
   const brand = getBrandName();
@@ -211,7 +210,7 @@ export function OwnerPanelSheet({
         <form onSubmit={saveBrand} className="space-y-2 rounded-2xl bg-surface-2 p-3.5 hairline">
           <div className="flex items-center justify-between text-xs">
             <span className="font-semibold text-white">Nome da Marca</span>
-            <span className="text-[11px] text-text-3">Vinculado a {FOUNDER_EMAIL}</span>
+            <span className="text-[11px] text-text-3">Acesso exclusivo do Fundador</span>
           </div>
           <div className="flex items-center gap-2">
             <input
@@ -395,7 +394,6 @@ export function OwnerPanelSheet({
                             </div>
                             <div className="truncate text-xs text-text-3">
                               {acct.handle} · {acct.isGhost ? 'ID Fantasma' : acct.role.toUpperCase()}
-                              {acct.email ? ` · ${acct.email}` : ''}
                               {acct.suspended ? ' · Suspensa' : ''}
                             </div>
                           </div>
@@ -524,7 +522,7 @@ export function OwnerPanelSheet({
               {officialError && <p className="text-[11px] text-down">{officialError}</p>}
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[10px] text-text-3">
-                  Apenas você ({FOUNDER_EMAIL}) e usuários autorizados podem acessar.
+                  Apenas o Fundador e usuários autorizados podem acessar.
                 </span>
                 <button
                   type="submit"

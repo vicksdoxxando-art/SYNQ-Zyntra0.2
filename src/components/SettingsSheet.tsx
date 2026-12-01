@@ -29,7 +29,6 @@ import {
   DEFAULT_USER_SETTINGS,
   deleteOwnAccount,
   disableUserPin,
-  FOUNDER_EMAIL,
   getAccessibleOfficialAccounts,
   getOriginalCallerAccount,
   getReturnOwnerId,
@@ -357,7 +356,7 @@ export function SettingsSheet({
                 >
                   <span className="flex items-center gap-2.5">
                     <ArrowLeftRight size={16} />
-                    Voltar para {returnOwner?.email || returnOwner?.handle || FOUNDER_EMAIL}
+                    Voltar para {returnOwner?.handle || 'Conta Pessoal'}
                   </span>
                 </button>
               )}
@@ -973,7 +972,7 @@ export function SettingsSheet({
                         className="flex items-center justify-between gap-2 text-[11px] text-text-2"
                       >
                         <span className="truncate">
-                          {entry.handle} · {entry.method} · {entry.device} · {entry.sessionIp}
+                          {entry.handle} · {entry.method} · {entry.device}
                         </span>
                         <span className="shrink-0 text-text-3">{timeAgo(entry.createdAt)}</span>
                       </div>

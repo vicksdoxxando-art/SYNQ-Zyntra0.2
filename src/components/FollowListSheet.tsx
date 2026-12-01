@@ -16,6 +16,7 @@ interface FollowListSheetProps {
   onToggleFollow: (targetUserId: string) => void;
   onRemoveFollower?: (followerId: string) => void;
   onSelectAccount?: (account: AuthUser) => void;
+  zIndexClass?: string;
 }
 
 export function FollowListSheet({
@@ -28,6 +29,7 @@ export function FollowListSheet({
   onToggleFollow,
   onRemoveFollower,
   onSelectAccount,
+  zIndexClass = 'z-[75]',
 }: FollowListSheetProps) {
   const [tab, setTab] = useState<'followers' | 'following'>(initialTab);
   const [query, setQuery] = useState('');
@@ -43,12 +45,20 @@ export function FollowListSheet({
 
   const isOwnProfile = targetUser.id === currentUser.id;
   const accountMap = new Map(accounts.map((a) => [a.id, a]));
+  const liveTarget = accountMap.get(targetUser.id) ?? targetUser;
 
-  const followerUsers = targetUser.followersList
+  const followerIdSet = new Set<string>(liveTarget.followersList || []);
+  for (const acc of accounts) {
+    if ((acc.followingList || []).includes(liveTarget.id)) {
+      followerIdSet.add(acc.id);
+    }
+  }
+
+  const followerUsers = Array.from(followerIdSet)
     .map((id) => accountMap.get(id))
     .filter((u): u is AuthUser => Boolean(u && !u.suspended));
 
-  const followingUsers = targetUser.followingList
+  const followingUsers = Array.from(new Set(liveTarget.followingList || []))
     .map((id) => accountMap.get(id))
     .filter((u): u is AuthUser => Boolean(u && !u.suspended));
 
@@ -62,7 +72,13 @@ export function FollowListSheet({
     : rawList;
 
   return (
-    <Sheet open={open} onClose={onClose} title={targetUser.handle} maxHeight="85vh">
+    <Sheet
+      open={open}
+      onClose={onClose}
+      title={liveTarget.handle}
+      maxHeight="85vh"
+      zIndexClass={zIndexClass}
+    >
       <div className="space-y-3 p-4 pb-8">
         {/* Tabs: Seguidores vs Seguindo */}
         <div className="grid grid-cols-2 gap-1 rounded-xl bg-surface-2 p-1 hairline">

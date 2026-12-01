@@ -15,7 +15,6 @@ import {
   Settings,
 } from 'lucide-react';
 import {
-  FOUNDER_EMAIL,
   getOriginalCallerAccount,
   getReturnOwnerId,
   type AuthUser,
@@ -126,6 +125,27 @@ export function ProfileView({
       stopAllAudio();
     };
   }, []);
+
+  const accountMap = new Map(accounts.map((a) => [a.id, a]));
+  const followerIdSet = new Set<string>(user.followersList || []);
+  for (const a of accounts) {
+    if ((a.followingList || []).includes(user.id)) {
+      followerIdSet.add(a.id);
+    }
+  }
+  const followerCount = Array.from(followerIdSet).filter((id) => {
+    const found = accountMap.get(id);
+    return Boolean(found && !found.suspended);
+  }).length;
+  const followingCount = Array.from(new Set(user.followingList || [])).filter((id) => {
+    const found = accountMap.get(id);
+    return Boolean(found && !found.suspended);
+  }).length;
+
+  useEffect(() => {
+    setFollowModalTab(null);
+    setInspectingAccountId(null);
+  }, [user.id]);
 
   useEffect(() => {
     setSpotifyElapsed(user.spotifyActivity.elapsedSec);
@@ -333,7 +353,7 @@ export function ProfileView({
               className="tabular-nums hover:text-white transition"
             >
               <strong className="font-semibold text-white">
-                {formatCount(user.followersList.length)}
+                {formatCount(followerCount)}
               </strong>{' '}
               seguidores
             </button>
@@ -344,7 +364,7 @@ export function ProfileView({
               className="tabular-nums hover:text-white transition"
             >
               <strong className="font-semibold text-white">
-                {formatCount(user.followingList.length)}
+                {formatCount(followingCount)}
               </strong>{' '}
               seguindo
             </button>
@@ -357,7 +377,7 @@ export function ProfileView({
               className="mt-2.5 flex items-center gap-1.5 rounded-full bg-up/15 px-3 py-1.5 text-[11px] font-semibold text-up hover:bg-up/25"
             >
               <ArrowLeftRight size={12} />
-              Voltar para {returnOwner?.email || returnOwner?.handle || FOUNDER_EMAIL}
+              Voltar para {returnOwner?.handle || 'Conta Pessoal'}
             </button>
           )}
         </div>
