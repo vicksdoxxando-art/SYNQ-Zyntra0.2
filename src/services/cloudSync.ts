@@ -499,6 +499,7 @@ async function bridgeSupabaseSessionToExpress(
   accessToken: string,
   extra?: { password?: string; name?: string; handle?: string }
 ): Promise<AuthUser | null> {
+  setAuthToken(accessToken);
   try {
     const res = await apiFetch<{ user: AuthUser; token: string }>('/api/auth/supabase-bridge', {
       method: 'POST',
@@ -610,6 +611,7 @@ export async function cloudLogin(input: {
   password: string;
 }): Promise<AuthUser> {
   const raw = input.identifier.trim().toLowerCase();
+  let lastSupabaseError: CloudAuthError | null = null;
 
   if (isSupabaseConfigured && supabase) {
     let emailToUse = raw;
@@ -657,9 +659,12 @@ export async function cloudLogin(input: {
           : profileUser;
       }
 
-      if (error && error.message.toLowerCase().includes('email not confirmed')) {
+      if (error) {
         const translated = translateSupabaseAuthError(error.message);
-        throw new CloudAuthError(translated.text, translated.code);
+        lastSupabaseError = new CloudAuthError(translated.text, translated.code);
+        if (error.message.toLowerCase().includes('email not confirmed')) {
+          throw lastSupabaseError;
+        }
       }
     }
   }
@@ -676,6 +681,9 @@ export async function cloudLogin(input: {
     await bootstrapFromCloud();
     return res.user;
   } catch (err) {
+    if (lastSupabaseError) {
+      throw lastSupabaseError;
+    }
     if (err instanceof CloudAuthError) throw err;
     throw new CloudAuthError(
       err instanceof Error ? err.message : 'E-mail/usuário ou senha incorretos.',
@@ -1391,45 +1399,79 @@ export async function cloudDeleteOwnAccount(userId: string): Promise<void> {
   }
 }
 
+let realtimeWsSupported: boolean | null = null;
+let realtimeWsProbePromise: Promise<boolean> | null = null;
+
+async function isRealtimeWsSupported(): Promise<boolean> {
+  if (realtimeWsSupported !== null) return realtimeWsSupported;
+  if (realtimeWsProbePromise) return realtimeWsProbePromise;
+
+  realtimeWsProbePromise = (async () => {
+    try {
+      const res = await fetch('/api/health', { credentials: 'include' });
+      if (!res.ok) {
+        realtimeWsSupported = false;
+        return false;
+      }
+      const data = (await res.json().catch(() => ({}))) as { realtimeWs?: boolean };
+      realtimeWsSupported = Boolean(data.realtimeWs);
+      return realtimeWsSupported;
+    } catch {
+      realtimeWsSupported = false;
+      return false;
+    } finally {
+      realtimeWsProbePromise = null;
+    }
+  })();
+
+  return realtimeWsProbePromise;
+}
+
 function ensureWebSocketConnected(): void {
   if (typeof window === 'undefined') return;
   if (socketInstance && (socketInstance.readyState === WebSocket.OPEN || socketInstance.readyState === WebSocket.CONNECTING)) {
     return;
   }
 
-  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const wsUrl = `${proto}//${window.location.host}/ws`;
-  try {
-    const ws = new WebSocket(wsUrl);
-    socketInstance = ws;
-    ws.onmessage = (event) => {
-      try {
-        const msg = JSON.parse(String(event.data)) as {
-          type?: string;
-          scope?: string;
-          roomId?: string;
-          state?: WatchPartyState;
-        };
-        if (msg.type === 'sync_state') {
-          syncListeners.forEach((cb) => cb(msg.scope || 'all'));
-        } else if (msg.type === 'watch_party_update' && msg.roomId && msg.state) {
-          const handlers = watchPartyListeners.get(msg.roomId);
-          handlers?.forEach((cb) => cb(msg.state!));
+  void isRealtimeWsSupported().then((supported) => {
+    if (!supported) return;
+    if (socketInstance && (socketInstance.readyState === WebSocket.OPEN || socketInstance.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${proto}//${window.location.host}/ws`;
+    try {
+      const ws = new WebSocket(wsUrl);
+      socketInstance = ws;
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(String(event.data)) as {
+            type?: string;
+            scope?: string;
+            roomId?: string;
+            state?: WatchPartyState;
+          };
+          if (msg.type === 'sync_state') {
+            syncListeners.forEach((cb) => cb(msg.scope || 'all'));
+          } else if (msg.type === 'watch_party_update' && msg.roomId && msg.state) {
+            const handlers = watchPartyListeners.get(msg.roomId);
+            handlers?.forEach((cb) => cb(msg.state!));
+          }
+        } catch {
+          // ignore malformed WS frames
         }
-      } catch {
-        // ignore malformed WS frames
-      }
-    };
-    ws.onclose = () => {
-      socketInstance = null;
-      if (syncListeners.size > 0 || watchPartyListeners.size > 0) {
-        if (reconnectTimer) window.clearTimeout(reconnectTimer);
-        reconnectTimer = window.setTimeout(() => ensureWebSocketConnected(), 2500);
-      }
-    };
-  } catch {
-    // ignore
-  }
+      };
+      ws.onclose = () => {
+        socketInstance = null;
+        if (syncListeners.size > 0 || watchPartyListeners.size > 0) {
+          if (reconnectTimer) window.clearTimeout(reconnectTimer);
+          reconnectTimer = window.setTimeout(() => ensureWebSocketConnected(), 2500);
+        }
+      };
+    } catch {
+      // ignore
+    }
+  });
 }
 
 export function connectCloudSocket(onSync: (scope: string) => void): () => void {

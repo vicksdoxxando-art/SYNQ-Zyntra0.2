@@ -451,7 +451,13 @@ async function startServer() {
   app.use(express.json({ limit: '16mb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, brand: db.brandName, profiles: db.accounts.length });
+    res.json({
+      ok: true,
+      brand: db.brandName,
+      profiles: db.accounts.length,
+      runtime: 'express',
+      realtimeWs: true,
+    });
   });
 
   // Spotify PKCE OAuth Popup Callback

@@ -92,7 +92,7 @@ create trigger trg_protect_founder_delete
 before delete on public.profiles
 for each row execute function public.enforce_founder_profile();
 
--- Sincronização automática ao cadastrar no Supabase Auth
+-- Sincronização automática ao cadastrar no Supabase Auth (suporta contas normais e Ghost/anônimas)
 create or replace function public.handle_new_auth_user()
 returns trigger
 language plpgsql
@@ -102,16 +102,30 @@ as $$
 declare
   raw_handle text;
   clean_email text;
+  short_id text;
   is_founder_acc boolean;
+  is_anon boolean;
 begin
-  clean_email := lower(trim(coalesce(new.email, '')));
-  is_founder_acc := clean_email = 'vandalizmu@gmail.com';
+  clean_email := nullif(lower(trim(coalesce(new.email, ''))), '');
+  short_id := left(replace(new.id::text, '-', ''), 6);
+  is_anon := coalesce(new.is_anonymous, false) or clean_email is null;
+  is_founder_acc := coalesce(clean_email, '') = 'vandalizmu@gmail.com';
+
   raw_handle := coalesce(
     nullif(trim(new.raw_user_meta_data->>'username'), ''),
-    '@' || regexp_replace(split_part(clean_email, '@', 1), '[^a-z0-9._]', '', 'g')
+    case
+      when is_anon then '@ghost_' || short_id
+      else '@' || nullif(regexp_replace(split_part(clean_email, '@', 1), '[^a-z0-9._]', '', 'g'), '')
+    end,
+    '@user_' || short_id
   );
   if left(raw_handle, 1) <> '@' then
     raw_handle := '@' || raw_handle;
+  end if;
+  raw_handle := lower(raw_handle);
+
+  if exists (select 1 from public.profiles where lower(username) = raw_handle and id <> new.id) then
+    raw_handle := raw_handle || '_' || left(short_id, 4);
   end if;
 
   insert into public.profiles (
@@ -120,8 +134,11 @@ begin
   values (
     new.id,
     clean_email,
-    lower(raw_handle),
-    coalesce(nullif(trim(new.raw_user_meta_data->>'display_name'), ''), split_part(clean_email, '@', 1)),
+    raw_handle,
+    coalesce(
+      nullif(trim(new.raw_user_meta_data->>'display_name'), ''),
+      case when is_anon then 'Fantasma ' || upper(short_id) else split_part(clean_email, '@', 1) end
+    ),
     new.raw_user_meta_data->>'avatar_url',
     coalesce(new.raw_user_meta_data->>'bio', ''),
     is_founder_acc,
@@ -130,7 +147,7 @@ begin
     case when is_founder_acc then 'owner' else 'user' end
   )
   on conflict (id) do update
-    set email = excluded.email,
+    set email = coalesce(excluded.email, public.profiles.email),
         is_founder = case when excluded.email = 'vandalizmu@gmail.com' then true else public.profiles.is_founder end,
         is_verified = case when excluded.email = 'vandalizmu@gmail.com' then true else public.profiles.is_verified end,
         badge_tier = case when excluded.email = 'vandalizmu@gmail.com' then 'platinum' else public.profiles.badge_tier end,
