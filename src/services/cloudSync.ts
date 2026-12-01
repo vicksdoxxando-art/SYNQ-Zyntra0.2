@@ -500,6 +500,7 @@ function applyPendingMutationsToState(
 
   nextAccounts = reconcileFollowSymmetry(nextAccounts);
   const accMap = new Map(nextAccounts.map((a) => [a.id, a]));
+  const accByHandle = new Map(nextAccounts.map((a) => [a.handle.toLowerCase(), a]));
 
   // 2. Merge posts with pendingPosts + local non-UUID posts (e.g. official accounts)
   const postMap = new Map<string, Post>();
@@ -544,7 +545,9 @@ function applyPendingMutationsToState(
 
       for (const c of post.comments || []) {
         const lc = localCommentMap.get(c.id);
-        const cAuthor = accMap.get(c.authorId);
+        const cAuthor =
+          accMap.get(c.authorId) ??
+          accByHandle.get((c.handle || '').toLowerCase());
         const tier = cAuthor
           ? resolveBadgeTier(cAuthor)
           : c.authorBadgeTier ?? lc?.authorBadgeTier ?? (c.authorVerified ? 'blue' : 'none');
@@ -636,6 +639,12 @@ async function runBootstrapFromCloud(): Promise<CloudBootstrapPayload | null> {
           );
         });
         const rawAccMap = new Map(rawAccounts.map((a) => [a.id, a]));
+        const rawAccByHandle = new Map(rawAccounts.map((a) => [a.handle.toLowerCase(), a]));
+        for (const la of readLocalAccountsCache()) {
+          if (!rawAccMap.has(la.id)) rawAccMap.set(la.id, la);
+          const lh = la.handle.toLowerCase();
+          if (!rawAccByHandle.has(lh)) rawAccByHandle.set(lh, la);
+        }
         const localPostsMap = new Map(readLocalPostsCache().map((p) => [p.id, p]));
         const likeRows = likesRes.error ? null : likesRes.data || [];
         const commentRows = commentsRes.error ? null : commentsRes.data || [];
@@ -654,8 +663,14 @@ async function runBootstrapFromCloud(): Promise<CloudBootstrapPayload | null> {
             ? commentRows
                 .filter((c: Record<string, unknown>) => c.post_id === p.id)
                 .map((c: Record<string, unknown>) => {
-                  const cAuthor = rawAccMap.get(String(c.author_id));
-                  const tier = cAuthor ? resolveBadgeTier(cAuthor) : 'none';
+                  const rawCHandle = String(c.author_handle || '').toLowerCase();
+                  const cAuthor =
+                    rawAccMap.get(String(c.author_id)) ??
+                    (rawCHandle ? rawAccByHandle.get(rawCHandle) : undefined);
+                  const lc = localMatch?.comments?.find((item) => item.id === String(c.id));
+                  const tier = cAuthor
+                    ? resolveBadgeTier(cAuthor)
+                    : lc?.authorBadgeTier ?? (lc?.authorVerified ? 'blue' : 'none');
                   const likedByIds = Array.isArray(c.liked_by_ids)
                     ? (c.liked_by_ids as string[])
                     : [];
@@ -664,10 +679,10 @@ async function runBootstrapFromCloud(): Promise<CloudBootstrapPayload | null> {
                     authorId: String(c.author_id),
                     author: cAuthor?.name || String(c.author_name || 'Usuário SYNQ'),
                     handle: cAuthor?.handle || String(c.author_handle || '@synq'),
-                    authorAvatar: cAuthor?.avatar,
+                    authorAvatar: cAuthor?.avatar ?? lc?.authorAvatar,
                     authorBadgeTier: tier,
                     authorVerified: tier !== 'none',
-                    isOfficial: Boolean(cAuthor?.isOfficial),
+                    isOfficial: Boolean(cAuthor?.isOfficial ?? lc?.isOfficial),
                     text: String(c.text || ''),
                     createdAt: new Date(String(c.created_at || Date.now())).getTime(),
                     likes: Math.max(Number(c.likes || 0), likedByIds.length),

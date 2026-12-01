@@ -144,7 +144,7 @@ export default function App() {
   const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
   const [activeCall, setActiveCall] = useState<ActiveCallSession | null>(null);
   const [targetReelId, setTargetReelId] = useState<string | null>(null);
-  const [inspectingCommentAuthorId, setInspectingCommentAuthorId] = useState<string | null>(null);
+  const [inspectingCommentAuthorState, setInspectingCommentAuthorState] = useState<AuthUser | null>(null);
   const [appLocked, setAppLocked] = useState<boolean>(() => {
     const initial = getCurrentUser();
     return Boolean(initial?.settings?.appLockEnabled && initial.security?.pinHash);
@@ -359,7 +359,7 @@ export default function App() {
     setOwnerPanelOpen(false);
     setCommentPostId(null);
     setPhotoPostId(null);
-    setInspectingCommentAuthorId(null);
+    setInspectingCommentAuthorState(null);
     setAppLocked(false);
     setCurrentUserId(null);
     setUser(null);
@@ -550,7 +550,13 @@ export default function App() {
   const reels = posts.filter((p) => p.kind === 'reel' || p.media?.kind === 'video');
   const commentPost = posts.find((p) => p.id === commentPostId) ?? null;
   const photoPost = posts.find((p) => p.id === photoPostId) ?? null;
-  const inspectingCommentAuthor = accounts.find((a) => a.id === inspectingCommentAuthorId) ?? null;
+  const inspectingCommentAuthor = inspectingCommentAuthorState
+    ? accounts.find(
+        (a) =>
+          a.id === inspectingCommentAuthorState.id ||
+          a.handle.toLowerCase() === inspectingCommentAuthorState.handle.toLowerCase()
+      ) ?? inspectingCommentAuthorState
+    : null;
   const unreadTotal = chats.reduce((acc, c) => acc + c.unread, 0);
   const unreadNotifs = notifications.filter((n) => !n.read).length;
 
@@ -820,20 +826,20 @@ export default function App() {
           post={commentPost}
           user={user}
           accounts={accounts}
-          onSelectAccount={(acct) => setInspectingCommentAuthorId(acct.id)}
+          onSelectAccount={(acct) => setInspectingCommentAuthorState(acct)}
           onChanged={refreshAll}
         />
 
         <UserProfileSheet
           open={Boolean(inspectingCommentAuthor)}
-          onClose={() => setInspectingCommentAuthorId(null)}
+          onClose={() => setInspectingCommentAuthorState(null)}
           account={inspectingCommentAuthor}
           currentUser={user}
           accounts={accounts}
           posts={posts}
           onToggleFollow={handleToggleFollow}
           onStartDirectChat={(peer) => {
-            setInspectingCommentAuthorId(null);
+            setInspectingCommentAuthorState(null);
             setCommentPostId(null);
             setPhotoPostId(null);
             const thread = createChatThread({ currentUserId: user.id, peer });
@@ -842,17 +848,17 @@ export default function App() {
             setTab('chat');
           }}
           onOpenPhotoPost={(p) => {
-            setInspectingCommentAuthorId(null);
+            setInspectingCommentAuthorState(null);
             setCommentPostId(null);
             setPhotoPostId(p.id);
           }}
           onOpenReel={(id) => {
-            setInspectingCommentAuthorId(null);
+            setInspectingCommentAuthorState(null);
             setCommentPostId(null);
             setPhotoPostId(null);
             handleOpenReel(id);
           }}
-          onSelectAccount={(acct) => setInspectingCommentAuthorId(acct.id)}
+          onSelectAccount={(acct) => setInspectingCommentAuthorState(acct)}
           zIndexClass="z-[70]"
         />
 

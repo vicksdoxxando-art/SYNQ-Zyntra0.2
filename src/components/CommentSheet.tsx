@@ -5,6 +5,8 @@ import { Avatar } from '@/components/Avatar';
 import { VerifiedBadge } from '@/components/VerifiedBadge';
 import {
   addComment,
+  buildNewUser,
+  OFFICIAL_AVATAR,
   resolveBadgeTier,
   toggleCommentLike,
   type AuthUser,
@@ -68,26 +70,47 @@ export function CommentSheet({
           )}
           <div className="space-y-4">
             {post.comments.map((c) => {
+              const normalizedHandle = (c.handle || '').toLowerCase();
               const liveAuthor =
                 accountById.get(c.authorId) ??
-                accountByHandle.get((c.handle || '').toLowerCase());
+                accountByHandle.get(normalizedHandle);
+              const isOfficial = Boolean(
+                liveAuthor?.isOfficial ?? c.isOfficial ?? normalizedHandle.startsWith('@synq.')
+              );
               const displayName = liveAuthor?.name || c.author || 'Usuário SYNQ';
               const displayHandle = liveAuthor?.handle || c.handle || '@synq';
-              const avatarSrc = liveAuthor?.avatar ?? c.authorAvatar;
-              const isOfficial = Boolean(liveAuthor?.isOfficial ?? c.isOfficial);
+              const avatarSrc =
+                liveAuthor?.avatar ?? c.authorAvatar ?? (isOfficial ? OFFICIAL_AVATAR : undefined);
               const badgeTier = liveAuthor
                 ? resolveBadgeTier(liveAuthor)
-                : c.authorBadgeTier ?? (c.authorVerified ? 'blue' : 'none');
+                : isOfficial
+                  ? 'platinum'
+                  : c.authorBadgeTier ?? (c.authorVerified ? 'blue' : 'none');
               const liked = (c.likedByIds || []).includes(user.id);
               const likesCount = Math.max(Number(c.likes || 0), (c.likedByIds || []).length);
-              const canInspect = Boolean(liveAuthor && onSelectAccount);
+              const inspectTarget: AuthUser | null =
+                liveAuthor ??
+                (onSelectAccount
+                  ? {
+                      ...buildNewUser({
+                        id: c.authorId,
+                        name: displayName,
+                        handle: displayHandle,
+                        isOfficial,
+                      }),
+                      avatar: avatarSrc,
+                      badgeTier,
+                      verified: badgeTier !== 'none',
+                    }
+                  : null);
+              const canInspect = Boolean(inspectTarget && onSelectAccount);
 
               return (
                 <div key={c.id} className="flex gap-3">
                   <button
                     type="button"
                     disabled={!canInspect}
-                    onClick={() => liveAuthor && onSelectAccount?.(liveAuthor)}
+                    onClick={() => inspectTarget && onSelectAccount?.(inspectTarget)}
                     aria-label={`Ver perfil de ${displayName}`}
                     className={`shrink-0 ${canInspect ? 'cursor-pointer' : 'cursor-default'}`}
                   >
@@ -103,7 +126,7 @@ export function CommentSheet({
                       <button
                         type="button"
                         disabled={!canInspect}
-                        onClick={() => liveAuthor && onSelectAccount?.(liveAuthor)}
+                        onClick={() => inspectTarget && onSelectAccount?.(inspectTarget)}
                         className={`flex items-center gap-1 text-left ${
                           canInspect ? 'cursor-pointer hover:underline' : 'cursor-default'
                         }`}
