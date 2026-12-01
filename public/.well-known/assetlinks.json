@@ -1,0 +1,8 @@
+[{
+      "relation": ["delegate_permission/common.handle_all_urls"],
+      "target": {
+        "namespace": "android_app",
+        "package_name": "app.vercel.synq_zyntra0_2.twa",
+        "sha256_cert_fingerprints": ["19:BD:3D:39:87:D8:DC:1E:9D:14:8F:CD:F5:7A:9D:01:9F:AB:BF:6E:C8:B5:C2:74:56:C4:45:7C:06:E5:2E:74"]
+      }
+    }]
