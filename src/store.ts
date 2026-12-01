@@ -578,7 +578,10 @@ function enrichPostsFromAccounts(posts: Post[], accounts: AuthUser[]): Post[] {
     const likedByIds = dedupeIds(post.likedByIds);
     const savedByIds = dedupeIds(post.savedByIds);
     const comments: PostComment[] = (Array.isArray(post.comments) ? post.comments : []).map((c) => {
-      const cAuthor = byId.get(c.authorId) ?? byHandle.get((c.handle || '').toLowerCase());
+      const handleMatched = byHandle.get((c.handle || '').toLowerCase());
+      const cAuthor = handleMatched?.isOfficial
+        ? handleMatched
+        : byId.get(c.authorId) ?? handleMatched;
       const cLikedByIds = dedupeIds(c.likedByIds);
       const tier = cAuthor
         ? resolveBadgeTier(cAuthor)

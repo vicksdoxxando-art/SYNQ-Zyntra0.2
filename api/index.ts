@@ -542,12 +542,14 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
       if (sbRes.ok) {
         const sbData = (await sbRes.json()) as {
           access_token?: string;
+          refresh_token?: string;
           user?: { id: string; is_anonymous?: boolean };
         };
         if (sbData.user && sbData.access_token) {
           sendJson(res, 200, {
             user: buildUserFromSupabase({ ...sbData.user, is_anonymous: true }),
             token: sbData.access_token,
+            refreshToken: sbData.refresh_token || '',
           });
           return;
         }

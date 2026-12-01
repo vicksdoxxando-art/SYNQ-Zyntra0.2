@@ -841,12 +841,19 @@ export function FeedView({
                 return (
                   <article key={post.id} className="px-4 py-4">
                     <div className="mb-3 flex items-center justify-between">
-                      <button
-                        type="button"
+                      <div
+                        role="button"
+                        tabIndex={0}
                         onClick={() => {
                           if (postAuthor) setInspectingAccountId(postAuthor.id);
                         }}
-                        className="flex min-w-0 items-center gap-3 text-left transition hover:opacity-90"
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            if (postAuthor) setInspectingAccountId(postAuthor.id);
+                          }
+                        }}
+                        className="flex min-w-0 cursor-pointer items-center gap-3 text-left transition hover:opacity-90"
                       >
                         <Avatar
                           name={authorName}
@@ -886,7 +893,7 @@ export function FeedView({
                             {authorHandle} · {timeAgo(post.createdAt)}
                           </div>
                         </div>
-                      </button>
+                      </div>
 
                       <div className="relative flex items-center gap-2">
                         {post.kind === 'reel' && (

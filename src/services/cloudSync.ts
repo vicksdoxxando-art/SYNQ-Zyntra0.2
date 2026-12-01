@@ -54,6 +54,123 @@ const pendingCommentLikes = new Map<
 >();
 const pendingFollows = new Map<string, { actorId: string; targetId: string; following: boolean }>();
 
+const LIKE_OVERRIDES_KEY = 'synq_v4_local_like_overrides';
+const COMMENT_OVERRIDES_KEY = 'synq_v4_local_comment_overrides';
+const COMMENT_LIKE_OVERRIDES_KEY = 'synq_v4_local_comment_like_overrides';
+
+function readLikeOverrides(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(LIKE_OVERRIDES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, boolean>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLikeOverrides(map: Record<string, boolean>): void {
+  try {
+    localStorage.setItem(LIKE_OVERRIDES_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
+
+function setLikeOverride(postId: string, userId: string, liked: boolean): void {
+  const map = readLikeOverrides();
+  map[`${postId}::${userId}`] = liked;
+  writeLikeOverrides(map);
+}
+
+function clearLikeOverride(postId: string, userId: string, expectedLiked?: boolean): void {
+  const map = readLikeOverrides();
+  const key = `${postId}::${userId}`;
+  if (!(key in map)) return;
+  if (expectedLiked !== undefined && map[key] !== expectedLiked) return;
+  delete map[key];
+  writeLikeOverrides(map);
+}
+
+type StoredCommentOverride = { postId: string; comment: PostComment };
+
+function readCommentOverrides(): Record<string, StoredCommentOverride> {
+  try {
+    const raw = localStorage.getItem(COMMENT_OVERRIDES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object'
+      ? (parsed as Record<string, StoredCommentOverride>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeCommentOverrides(map: Record<string, StoredCommentOverride>): void {
+  try {
+    localStorage.setItem(COMMENT_OVERRIDES_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
+
+function setCommentOverride(postId: string, comment: PostComment): void {
+  const map = readCommentOverrides();
+  map[comment.id] = { postId, comment };
+  writeCommentOverrides(map);
+}
+
+function clearCommentOverride(commentId: string): void {
+  const map = readCommentOverrides();
+  if (!(commentId in map)) return;
+  delete map[commentId];
+  writeCommentOverrides(map);
+}
+
+type StoredCommentLikeOverride = {
+  postId: string;
+  commentId: string;
+  userId: string;
+  liked: boolean;
+};
+
+function readCommentLikeOverrides(): Record<string, StoredCommentLikeOverride> {
+  try {
+    const raw = localStorage.getItem(COMMENT_LIKE_OVERRIDES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object'
+      ? (parsed as Record<string, StoredCommentLikeOverride>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeCommentLikeOverrides(map: Record<string, StoredCommentLikeOverride>): void {
+  try {
+    localStorage.setItem(COMMENT_LIKE_OVERRIDES_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
+
+function setCommentLikeOverride(entry: StoredCommentLikeOverride): void {
+  const map = readCommentLikeOverrides();
+  map[`${entry.postId}::${entry.commentId}::${entry.userId}`] = entry;
+  writeCommentLikeOverrides(map);
+}
+
+function clearCommentLikeOverride(postId: string, commentId: string, userId: string, expectedLiked?: boolean): void {
+  const map = readCommentLikeOverrides();
+  const key = `${postId}::${commentId}::${userId}`;
+  if (!(key in map)) return;
+  if (expectedLiked !== undefined && map[key].liked !== expectedLiked) return;
+  delete map[key];
+  writeCommentLikeOverrides(map);
+}
+
 function readLocalPostsCache(): Post[] {
   try {
     const raw = localStorage.getItem('synq_v4_posts');
@@ -524,12 +641,32 @@ function applyPendingMutationsToState(
     }
   }
 
+  const storedLikeOverrides = readLikeOverrides();
+  const storedCommentOverrides = readCommentOverrides();
+  const storedCommentLikeOverrides = readCommentLikeOverrides();
+  let likeOverridesChanged = false;
+  let commentOverridesChanged = false;
+  let commentLikeOverridesChanged = false;
+
   const nextPosts = Array.from(postMap.values())
     .map((post) => {
       const localPost = localPostMap.get(post.id);
-      // Merge likes + preserve non-UUID likes (e.g. @synq.official) + apply pendingLikes
+      // Merge likes + preserve non-UUID likes + apply persistent overrides + pendingLikes
       const nonUuidLikes = (localPost?.likedByIds || []).filter((uid) => !UUID_RE.test(uid));
       const likeSet = new Set<string>([...(post.likedByIds || []), ...nonUuidLikes]);
+      const prefix = `${post.id}::`;
+      for (const [key, liked] of Object.entries(storedLikeOverrides)) {
+        if (!key.startsWith(prefix)) continue;
+        const uid = key.slice(prefix.length);
+        const alreadyRemote = (post.likedByIds || []).includes(uid);
+        if (UUID_RE.test(uid) && alreadyRemote === liked) {
+          delete storedLikeOverrides[key];
+          likeOverridesChanged = true;
+          continue;
+        }
+        if (liked) likeSet.add(uid);
+        else likeSet.delete(uid);
+      }
       const pLikeMap = pendingLikes.get(post.id);
       if (pLikeMap) {
         for (const [uid, liked] of pLikeMap.entries()) {
@@ -539,15 +676,21 @@ function applyPendingMutationsToState(
       }
       const likedByIds = Array.from(likeSet);
 
-      // Merge comments + preserve local non-UUID comments + pendingComments + comment likes
+      // Merge comments + preserve local/unsynced comments + pendingComments + comment likes
       const commentMap = new Map<string, PostComment>();
       const localCommentMap = new Map((localPost?.comments || []).map((c) => [c.id, c]));
 
       for (const c of post.comments || []) {
+        if (c.id in storedCommentOverrides) {
+          delete storedCommentOverrides[c.id];
+          commentOverridesChanged = true;
+        }
         const lc = localCommentMap.get(c.id);
-        const cAuthor =
-          accMap.get(c.authorId) ??
-          accByHandle.get((c.handle || '').toLowerCase());
+        const cHandle = (c.handle || '').toLowerCase();
+        const handleMatched = cHandle ? accByHandle.get(cHandle) : undefined;
+        const cAuthor = handleMatched?.isOfficial
+          ? handleMatched
+          : accMap.get(c.authorId) ?? handleMatched;
         const tier = cAuthor
           ? resolveBadgeTier(cAuthor)
           : c.authorBadgeTier ?? lc?.authorBadgeTier ?? (c.authorVerified ? 'blue' : 'none');
@@ -573,9 +716,38 @@ function applyPendingMutationsToState(
         }
       }
 
+      for (const entry of Object.values(storedCommentOverrides)) {
+        if (entry.postId === post.id && !commentMap.has(entry.comment.id)) {
+          commentMap.set(entry.comment.id, entry.comment);
+        }
+      }
+
       for (const pc of pendingComments.get(post.id) || []) {
         if (!commentMap.has(pc.id)) {
           commentMap.set(pc.id, pc);
+        }
+      }
+
+      // Apply persistent comment-like overrides
+      for (const [key, entry] of Object.entries(storedCommentLikeOverrides)) {
+        if (entry.postId !== post.id) continue;
+        const existingC = commentMap.get(entry.commentId);
+        if (existingC) {
+          const baseSet = new Set(existingC.likedByIds || []);
+          const already = baseSet.has(entry.userId);
+          if (already === entry.liked && UUID_RE.test(entry.userId)) {
+            delete storedCommentLikeOverrides[key];
+            commentLikeOverridesChanged = true;
+            continue;
+          }
+          if (entry.liked) baseSet.add(entry.userId);
+          else baseSet.delete(entry.userId);
+          const nextIds = Array.from(baseSet);
+          commentMap.set(existingC.id, {
+            ...existingC,
+            likedByIds: nextIds,
+            likes: nextIds.length,
+          });
         }
       }
 
@@ -606,6 +778,10 @@ function applyPendingMutationsToState(
       };
     })
     .sort((a, b) => b.createdAt - a.createdAt);
+
+  if (likeOverridesChanged) writeLikeOverrides(storedLikeOverrides);
+  if (commentOverridesChanged) writeCommentOverrides(storedCommentOverrides);
+  if (commentLikeOverridesChanged) writeCommentLikeOverrides(storedCommentLikeOverrides);
 
   return { accounts: nextAccounts, posts: nextPosts };
 }
@@ -664,9 +840,10 @@ async function runBootstrapFromCloud(): Promise<CloudBootstrapPayload | null> {
                 .filter((c: Record<string, unknown>) => c.post_id === p.id)
                 .map((c: Record<string, unknown>) => {
                   const rawCHandle = String(c.author_handle || '').toLowerCase();
-                  const cAuthor =
-                    rawAccMap.get(String(c.author_id)) ??
-                    (rawCHandle ? rawAccByHandle.get(rawCHandle) : undefined);
+                  const handleMatched = rawCHandle ? rawAccByHandle.get(rawCHandle) : undefined;
+                  const cAuthor = handleMatched?.isOfficial
+                    ? handleMatched
+                    : rawAccMap.get(String(c.author_id)) ?? handleMatched;
                   const lc = localMatch?.comments?.find((item) => item.id === String(c.id));
                   const tier = cAuthor
                     ? resolveBadgeTier(cAuthor)
@@ -676,7 +853,7 @@ async function runBootstrapFromCloud(): Promise<CloudBootstrapPayload | null> {
                     : [];
                   return {
                     id: String(c.id),
-                    authorId: String(c.author_id),
+                    authorId: cAuthor?.id || String(c.author_id),
                     author: cAuthor?.name || String(c.author_name || 'Usuário SYNQ'),
                     handle: cAuthor?.handle || String(c.author_handle || '@synq'),
                     authorAvatar: cAuthor?.avatar ?? lc?.authorAvatar,
@@ -1018,36 +1195,36 @@ export async function cloudLogin(input: {
 }
 
 export async function cloudGhostLogin(): Promise<AuthUser> {
+  if (isSupabaseConfigured && supabase) {
+    try {
+      const { data, error } = await supabase.auth.signInAnonymously();
+      if (!error && data.user && data.session) {
+        const bridged = await bridgeSupabaseSessionToExpress(data.session.access_token).catch(() => null);
+        const profileUser = await ensureSupabaseProfileRow(data.user);
+        await bootstrapFromCloud();
+        return {
+          ...mergeSupabaseAndBridgedUser(profileUser, bridged),
+          isGhost: true,
+        };
+      }
+    } catch {
+      // fall through to API / local ghost
+    }
+  }
+
   try {
-    const res = await apiFetch<{ user: AuthUser; token: string }>('/api/auth/ghost', {
+    const res = await apiFetch<{ user: AuthUser; token: string; refreshToken?: string }>('/api/auth/ghost', {
       method: 'POST',
     });
     setAuthToken(res.token);
+    if (isSupabaseConfigured && supabase && res.token && res.refreshToken) {
+      await supabase.auth
+        .setSession({ access_token: res.token, refresh_token: res.refreshToken })
+        .catch(() => undefined);
+    }
     await bootstrapFromCloud();
     return res.user;
   } catch {
-    if (isSupabaseConfigured && supabase) {
-      try {
-        const { data, error } = await supabase.auth.signInAnonymously();
-        if (!error && data.user && data.session) {
-          const bridged = await bridgeSupabaseSessionToExpress(data.session.access_token);
-          if (bridged) {
-            await bootstrapFromCloud();
-            return bridged;
-          }
-          const code = data.user.id.slice(0, 6);
-          return buildNewUser({
-            id: data.user.id,
-            name: `Fantasma ${code.toUpperCase()}`,
-            handle: `@ghost_${code}`,
-            isGhost: true,
-          });
-        }
-      } catch {
-        // fall through to resilient local ghost
-      }
-    }
-
     const code = Math.random().toString(36).slice(2, 8);
     return buildNewUser({
       id: `ghost-${Date.now()}-${code}`,
@@ -1331,35 +1508,43 @@ export async function cloudToggleLike(postId: string, userId: string, nowLiked: 
     pendingLikes.set(postId, postMap);
   }
   postMap.set(userId, nowLiked);
+  setLikeOverride(postId, userId, nowLiked);
 
+  let syncedToSupabase = false;
   try {
     const pendingCreate = postCreationPromises.get(postId);
     if (pendingCreate) await pendingCreate;
 
     if ((await isSupabaseSchemaReady()) && supabase && UUID_RE.test(userId)) {
       try {
-        if (nowLiked) {
-          let { error } = await supabase
-            .from('likes')
-            .upsert({ post_id: postId, user_id: userId }, { onConflict: 'post_id,user_id', ignoreDuplicates: true });
+        const { data: authData } = await supabase.auth.getUser();
+        const authUser = authData.user;
+        if (authUser?.id === userId) {
+          if (nowLiked) {
+            let { error } = await supabase
+              .from('likes')
+              .upsert({ post_id: postId, user_id: userId }, { onConflict: 'post_id,user_id', ignoreDuplicates: true });
 
-          if (error?.code === '23503') {
-            const localPost = readLocalPostsCache().find((p) => p.id === postId);
-            if (localPost && UUID_RE.test(localPost.authorId)) {
-              const created = await upsertSupabasePostRow(localPost);
-              if (created) {
-                const retry = await supabase
-                  .from('likes')
-                  .upsert({ post_id: postId, user_id: userId }, { onConflict: 'post_id,user_id', ignoreDuplicates: true });
-                error = retry.error;
+            if (error?.code === '23503') {
+              await ensureSupabaseProfileRow(authUser);
+              const localPost = readLocalPostsCache().find((p) => p.id === postId);
+              if (localPost && UUID_RE.test(localPost.authorId)) {
+                await upsertSupabasePostRow(localPost);
               }
+              const retry = await supabase
+                .from('likes')
+                .upsert({ post_id: postId, user_id: userId }, { onConflict: 'post_id,user_id', ignoreDuplicates: true });
+              error = retry.error;
             }
+            if (error) {
+              const ins = await supabase.from('likes').insert({ post_id: postId, user_id: userId });
+              error = ins.error;
+            }
+            if (!error) syncedToSupabase = true;
+          } else {
+            const { error } = await supabase.from('likes').delete().eq('post_id', postId).eq('user_id', userId);
+            if (!error) syncedToSupabase = true;
           }
-          if (error) {
-            await supabase.from('likes').insert({ post_id: postId, user_id: userId });
-          }
-        } else {
-          await supabase.from('likes').delete().eq('post_id', postId).eq('user_id', userId);
         }
       } catch {
         // ignore
@@ -1378,7 +1563,10 @@ export async function cloudToggleLike(postId: string, userId: string, nowLiked: 
         m.delete(userId);
         if (m.size === 0) pendingLikes.delete(postId);
       }
-    }, 2000);
+      if (syncedToSupabase) {
+        clearLikeOverride(postId, userId, nowLiked);
+      }
+    }, 2500);
   }
 }
 
@@ -1416,41 +1604,62 @@ export async function cloudAddComment(
 ): Promise<void> {
   const existingPending = pendingComments.get(postId) || [];
   pendingComments.set(postId, [...existingPending, comment]);
+  setCommentOverride(postId, comment);
 
+  let syncedToSupabase = false;
   try {
     const pendingCreate = postCreationPromises.get(postId);
     if (pendingCreate) await pendingCreate;
 
-    if ((await isSupabaseSchemaReady()) && supabase && UUID_RE.test(comment.authorId)) {
+    if ((await isSupabaseSchemaReady()) && supabase) {
       try {
-        const basePayload = {
-          id: comment.id,
-          post_id: postId,
-          author_id: comment.authorId,
-          author_name: comment.author,
-          author_handle: comment.handle,
-          text: comment.text,
-          likes: comment.likes || 0,
-        };
-        let { error } = await supabase.from('comments').insert({
-          ...basePayload,
-          liked_by_ids: comment.likedByIds || [],
-        });
+        const { data: authData } = await supabase.auth.getUser();
+        const authUser = authData.user;
+        const isOfficialComment =
+          Boolean(comment.isOfficial) || (comment.handle || '').toLowerCase().startsWith('@synq.');
+        const effectiveAuthorId =
+          authUser?.id && (authUser.id === comment.authorId || isOfficialComment)
+            ? authUser.id
+            : null;
 
-        if (error && (error.code === '42703' || error.code === 'PGRST204')) {
-          const fallbackRes = await supabase.from('comments').insert(basePayload);
-          error = fallbackRes.error;
-        }
+        if (effectiveAuthorId) {
+          const basePayload = {
+            id: comment.id,
+            post_id: postId,
+            author_id: effectiveAuthorId,
+            author_name: comment.author,
+            author_handle: comment.handle,
+            text: comment.text,
+            likes: comment.likes || 0,
+          };
+          let { error } = await supabase.from('comments').insert({
+            ...basePayload,
+            liked_by_ids: comment.likedByIds || [],
+          });
 
-        if (error?.code === '23503') {
-          const localPost = readLocalPostsCache().find((p) => p.id === postId);
-          if (localPost && UUID_RE.test(localPost.authorId)) {
-            const created = await upsertSupabasePostRow(localPost);
-            if (created) {
-              const retry = await supabase.from('comments').insert(basePayload);
-              error = retry.error;
+          if (error && (error.code === '42703' || error.code === 'PGRST204')) {
+            const fallbackRes = await supabase.from('comments').insert(basePayload);
+            error = fallbackRes.error;
+          }
+
+          if (error?.code === '23503') {
+            if (authUser) await ensureSupabaseProfileRow(authUser);
+            const localPost = readLocalPostsCache().find((p) => p.id === postId);
+            if (localPost && UUID_RE.test(localPost.authorId)) {
+              await upsertSupabasePostRow(localPost);
+            }
+            const retry = await supabase.from('comments').insert({
+              ...basePayload,
+              liked_by_ids: comment.likedByIds || [],
+            });
+            error = retry.error;
+            if (error && (error.code === '42703' || error.code === 'PGRST204')) {
+              const retryBase = await supabase.from('comments').insert(basePayload);
+              error = retryBase.error;
             }
           }
+
+          if (!error) syncedToSupabase = true;
         }
       } catch {
         // ignore
@@ -1480,6 +1689,9 @@ export async function cloudAddComment(
         if (filtered.length > 0) pendingComments.set(postId, filtered);
         else pendingComments.delete(postId);
       }
+      if (syncedToSupabase) {
+        clearCommentOverride(comment.id);
+      }
     }, 3500);
   }
 }
@@ -1494,19 +1706,26 @@ export async function cloudToggleCommentLike(
 ): Promise<void> {
   const key = `${postId}:${commentId}:${userId}`;
   pendingCommentLikes.set(key, { postId, commentId, userId, liked, likes, likedByIds });
+  setCommentLikeOverride({ postId, commentId, userId, liked });
 
+  let syncedToSupabase = false;
   try {
     const pendingCreate = postCreationPromises.get(postId);
     if (pendingCreate) await pendingCreate;
 
-    if ((await isSupabaseSchemaReady()) && supabase && UUID_RE.test(userId)) {
+    if ((await isSupabaseSchemaReady()) && supabase) {
       try {
-        const { error } = await supabase
-          .from('comments')
-          .update({ likes, liked_by_ids: likedByIds })
-          .eq('id', commentId);
-        if (error && (error.code === '42703' || error.code === 'PGRST204')) {
-          await supabase.from('comments').update({ likes }).eq('id', commentId);
+        const { data: authData } = await supabase.auth.getUser();
+        if (authData.user?.id) {
+          let { error } = await supabase
+            .from('comments')
+            .update({ likes, liked_by_ids: likedByIds })
+            .eq('id', commentId);
+          if (error && (error.code === '42703' || error.code === 'PGRST204')) {
+            const fallback = await supabase.from('comments').update({ likes }).eq('id', commentId);
+            error = fallback.error;
+          }
+          if (!error) syncedToSupabase = true;
         }
       } catch {
         // ignore
@@ -1525,6 +1744,9 @@ export async function cloudToggleCommentLike(
     window.setTimeout(() => {
       if (pendingCommentLikes.get(key)?.liked === liked) {
         pendingCommentLikes.delete(key);
+      }
+      if (syncedToSupabase) {
+        clearCommentLikeOverride(postId, commentId, userId, liked);
       }
     }, 2500);
   }

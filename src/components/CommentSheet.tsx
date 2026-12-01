@@ -71,9 +71,10 @@ export function CommentSheet({
           <div className="space-y-4">
             {post.comments.map((c) => {
               const normalizedHandle = (c.handle || '').toLowerCase();
-              const liveAuthor =
-                accountById.get(c.authorId) ??
-                accountByHandle.get(normalizedHandle);
+              const handleMatched = accountByHandle.get(normalizedHandle);
+              const liveAuthor = handleMatched?.isOfficial
+                ? handleMatched
+                : accountById.get(c.authorId) ?? handleMatched;
               const isOfficial = Boolean(
                 liveAuthor?.isOfficial ?? c.isOfficial ?? normalizedHandle.startsWith('@synq.')
               );
@@ -127,26 +128,24 @@ export function CommentSheet({
                         type="button"
                         disabled={!canInspect}
                         onClick={() => inspectTarget && onSelectAccount?.(inspectTarget)}
-                        className={`flex items-center gap-1 text-left ${
+                        className={`truncate text-left text-[13px] font-semibold text-white ${
                           canInspect ? 'cursor-pointer hover:underline' : 'cursor-default'
                         }`}
                       >
-                        <span className="truncate text-[13px] font-semibold text-white">
-                          {displayName}
-                        </span>
-                        <VerifiedBadge
-                          tier={badgeTier}
-                          verified={badgeTier !== 'none'}
-                          isOfficial={isOfficial}
-                          size={13}
-                          holderHandle={displayHandle}
-                        />
-                        {isOfficial && (
-                          <span className="rounded bg-up/15 px-1.5 py-0.5 text-[9px] font-semibold text-up">
-                            Oficial
-                          </span>
-                        )}
+                        {displayName}
                       </button>
+                      <VerifiedBadge
+                        tier={badgeTier}
+                        verified={badgeTier !== 'none'}
+                        isOfficial={isOfficial}
+                        size={13}
+                        holderHandle={displayHandle}
+                      />
+                      {isOfficial && (
+                        <span className="rounded bg-up/15 px-1.5 py-0.5 text-[9px] font-semibold text-up">
+                          Oficial
+                        </span>
+                      )}
                       <span className="truncate text-[12px] text-text-3">{displayHandle}</span>
                       <span className="text-[11px] text-text-3">· {timeAgo(c.createdAt)}</span>
                     </div>

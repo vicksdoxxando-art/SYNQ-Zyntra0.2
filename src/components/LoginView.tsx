@@ -273,11 +273,18 @@ export function LoginView({ onSuccess }: LoginViewProps) {
             <div className="text-xs font-medium text-text-2">Contas salvas neste aparelho</div>
             <div className="space-y-2">
               {existingAccounts.slice(0, 4).map((acct) => (
-                <button
+                <div
                   key={acct.id}
-                  type="button"
+                  role="button"
+                  tabIndex={0}
                   onClick={() => handleQuickFill(acct)}
-                  className="flex w-full items-center justify-between rounded-2xl bg-surface-1 px-3.5 py-2.5 text-left hairline transition hover:bg-surface-2"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handleQuickFill(acct);
+                    }
+                  }}
+                  className="flex w-full cursor-pointer items-center justify-between rounded-2xl bg-surface-1 px-3.5 py-2.5 text-left hairline transition hover:bg-surface-2"
                 >
                   <div className="flex min-w-0 items-center gap-3">
                     <Avatar name={acct.name} src={acct.avatar} size={36} />
@@ -300,7 +307,7 @@ export function LoginView({ onSuccess }: LoginViewProps) {
                     </div>
                   </div>
                   <UserCheck size={16} className="shrink-0 text-text-2" />
-                </button>
+                </div>
               ))}
             </div>
           </div>
