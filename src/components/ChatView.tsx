@@ -12,17 +12,21 @@ import {
   Plus,
   Search,
   Send,
+  Smile,
+  Sticker,
   Trash2,
   Users,
   Video,
   X,
 } from 'lucide-react';
 import {
+  buildNewUser,
   canSendDirectMessage,
   createChatThread,
   createGroupThread,
   deleteChatNote,
   getBrandName,
+  isGhostUser,
   OFFICIAL_AVATAR,
   prepareFile,
   upsertChatNote,
@@ -31,6 +35,7 @@ import {
   type ChatThread,
   type CommunityRequest,
   type MusicTrack,
+  type PreparedMedia,
 } from '@/store';
 import { Avatar } from '@/components/Avatar';
 import { Sheet } from '@/components/Sheet';
@@ -54,12 +59,42 @@ interface ChatViewProps {
   onSendMessage: (chatId: string, text: string, media?: Awaited<ReturnType<typeof prepareFile>>) => void;
   onMarkRead: (chatId: string) => void;
   onStartCall: (call: ActiveCallSession) => void;
-  onOpenWatchParty: (roomId: string, title: string, initialVideoUrl?: string) => void;
+  onOpenWatchParty: (
+    roomId: string,
+    title: string,
+    initialVideoUrl?: string,
+    isPublicRoom?: boolean
+  ) => void;
   onChatsChanged: () => void;
   onRequestsChanged: () => void;
   onReport: (target: ReportTarget) => void;
+  onInspectAccount?: (account: AuthUser) => void;
+  onThreadActiveChange?: (active: boolean) => void;
   initialChatId?: string | null;
 }
+
+const CHAT_EMOJIS = [
+  '😂', '❤️', '🔥', '😭', '💀', '✨', '👀', '🚀', '💎',
+  '😎', '🥳', '🤝', '👏', '💯', '🎵', '🎮', '🍿', '⚡',
+  '👑', '🤯', '🫶', '🫠', '😈', '🐸', '📈', '💰', '🫡',
+  '🤌', '🫂', '🎉', '💔', '🤨', '😴', '🥵', '🥶', '🤡',
+];
+
+function makeVectorStickerUrl(emoji: string, label: string, bg: string, accent: string): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${bg}"/><stop offset="100%" stop-color="#0B0B0D"/></linearGradient></defs><rect x="8" y="8" width="164" height="164" rx="34" fill="url(#g)" stroke="${accent}" stroke-width="4"/><text x="90" y="96" font-size="68" text-anchor="middle" dominant-baseline="middle">${emoji}</text><rect x="28" y="132" width="124" height="26" rx="13" fill="${accent}"/><text x="90" y="149" font-family="system-ui,sans-serif" font-size="13" font-weight="800" fill="#0B0B0D" text-anchor="middle">${label}</text></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+const CHAT_STICKERS: Array<{ id: string; label: string; dataUrl: string }> = [
+  { id: 'synq-gg', label: 'GG EZ', dataUrl: makeVectorStickerUrl('🎮', 'GG EZ!', '#182433', '#00D18F') },
+  { id: 'synq-fogo', label: 'BRABO', dataUrl: makeVectorStickerUrl('🔥', 'MUITO BRABO', '#2E1612', '#FF6B4A') },
+  { id: 'synq-lua', label: 'TO THE MOON', dataUrl: makeVectorStickerUrl('🚀', 'TO THE MOON', '#15192E', '#60A5FA') },
+  { id: 'synq-chorando', label: 'MORRI', dataUrl: makeVectorStickerUrl('💀', 'MORRI KKKKK', '#201829', '#C084FC') },
+  { id: 'synq-amei', label: 'AMEI', dataUrl: makeVectorStickerUrl('🫶', 'AMEI DEMAIS', '#2E1524', '#F472B6') },
+  { id: 'synq-olho', label: 'DE OLHO', dataUrl: makeVectorStickerUrl('👀', 'TÔ DE OLHO', '#162620', '#34D399') },
+  { id: 'synq-rei', label: 'LENDA', dataUrl: makeVectorStickerUrl('👑', 'LENDA PURA', '#2B2312', '#FBBF24') },
+  { id: 'synq-cinema', label: 'CINEMA', dataUrl: makeVectorStickerUrl('🍿', 'BORA CINEMA', '#1B1F2E', '#38BDF8') },
+];
 
 function getPeerLiveActivity(peer: AuthUser | undefined, nowMs: number): {
   kind: 'spotify' | 'game';
@@ -105,11 +140,15 @@ export function ChatView({
   onChatsChanged,
   onRequestsChanged,
   onReport,
+  onInspectAccount,
+  onThreadActiveChange,
   initialChatId = null,
 }: ChatViewProps) {
   const [selectedId, setSelectedId] = useState<string | null>(initialChatId);
   const [query, setQuery] = useState('');
   const [draft, setDraft] = useState('');
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerTab, setPickerTab] = useState<'emojis' | 'stickers'>('emojis');
   const [newChatOpen, setNewChatOpen] = useState(false);
   const [groupTitle, setGroupTitle] = useState('');
   const [groupMembers, setGroupMembers] = useState<string[]>([]);
@@ -126,15 +165,28 @@ export function ChatView({
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const fileRef = useRef<HTMLInputElement>(null);
+  const stickerFileRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
+  const isGhost = isGhostUser(user);
   const activeThread = chats.find((c) => c.id === selectedId) || null;
   const otherAccounts = accounts.filter((a) => a.id !== user.id && !a.suspended);
 
   useEffect(() => {
     if (initialChatId) setSelectedId(initialChatId);
   }, [initialChatId]);
+
+  useEffect(() => {
+    onThreadActiveChange?.(Boolean(activeThread));
+    setPickerOpen(false);
+  }, [Boolean(activeThread), activeThread?.id]);
+
+  useEffect(() => {
+    return () => {
+      onThreadActiveChange?.(false);
+    };
+  }, []);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -237,6 +289,31 @@ export function ChatView({
     if (!activeThread || !draft.trim() || activeThread.blocked) return;
     onSendMessage(activeThread.id, draft.trim());
     setDraft('');
+    setPickerOpen(false);
+  };
+
+  const sendSticker = (sticker: { id: string; label: string; dataUrl: string }) => {
+    if (!activeThread || activeThread.blocked) return;
+    const media: PreparedMedia = {
+      kind: 'image',
+      dataUrl: sticker.dataUrl,
+      mimeType: 'image/svg+xml',
+      name: `sticker:${sticker.label}`,
+    };
+    onSendMessage(activeThread.id, '', media);
+    setPickerOpen(false);
+  };
+
+  const onAttachCustomSticker = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !activeThread || activeThread.blocked) return;
+    const prepared = await prepareFile(file);
+    onSendMessage(activeThread.id, '', {
+      ...prepared,
+      name: `sticker:${prepared.name}`,
+    });
+    setPickerOpen(false);
+    if (stickerFileRef.current) stickerFileRef.current.value = '';
   };
 
   const onAttachFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -247,6 +324,32 @@ export function ChatView({
     if (fileRef.current) fileRef.current.value = '';
   };
 
+  const inspectChatPeer = (opts: {
+    id: string;
+    name: string;
+    handle: string;
+    avatar?: string;
+    isOfficial?: boolean;
+  }) => {
+    if (!onInspectAccount) return;
+    const normalizedHandle = opts.handle.toLowerCase();
+    const found =
+      accounts.find(
+        (a) => a.id === opts.id || a.handle.toLowerCase() === normalizedHandle
+      ) ??
+      (() => {
+        const fallback = buildNewUser({
+          id: opts.id,
+          name: opts.name,
+          handle: opts.handle,
+          isOfficial: opts.isOfficial,
+        });
+        fallback.avatar = opts.avatar;
+        return fallback;
+      })();
+    onInspectAccount(found);
+  };
+
   // Pinned Official channel view
   if (activeThread?.isOfficial) {
     return (
@@ -255,7 +358,7 @@ export function ChatView({
         requests={requests}
         onBack={() => setSelectedId(null)}
         onLaunchWatchParty={(videoUrl, title) =>
-          onOpenWatchParty(activeThread.id, title || `Cinema Oficial ${getBrandName()}`, videoUrl)
+          onOpenWatchParty('cinema', title || `Cinema Oficial ${getBrandName()}`, videoUrl, true)
         }
         onRequestsChanged={onRequestsChanged}
       />
@@ -279,75 +382,131 @@ export function ChatView({
   const otherNotes = chatNotes.filter((n) => n.userId !== user.id);
 
   return (
-    <div className="relative flex min-h-[calc(100dvh-64px)] flex-col pb-20">
+    <div
+      className={
+        activeThread
+          ? 'relative flex min-h-dvh flex-col'
+          : 'relative flex min-h-dvh flex-col pb-12'
+      }
+    >
       {activeThread ? (
         <div className="flex flex-1 flex-col">
-          <header className="sticky top-0 z-20 flex h-14 items-center justify-between bg-[#0B0B0D]/95 px-2.5 backdrop-blur-md hairline-b">
+          <header className="sticky top-0 z-20 flex h-13 items-center justify-between bg-[#0B0B0D]/95 px-2.5 backdrop-blur-md hairline-b">
             <div className="flex min-w-0 items-center gap-2">
               <button
                 onClick={() => setSelectedId(null)}
                 aria-label="Voltar às mensagens"
-                className="flex h-10 w-10 items-center justify-center rounded-full text-text-2 hover:bg-white/5 hover:text-text"
+                className="flex h-9 w-9 items-center justify-center rounded-full text-text-2 hover:bg-white/5 hover:text-text"
               >
-                <ArrowLeft size={20} />
+                <ArrowLeft size={19} />
               </button>
-              <Avatar
-                name={activeThread.customNickname || activeThread.peerName}
-                src={activeThread.peerAvatar}
-                size={34}
-              />
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <span className="truncate text-sm font-semibold text-text">
-                    {activeThread.customNickname || activeThread.peerName}
-                  </span>
-                  {activePeer && (
-                    <VerifiedBadge
-                      tier={activePeer.badgeTier}
-                      verified={activePeer.verified}
-                      isOfficial={activePeer.isOfficial}
-                      size={13}
-                      holderHandle={activePeer.handle}
-                    />
-                  )}
-                  {activeThread.muted && <BellOff size={12} className="shrink-0 text-text-3" />}
-                </div>
-                <div className="truncate text-[11px] text-text-3">
-                  {activeThread.blocked
-                    ? 'Bloqueado'
-                    : activePeerLive
-                      ? activePeerLive.label
-                      : activeThread.statusText}
+              <div
+                role={!activeThread.isGroup || activeThread.isOfficial ? 'button' : undefined}
+                tabIndex={!activeThread.isGroup || activeThread.isOfficial ? 0 : undefined}
+                onClick={() => {
+                  if (!activeThread.isGroup || activeThread.isOfficial) {
+                    inspectChatPeer({
+                      id: activePeer?.id || activeThread.peerId,
+                      name: activePeer?.name || activeThread.customNickname || activeThread.peerName,
+                      handle: activePeer?.handle || activeThread.peerHandle,
+                      avatar: activePeer?.avatar || activeThread.peerAvatar,
+                      isOfficial: activeThread.isOfficial,
+                    });
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (
+                    (e.key === 'Enter' || e.key === ' ') &&
+                    (!activeThread.isGroup || activeThread.isOfficial)
+                  ) {
+                    e.preventDefault();
+                    inspectChatPeer({
+                      id: activePeer?.id || activeThread.peerId,
+                      name: activePeer?.name || activeThread.customNickname || activeThread.peerName,
+                      handle: activePeer?.handle || activeThread.peerHandle,
+                      avatar: activePeer?.avatar || activeThread.peerAvatar,
+                      isOfficial: activeThread.isOfficial,
+                    });
+                  }
+                }}
+                className={`flex min-w-0 items-center gap-2 ${
+                  !activeThread.isGroup || activeThread.isOfficial
+                    ? 'cursor-pointer transition hover:opacity-85'
+                    : ''
+                }`}
+              >
+                <Avatar
+                  name={activeThread.customNickname || activeThread.peerName}
+                  src={activeThread.peerAvatar}
+                  size={34}
+                />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="truncate text-sm font-semibold text-text">
+                      {activeThread.customNickname || activeThread.peerName}
+                    </span>
+                    {activePeer && (
+                      <VerifiedBadge
+                        tier={activePeer.badgeTier}
+                        verified={activePeer.verified}
+                        isOfficial={activePeer.isOfficial}
+                        size={13}
+                        holderHandle={activePeer.handle}
+                      />
+                    )}
+                    {activeThread.muted && <BellOff size={12} className="shrink-0 text-text-3" />}
+                  </div>
+                  <div className="truncate text-[11px] text-text-3">
+                    {activeThread.blocked
+                      ? 'Bloqueado'
+                      : activePeerLive
+                        ? activePeerLive.label
+                        : activeThread.statusText}
+                  </div>
                 </div>
               </div>
             </div>
 
             <div className="flex items-center gap-0.5">
-              {/* Watch Together Cinema Room icon */}
-              <button
-                type="button"
-                onClick={() =>
-                  onOpenWatchParty(
-                    activeThread.id,
-                    activeThread.customNickname || activeThread.peerName
-                  )
-                }
-                aria-label="Sala de Cinema Watch Party"
-                title="Assistir Juntos"
-                className="flex h-9 w-9 items-center justify-center rounded-full text-up hover:bg-white/5"
-              >
-                <Film size={18} />
-              </button>
+              {/* Watch Together Cinema Room icon (hidden for Ghost ID) */}
+              {!isGhost && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenWatchParty(
+                      activeThread.id,
+                      activeThread.customNickname || activeThread.peerName,
+                      undefined,
+                      Boolean(activeThread.isOfficial)
+                    )
+                  }
+                  aria-label="Sala de Cinema Watch Party"
+                  title="Assistir Juntos"
+                  className="flex h-9 w-9 items-center justify-center rounded-full text-up hover:bg-white/5"
+                >
+                  <Film size={18} />
+                </button>
+              )}
 
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  const targets = activeThread.participantIds.filter((id) => id !== user.id);
+                  const primaryPeerId = activePeer?.id || targets[0] || activeThread.peerId;
                   onStartCall({
+                    callId: `call-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                    currentUserId: user.id,
+                    currentUserName: user.name,
+                    currentUserAvatar: user.avatar,
+                    peerId: primaryPeerId,
                     peerName: activeThread.customNickname || activeThread.peerName,
                     peerAvatar: activeThread.peerAvatar,
                     video: false,
-                  })
-                }
+                    direction: 'outgoing',
+                    chatId: activeThread.id,
+                    groupPeerIds: activeThread.isGroup ? targets : undefined,
+                  });
+                }}
                 aria-label="Iniciar chamada de voz"
                 className="flex h-9 w-9 items-center justify-center rounded-full text-text-2 hover:bg-white/5 hover:text-white"
               >
@@ -356,13 +515,23 @@ export function ChatView({
 
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  const targets = activeThread.participantIds.filter((id) => id !== user.id);
+                  const primaryPeerId = activePeer?.id || targets[0] || activeThread.peerId;
                   onStartCall({
+                    callId: `call-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                    currentUserId: user.id,
+                    currentUserName: user.name,
+                    currentUserAvatar: user.avatar,
+                    peerId: primaryPeerId,
                     peerName: activeThread.customNickname || activeThread.peerName,
                     peerAvatar: activeThread.peerAvatar,
                     video: true,
-                  })
-                }
+                    direction: 'outgoing',
+                    chatId: activeThread.id,
+                    groupPeerIds: activeThread.isGroup ? targets : undefined,
+                  });
+                }}
                 aria-label="Iniciar chamada de vídeo"
                 className="flex h-9 w-9 items-center justify-center rounded-full text-text-2 hover:bg-white/5 hover:text-white"
               >
@@ -389,33 +558,46 @@ export function ChatView({
           )}
 
           {/* Messages */}
-          <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
+          <div className="flex-1 space-y-2.5 overflow-y-auto px-3.5 py-3">
             {activeThread.messages.length === 0 && (
-              <p className="py-12 text-center text-xs text-text-3">
-                Diga olá ou toque no ícone de cinema acima para iniciar uma Watch Party.
+              <p className="py-10 text-center text-xs text-text-3">
+                {isGhost
+                  ? 'Diga olá para iniciar a conversa.'
+                  : 'Diga olá ou toque no ícone de cinema acima para iniciar uma Watch Party.'}
               </p>
             )}
             {activeThread.messages.map((msg) => {
               const mine = msg.senderId === user.id;
+              const isSticker = Boolean(msg.media?.name?.startsWith('sticker:') && !msg.text);
               return (
                 <div key={msg.id} className={`flex flex-col ${mine ? 'items-end' : 'items-start'}`}>
-                  <div
-                    className={`max-w-[78%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${
-                      mine ? 'bg-white text-black' : 'bg-surface-2 text-text hairline'
-                    }`}
-                  >
-                    {msg.media && (
-                      <div className="mb-2 overflow-hidden rounded-xl bg-black">
-                        {msg.media.kind === 'video' ? (
-                          <video src={msg.media.dataUrl} controls className="max-h-56 w-full object-contain" />
-                        ) : (
-                          <img src={msg.media.dataUrl} alt="Anexo" className="max-h-56 w-full object-cover" />
-                        )}
-                      </div>
-                    )}
-                    {msg.text && <p>{msg.text}</p>}
-                  </div>
-                  <span className="mt-1 px-1 text-[10px] text-text-3">{timeAgo(msg.createdAt)}</span>
+                  {isSticker && msg.media ? (
+                    <div className="overflow-hidden rounded-2xl p-0.5">
+                      <img
+                        src={msg.media.dataUrl}
+                        alt={msg.media.name.replace(/^sticker:/, '') || 'Figurinha'}
+                        className="h-28 w-28 object-contain"
+                      />
+                    </div>
+                  ) : (
+                    <div
+                      className={`max-w-[78%] rounded-2xl px-3 py-2 text-sm leading-relaxed ${
+                        mine ? 'bg-white text-black' : 'bg-surface-2 text-text hairline'
+                      }`}
+                    >
+                      {msg.media && (
+                        <div className="mb-1.5 overflow-hidden rounded-xl bg-black">
+                          {msg.media.kind === 'video' ? (
+                            <video src={msg.media.dataUrl} controls className="max-h-56 w-full object-contain" />
+                          ) : (
+                            <img src={msg.media.dataUrl} alt="Anexo" className="max-h-56 w-full object-cover" />
+                          )}
+                        </div>
+                      )}
+                      {msg.text && <p>{msg.text}</p>}
+                    </div>
+                  )}
+                  <span className="mt-0.5 px-1 text-[10px] text-text-3">{timeAgo(msg.createdAt)}</span>
                 </div>
               );
             })}
@@ -423,34 +605,132 @@ export function ChatView({
           </div>
 
           {activeThread.blocked ? (
-            <div className="bg-surface-1 px-4 py-3 text-center text-xs text-down hairline-t">
+            <div className="bg-surface-1 px-4 py-3 pb-6 text-center text-xs text-down hairline-t">
               Você bloqueou este contato. Abra Detalhes do chat para desbloquear.
             </div>
           ) : (
-            <div className="sticky bottom-16 z-20 flex items-center gap-2 bg-[#0B0B0D]/95 px-3 py-2.5 backdrop-blur-md hairline-t">
-              <button
-                onClick={() => fileRef.current?.click()}
-                aria-label="Anexar foto ou vídeo"
-                className="flex h-10 w-10 items-center justify-center rounded-full bg-surface-2 text-text-2 hover:text-text"
-              >
-                <ImageIcon size={18} />
-              </button>
-              <input ref={fileRef} type="file" accept="image/*,video/*" className="hidden" onChange={onAttachFile} />
-              <input
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && submitText()}
-                placeholder="Mensagem…"
-                className="flex-1 rounded-full bg-surface-2 px-4 py-2.5 text-sm text-text outline-none placeholder:text-text-3"
-              />
-              <button
-                onClick={submitText}
-                disabled={!draft.trim()}
-                aria-label="Enviar mensagem"
-                className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-black disabled:opacity-30"
-              >
-                <Send size={17} />
-              </button>
+            <div className="sticky bottom-0 z-20 bg-[#0B0B0D]/95 backdrop-blur-md hairline-t">
+              {/* Compact Emoji & Figurinhas Picker Tray */}
+              {pickerOpen && (
+                <div className="border-b border-white/[0.06] bg-[#111115] px-3 py-2.5">
+                  <div className="mb-2 flex items-center justify-between">
+                    <div className="flex items-center gap-1 rounded-lg bg-surface-2 p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setPickerTab('emojis')}
+                        className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                          pickerTab === 'emojis' ? 'bg-white text-black' : 'text-text-2 hover:text-white'
+                        }`}
+                      >
+                        <Smile size={12} />
+                        Emojis
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPickerTab('stickers')}
+                        className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                          pickerTab === 'stickers' ? 'bg-white text-black' : 'text-text-2 hover:text-white'
+                        }`}
+                      >
+                        <Sticker size={12} />
+                        Figurinhas
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setPickerOpen(false)}
+                      aria-label="Fechar painel de emojis e figurinhas"
+                      className="text-text-3 hover:text-white"
+                    >
+                      <X size={15} />
+                    </button>
+                  </div>
+
+                  {pickerTab === 'emojis' ? (
+                    <div className="grid max-h-36 grid-cols-9 gap-1 overflow-y-auto">
+                      {CHAT_EMOJIS.map((em) => (
+                        <button
+                          key={em}
+                          type="button"
+                          onClick={() => setDraft((prev) => `${prev}${em}`)}
+                          className="flex h-8 items-center justify-center rounded-lg text-lg transition hover:bg-white/10 active:scale-90"
+                        >
+                          {em}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="grid max-h-44 grid-cols-4 gap-2 overflow-y-auto">
+                        {CHAT_STICKERS.map((st) => (
+                          <button
+                            key={st.id}
+                            type="button"
+                            onClick={() => sendSticker(st)}
+                            className="flex flex-col items-center rounded-xl bg-surface-2 p-1.5 transition hover:bg-surface-3 active:scale-95"
+                          >
+                            <img src={st.dataUrl} alt={st.label} className="h-14 w-14 object-contain" />
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => stickerFileRef.current?.click()}
+                        className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-surface-2 py-1.5 text-[11px] font-medium text-white hover:bg-surface-3 hairline"
+                      >
+                        <Plus size={12} />
+                        Enviar Figurinha da Galeria
+                      </button>
+                      <input
+                        ref={stickerFileRef}
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={onAttachCustomSticker}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Compact Bottom Input Bar */}
+              <div className="flex items-center gap-1.5 px-2.5 pt-2 pb-5">
+                <button
+                  type="button"
+                  onClick={() => fileRef.current?.click()}
+                  aria-label="Anexar foto ou vídeo"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-surface-2 text-text-2 hover:text-text"
+                >
+                  <ImageIcon size={16} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPickerOpen((p) => !p)}
+                  aria-label="Emojis e figurinhas"
+                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition ${
+                    pickerOpen ? 'bg-white text-black' : 'bg-surface-2 text-text-2 hover:text-text'
+                  }`}
+                >
+                  <Smile size={16} />
+                </button>
+                <input ref={fileRef} type="file" accept="image/*,video/*" className="hidden" onChange={onAttachFile} />
+                <input
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && submitText()}
+                  placeholder="Mensagem…"
+                  className="h-9 min-w-0 flex-1 rounded-full bg-surface-2 px-3.5 text-[13px] text-text outline-none placeholder:text-text-3"
+                />
+                <button
+                  type="button"
+                  onClick={submitText}
+                  disabled={!draft.trim()}
+                  aria-label="Enviar mensagem"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white text-black disabled:opacity-30"
+                >
+                  <Send size={15} />
+                </button>
+              </div>
             </div>
           )}
         </div>
@@ -554,14 +834,30 @@ export function ChatView({
                     }}
                     className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left"
                   >
-                    <div className="relative shrink-0">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        if (!chat.isGroup || chat.isOfficial) {
+                          e.stopPropagation();
+                          inspectChatPeer({
+                            id: peerAcct?.id || chat.peerId,
+                            name: peerAcct?.name || displayName,
+                            handle: peerAcct?.handle || chat.peerHandle,
+                            avatar: peerAcct?.avatar || chat.peerAvatar,
+                            isOfficial: chat.isOfficial,
+                          });
+                        }
+                      }}
+                      aria-label={`Ver perfil de ${displayName}`}
+                      className="relative shrink-0"
+                    >
                       <Avatar
                         name={displayName}
                         src={chat.isOfficial ? OFFICIAL_AVATAR : chat.peerAvatar}
                         size={48}
                         ring={chat.isOfficial}
                       />
-                    </div>
+                    </button>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex min-w-0 items-center gap-1.5">
@@ -601,10 +897,10 @@ export function ChatView({
                     </div>
                   </div>
 
-                  {!chat.isOfficial && (
+                  {!chat.isOfficial && !isGhost && (
                     <button
                       type="button"
-                      onClick={() => onOpenWatchParty(chat.id, displayName)}
+                      onClick={() => onOpenWatchParty(chat.id, displayName, undefined, false)}
                       aria-label={`Assistir juntos com ${displayName}`}
                       title="Assistir Juntos"
                       className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-surface-2 text-up hover:bg-surface-3"
@@ -825,13 +1121,26 @@ export function ChatView({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 px-4 backdrop-blur-sm">
           <div className="w-full max-w-sm space-y-4 rounded-2xl bg-surface-1 p-5 hairline">
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const targetId = viewingNote.userId;
+                  setViewingNote(null);
+                  inspectChatPeer({
+                    id: targetId,
+                    name: viewingNote.name,
+                    handle: viewingNote.handle,
+                    avatar: viewingNote.avatar,
+                  });
+                }}
+                className="flex items-center gap-2.5 text-left transition hover:opacity-85"
+              >
                 <Avatar name={viewingNote.name} src={viewingNote.avatar} size={38} ring />
                 <div>
                   <div className="text-sm font-semibold text-white">{viewingNote.name}</div>
                   <div className="text-xs text-text-3">{viewingNote.handle}</div>
                 </div>
-              </div>
+              </button>
               <button
                 type="button"
                 onClick={() => setViewingNote(null)}

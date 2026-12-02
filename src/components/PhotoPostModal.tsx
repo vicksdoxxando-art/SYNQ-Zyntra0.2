@@ -27,9 +27,11 @@ interface PhotoPostModalProps {
   onClose: () => void;
   onToggleLike: (postId: string) => void;
   onToggleSave: (postId: string) => void;
+  onToggleFollow: (targetUserId: string) => void;
   onOpenComments: (post: Post) => void;
   onDeletePost: (postId: string) => void;
   onReport: (target: ReportTarget) => void;
+  onInspectAuthor?: (post: Post) => void;
 }
 
 export function PhotoPostModal({
@@ -38,9 +40,11 @@ export function PhotoPostModal({
   onClose,
   onToggleLike,
   onToggleSave,
+  onToggleFollow,
   onOpenComments,
   onDeletePost,
   onReport,
+  onInspectAuthor,
 }: PhotoPostModalProps) {
   const [zoomed, setZoomed] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -92,7 +96,18 @@ export function PhotoPostModal({
       <div className="relative flex h-full w-full max-w-md flex-col bg-[#0B0B0D]">
         {/* Header */}
         <div className="flex items-center justify-between px-4 py-3 hairline-b">
-          <div className="flex min-w-0 items-center gap-2.5">
+          <div
+            role="button"
+            tabIndex={0}
+            onClick={() => onInspectAuthor?.(post)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onInspectAuthor?.(post);
+              }
+            }}
+            className="flex min-w-0 cursor-pointer items-center gap-2.5 transition hover:opacity-90"
+          >
             <Avatar name={post.authorName} src={post.authorAvatar} size={36} />
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
@@ -112,6 +127,20 @@ export function PhotoPostModal({
           </div>
 
           <div className="relative flex items-center gap-1">
+            {post.authorId !== user.id && (
+              <button
+                type="button"
+                onClick={() => onToggleFollow(post.authorId)}
+                className={`mr-1 rounded-full px-3 py-1 text-[11px] font-semibold transition whitespace-nowrap shrink-0 ${
+                  user.followingList.includes(post.authorId)
+                    ? 'bg-surface-2 text-text-2 hairline hover:text-white'
+                    : 'bg-white text-black hover:bg-white/90'
+                }`}
+              >
+                {user.followingList.includes(post.authorId) ? 'Seguindo' : 'Seguir'}
+              </button>
+            )}
+
             {post.music && (
               <button
                 type="button"
@@ -293,7 +322,13 @@ export function PhotoPostModal({
 
           {post.caption && (
             <p className="text-sm leading-relaxed text-text">
-              <span className="mr-2 font-semibold text-white">{post.authorHandle}</span>
+              <button
+                type="button"
+                onClick={() => onInspectAuthor?.(post)}
+                className="mr-2 font-semibold text-white hover:underline"
+              >
+                {post.authorHandle}
+              </button>
               {post.caption}
             </p>
           )}

@@ -1,11 +1,13 @@
-import { useState } from 'react';
-import { Heart, Send } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { Check, Copy, CornerDownRight, Heart, Send, Trash2 } from 'lucide-react';
 import { Sheet } from '@/components/Sheet';
 import { Avatar } from '@/components/Avatar';
 import { VerifiedBadge } from '@/components/VerifiedBadge';
 import {
   addComment,
   buildNewUser,
+  canModerateCinema,
+  deleteComment,
   OFFICIAL_AVATAR,
   resolveBadgeTier,
   toggleCommentLike,
@@ -36,11 +38,15 @@ export function CommentSheet({
   zIndexClass = 'z-[60]',
 }: CommentSheetProps) {
   const [text, setText] = useState('');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
 
   if (!post) return null;
 
   const accountById = new Map(accounts.map((a) => [a.id, a]));
   const accountByHandle = new Map(accounts.map((a) => [a.handle.toLowerCase(), a]));
+  const isModerator = canModerateCinema(user);
 
   const submit = () => {
     if (!text.trim()) return;
@@ -56,6 +62,48 @@ export function CommentSheet({
 
   const handleToggleCommentLike = (commentId: string) => {
     toggleCommentLike(post.id, commentId, user.id);
+    onChanged();
+  };
+
+  const handleCopyComment = async (commentId: string, commentText: string) => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(commentText);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = commentText;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      setCopiedId(commentId);
+      window.setTimeout(() => {
+        setCopiedId((prev) => (prev === commentId ? null : prev));
+      }, 1600);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleReplyComment = (handle: string) => {
+    const mention = handle.startsWith('@') ? `${handle} ` : `@${handle} `;
+    setText((prev) => (prev.startsWith(mention) ? prev : `${mention}${prev}`));
+    inputRef.current?.focus();
+  };
+
+  const handleDeleteComment = (commentId: string) => {
+    if (confirmDeleteId !== commentId) {
+      setConfirmDeleteId(commentId);
+      window.setTimeout(() => {
+        setConfirmDeleteId((prev) => (prev === commentId ? null : prev));
+      }, 3000);
+      return;
+    }
+    deleteComment(post.id, commentId, user.id);
+    setConfirmDeleteId(null);
     onChanged();
   };
 
@@ -89,6 +137,8 @@ export function CommentSheet({
                   : c.authorBadgeTier ?? (c.authorVerified ? 'blue' : 'none');
               const liked = (c.likedByIds || []).includes(user.id);
               const likesCount = Math.max(Number(c.likes || 0), (c.likedByIds || []).length);
+              const canDelete =
+                c.authorId === user.id || isModerator || (Boolean(user.isOfficial) && isOfficial);
               const inspectTarget: AuthUser | null =
                 liveAuthor ??
                 (onSelectAccount
@@ -113,7 +163,7 @@ export function CommentSheet({
                     disabled={!canInspect}
                     onClick={() => inspectTarget && onSelectAccount?.(inspectTarget)}
                     aria-label={`Ver perfil de ${displayName}`}
-                    className={`shrink-0 ${canInspect ? 'cursor-pointer' : 'cursor-default'}`}
+                    className={`shrink-0 self-start ${canInspect ? 'cursor-pointer' : 'cursor-default'}`}
                   >
                     <Avatar
                       name={displayName}
@@ -149,15 +199,59 @@ export function CommentSheet({
                       <span className="truncate text-[12px] text-text-3">{displayHandle}</span>
                       <span className="text-[11px] text-text-3">· {timeAgo(c.createdAt)}</span>
                     </div>
-                    <p className="mt-0.5 break-words text-[14px] leading-snug text-text">
+                    <p className="mt-0.5 break-words text-[14px] leading-snug text-text select-text">
                       {c.text}
                     </p>
+
+                    <div className="mt-1.5 flex items-center gap-3 text-[11px] text-text-3">
+                      <button
+                        type="button"
+                        onClick={() => handleReplyComment(displayHandle)}
+                        className="flex items-center gap-1 transition hover:text-white"
+                      >
+                        <CornerDownRight size={11} />
+                        Responder
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyComment(c.id, c.text)}
+                        className="flex items-center gap-1 transition hover:text-white"
+                      >
+                        {copiedId === c.id ? (
+                          <>
+                            <Check size={11} className="text-up" />
+                            <span className="text-up">Copiado</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy size={11} />
+                            Copiar
+                          </>
+                        )}
+                      </button>
+
+                      {canDelete && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteComment(c.id)}
+                          className={`flex items-center gap-1 transition ${
+                            confirmDeleteId === c.id
+                              ? 'font-semibold text-down'
+                              : 'hover:text-down'
+                          }`}
+                        >
+                          <Trash2 size={11} />
+                          {confirmDeleteId === c.id ? 'Confirmar exclusão' : 'Apagar'}
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => handleToggleCommentLike(c.id)}
                     aria-label="Curtir comentário"
-                    className="flex min-h-[36px] min-w-[36px] shrink-0 flex-col items-center justify-center gap-0.5 pt-1"
+                    className="flex min-h-[36px] min-w-[36px] shrink-0 flex-col items-center justify-center gap-0.5 self-start pt-1"
                   >
                     <Heart
                       size={15}
@@ -176,6 +270,7 @@ export function CommentSheet({
         <div className="hairline-t flex items-center gap-2 p-3">
           <Avatar name={user.name} src={user.avatar} size={32} ring={Boolean(user.isOfficial)} />
           <input
+            ref={inputRef}
             value={text}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && submit()}

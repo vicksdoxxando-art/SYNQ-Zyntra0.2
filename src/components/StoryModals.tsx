@@ -53,6 +53,7 @@ interface StoryViewerProps {
   onDeleted?: () => void;
   onReply?: (story: StoryItem, text: string) => void;
   onReport?: (target: ReportTarget) => void;
+  onInspectAuthor?: (story: StoryItem) => void;
 }
 
 export function StoryViewerModal({
@@ -67,6 +68,7 @@ export function StoryViewerModal({
   onDeleted,
   onReply,
   onReport,
+  onInspectAuthor,
 }: StoryViewerProps) {
   const [index, setIndex] = useState(initialIndex);
   const [progress, setProgress] = useState(0);
@@ -205,7 +207,22 @@ export function StoryViewerModal({
           </div>
 
           <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2.5">
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={() => {
+                setPaused(true);
+                onInspectAuthor?.(current);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setPaused(true);
+                  onInspectAuthor?.(current);
+                }
+              }}
+              className="flex min-w-0 cursor-pointer items-center gap-2.5 transition hover:opacity-90"
+            >
               <Avatar name={current.authorName} src={current.authorAvatar} size={34} />
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">

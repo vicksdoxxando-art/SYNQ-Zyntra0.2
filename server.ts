@@ -5,6 +5,7 @@ import path from 'node:path';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
+import { fetchLiveMarkets, runCryptoGeminiAnalysis } from './api/_cryptoEngine';
 
 dotenv.config();
 
@@ -45,7 +46,7 @@ interface ServerAccountRecord {
   badges: unknown[];
   followersList: string[];
   followingList: string[];
-  role: 'owner' | 'user';
+  role: 'owner' | 'moderator' | 'user';
   badgeTier: 'none' | 'blue' | 'monochrome' | 'gold' | 'platinum';
   verified?: boolean;
   isFounder?: boolean;
@@ -53,7 +54,10 @@ interface ServerAccountRecord {
   authorizedUserIds?: string[];
   isGhost?: boolean;
   suspended?: boolean;
+  banned?: boolean;
   suspendedReason?: string;
+  warningMessage?: string;
+  warningAt?: number;
   lastSessionIp?: string;
   settings?: Record<string, unknown>;
   createdAt: number;
@@ -161,13 +165,16 @@ function enforceAccountInvariant(acc: ServerAccountRecord): ServerAccountRecord 
     avatar: official && (!acc.avatar || acc.avatar.includes('album_starboy')) ? APP_LOGO : acc.avatar,
     banner: cleanBanner,
     spotifyActivity: !rawSpot || isLegacyStarboy ? EMPTY_SPOTIFY_ACTIVITY : rawSpot,
-    role: founder || official ? 'owner' : 'user',
+    role: founder || official ? 'owner' : acc.role === 'moderator' ? 'moderator' : 'user',
     badgeTier,
     verified: founder || official ? true : badgeTier !== 'none',
     isFounder: founder,
     isOfficial: official,
     suspended: founder || official ? false : Boolean(acc.suspended),
+    banned: founder || official ? false : Boolean(acc.banned),
     suspendedReason: founder || official ? undefined : acc.suspendedReason,
+    warningMessage: founder || official ? undefined : acc.warningMessage,
+    warningAt: founder || official ? undefined : acc.warningAt,
     followersList: Array.isArray(acc.followersList) ? acc.followersList : [],
     followingList: Array.isArray(acc.followingList) ? acc.followingList : [],
     connections: Array.isArray(acc.connections) ? acc.connections : DEFAULT_CONNECTIONS,
@@ -321,6 +328,9 @@ function sanitizeAccountForClient(
   return {
     ...publicFields,
     email: '',
+    settings: {
+      privateAccount: Boolean((settings as Record<string, unknown> | undefined)?.privateAccount),
+    },
     hasPassword: Boolean(passwordHash),
   };
 }
@@ -520,114 +530,32 @@ async function startServer() {
   app.get('/api/oauth/spotify/callback', handleSpotifyOAuthCallback);
   app.get('/api/oauth/spotify/callback/', handleSpotifyOAuthCallback);
 
-  // Live Crypto Markets (CoinGecko with 45s cache + CoinCap fallback)
-  let cryptoCache: { updatedAt: number; assets: Array<Record<string, unknown>> } | null = null;
-  const formatCompactUsd = (n: number): string => {
-    if (!Number.isFinite(n) || n <= 0) return '$0';
-    if (n >= 1e12) return `$${(n / 1e12).toFixed(2)}T`;
-    if (n >= 1e9) return `$${(n / 1e9).toFixed(2)}B`;
-    if (n >= 1e6) return `$${(n / 1e6).toFixed(1)}M`;
-    return `$${Math.round(n).toLocaleString('en-US')}`;
-  };
+  // Live Crypto Markets (CoinGecko + CoinCap + DexScreener memecoins & real-time search)
+  app.get('/api/crypto/markets', async (req, res) => {
+    const mode = typeof req.query.mode === 'string' ? req.query.mode : 'all';
+    const q = typeof req.query.q === 'string' ? req.query.q : '';
+    try {
+      const payload = await fetchLiveMarkets({ mode, q });
+      res.json(payload);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Serviço de cotações indisponível no momento.';
+      res.status(503).json({ error: msg, assets: [] });
+    }
+  });
 
-  app.get('/api/crypto/markets', async (_req, res) => {
-    if (cryptoCache && Date.now() - cryptoCache.updatedAt < 45_000) {
-      res.json({ assets: cryptoCache.assets, updatedAt: cryptoCache.updatedAt });
+  // Server-side Gemini AI Crypto Filter & Probabilities
+  app.post('/api/crypto/ai-analyze', async (req, res) => {
+    const result = await runCryptoGeminiAnalysis((req.body || {}) as {
+      action?: string;
+      category?: string;
+      asset?: never;
+      assets?: never;
+    });
+    if (result.error) {
+      res.status(result.status).json({ error: result.error });
       return;
     }
-
-    try {
-      const cgRes = await fetch(
-        'https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=bitcoin,ethereum,solana,binancecoin,ripple,cardano,avalanche-2,chainlink,polkadot,toncoin&order=market_cap_desc&per_page=12&page=1&sparkline=true&price_change_percentage=24h',
-        { headers: { Accept: 'application/json' } }
-      );
-      if (cgRes.ok) {
-        const rows = (await cgRes.json()) as Array<{
-          id: string;
-          symbol: string;
-          name: string;
-          current_price: number;
-          price_change_percentage_24h?: number | null;
-          market_cap?: number;
-          total_volume?: number;
-          high_24h?: number;
-          low_24h?: number;
-          sparkline_in_7d?: { price?: number[] };
-        }>;
-        if (Array.isArray(rows) && rows.length > 0) {
-          const assets = rows.map((r) => {
-            const rawSpark = r.sparkline_in_7d?.price ?? [];
-            const sliced = rawSpark.length > 24 ? rawSpark.slice(-24) : rawSpark;
-            const price = Number(r.current_price || 0);
-            return {
-              id: r.id,
-              symbol: String(r.symbol || '').toUpperCase(),
-              name: r.name,
-              price,
-              change24h: Number((r.price_change_percentage_24h || 0).toFixed(2)),
-              marketCap: formatCompactUsd(Number(r.market_cap || 0)),
-              volume24h: formatCompactUsd(Number(r.total_volume || 0)),
-              high24h: Number(r.high_24h || price),
-              low24h: Number(r.low_24h || price),
-              sparkline: sliced.length >= 2 ? sliced : [price, price],
-            };
-          });
-          cryptoCache = { updatedAt: Date.now(), assets };
-          res.json({ assets, updatedAt: cryptoCache.updatedAt });
-          return;
-        }
-      }
-    } catch {
-      // Fallback below
-    }
-
-    try {
-      const ccRes = await fetch('https://api.coincap.io/v2/assets?limit=10');
-      if (ccRes.ok) {
-        const ccJson = (await ccRes.json()) as {
-          data?: Array<{
-            id: string;
-            symbol: string;
-            name: string;
-            priceUsd: string;
-            changePercent24Hr: string;
-            marketCapUsd: string;
-            volumeUsd24Hr: string;
-          }>;
-        };
-        const rows = ccJson.data ?? [];
-        if (rows.length > 0) {
-          const assets = rows.map((r) => {
-            const price = Number(r.priceUsd || 0);
-            const change = Number(Number(r.changePercent24Hr || 0).toFixed(2));
-            const prevApprox = price / (1 + change / 100 || 1);
-            return {
-              id: r.id,
-              symbol: String(r.symbol || '').toUpperCase(),
-              name: r.name,
-              price,
-              change24h: change,
-              marketCap: formatCompactUsd(Number(r.marketCapUsd || 0)),
-              volume24h: formatCompactUsd(Number(r.volumeUsd24Hr || 0)),
-              high24h: Math.max(price, prevApprox),
-              low24h: Math.min(price, prevApprox),
-              sparkline: [prevApprox, (prevApprox + price) / 2, price],
-            };
-          });
-          cryptoCache = { updatedAt: Date.now(), assets };
-          res.json({ assets, updatedAt: cryptoCache.updatedAt });
-          return;
-        }
-      }
-    } catch {
-      // ignore
-    }
-
-    if (cryptoCache) {
-      res.json({ assets: cryptoCache.assets, updatedAt: cryptoCache.updatedAt });
-      return;
-    }
-    res.status(503).json({ error: 'Serviço de cotações indisponível no momento.', assets: [] });
+    res.json(result.data);
   });
 
   // Bootstrap full synced state
@@ -1061,7 +989,7 @@ async function startServer() {
   app.get('/api/profiles/search', (req, res) => {
     const q = String(req.query.q || '').trim().toLowerCase();
     const list = db.accounts
-      .filter((a) => !a.suspended)
+      .filter((a) => !a.suspended && !a.banned)
       .filter((a) => {
         if (!q) return true;
         return (
@@ -1072,6 +1000,17 @@ async function startServer() {
       })
       .map((a) => sanitizeAccountForClient(a, { includePrivate: false }));
     res.json({ profiles: list });
+  });
+
+  // Acknowledge active moderation warning on own account
+  app.post('/api/profiles/ack-warning', requireAuth, (req, res) => {
+    const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
+    db.accounts = db.accounts.map((a) =>
+      a.id === authUser.id ? { ...a, warningMessage: undefined, warningAt: undefined } : a
+    );
+    persistDb();
+    broadcastWs({ type: 'sync_state', scope: 'profiles' });
+    res.json({ ok: true });
   });
 
   // Update profile (owner/self only; Founder invariant enforced)
@@ -1320,6 +1259,38 @@ async function startServer() {
     res.json({ posts: db.posts });
   });
 
+  app.delete('/api/posts/:id/comments/:commentId', requireAuth, (req, res) => {
+    const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
+    const postId = String(req.params.id);
+    const commentId = String(req.params.commentId);
+    const canMod =
+      isFounderEmail(authUser.email) || authUser.role === 'moderator' || Boolean(authUser.isOfficial);
+
+    let unauthorized = false;
+    db.posts = db.posts.map((p) => {
+      if (p.id !== postId) return p;
+      const comments = Array.isArray(p.comments) ? (p.comments as Array<Record<string, unknown>>) : [];
+      const target = comments.find((c) => String(c.id) === commentId);
+      if (!target) return p;
+      if (String(target.authorId) !== authUser.id && !canMod) {
+        unauthorized = true;
+        return p;
+      }
+      return {
+        ...p,
+        comments: comments.filter((c) => String(c.id) !== commentId),
+      };
+    });
+
+    if (unauthorized) {
+      res.status(403).json({ error: 'Sem permissão para excluir este comentário.' });
+      return;
+    }
+    persistDb();
+    broadcastWs({ type: 'sync_state', scope: 'posts' });
+    res.json({ posts: db.posts });
+  });
+
   app.delete('/api/posts/:id', requireAuth, (req, res) => {
     const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
     const postId = String(req.params.id);
@@ -1407,6 +1378,7 @@ async function startServer() {
   app.post('/api/chats/dm', requireAuth, (req, res) => {
     const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
     const peerId = String(req.body?.peerId || '');
+    const requestedChatId = typeof req.body?.chatId === 'string' && req.body.chatId.trim() ? req.body.chatId.trim() : '';
     const peer = db.accounts.find((a) => a.id === peerId);
     if (!peer) {
       res.status(404).json({ error: 'Usuário não encontrado.' });
@@ -1414,20 +1386,22 @@ async function startServer() {
     }
     const existing = db.chats.find(
       (c) =>
-        !c.isGroup &&
-        Array.isArray(c.participantIds) &&
-        c.participantIds.includes(authUser.id) &&
-        c.participantIds.includes(peerId)
+        (requestedChatId && c.id === requestedChatId) ||
+        (!c.isGroup &&
+          Array.isArray(c.participantIds) &&
+          c.participantIds.includes(authUser.id) &&
+          c.participantIds.includes(peerId))
     );
     if (existing) {
       res.json({ thread: existing, chats: db.chats });
       return;
     }
+    const sorted = [authUser.id, peer.id].sort();
     const created = {
-      id: `thread-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      id: requestedChatId || `dm-${sorted[0]}-${sorted[1]}`,
       isGroup: false,
       ownerId: authUser.id,
-      participantIds: [authUser.id, peer.id],
+      participantIds: sorted,
       peerId: peer.id,
       peerName: peer.name,
       peerHandle: peer.handle,
@@ -1446,14 +1420,19 @@ async function startServer() {
     const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
     const title = String(req.body?.title || '').trim() || 'Grupo Watch Party';
     const memberIds = Array.isArray(req.body?.memberIds) ? (req.body.memberIds as string[]) : [];
+    const groupId =
+      typeof req.body?.id === 'string' && req.body.id.trim()
+        ? req.body.id.trim()
+        : `grp-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+    const participants = Array.from(new Set([authUser.id, ...memberIds]));
     const created = {
-      id: `group-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      id: groupId,
       isGroup: true,
       ownerId: authUser.id,
-      participantIds: Array.from(new Set([authUser.id, ...memberIds])),
-      peerId: `group-${Date.now()}`,
+      participantIds: participants,
+      peerId: groupId,
       peerName: title,
-      peerHandle: `${memberIds.length + 1} membros`,
+      peerHandle: `${participants.length} membros`,
       statusText: 'Sala em Grupo',
       unread: 0,
       messages: [],
@@ -1467,9 +1446,9 @@ async function startServer() {
   app.post('/api/chats/:id/messages', requireAuth, (req, res) => {
     const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
     const chatId = String(req.params.id);
-    const { text, media } = req.body as { text?: string; media?: unknown };
+    const { id, text, media } = req.body as { id?: string; text?: string; media?: unknown };
     const msg = {
-      id: `msg-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      id: typeof id === 'string' && id.trim() ? id.trim() : `msg-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
       senderId: authUser.id,
       senderName: authUser.name,
       text: String(text || ''),
@@ -1479,6 +1458,7 @@ async function startServer() {
     db.chats = db.chats.map((c) => {
       if (c.id !== chatId) return c;
       const msgs = Array.isArray(c.messages) ? c.messages : [];
+      if (msgs.some((m) => (m as { id?: string }).id === msg.id)) return c;
       return { ...c, unread: 0, messages: [...msgs, msg] };
     });
     persistDb();
@@ -1496,7 +1476,27 @@ async function startServer() {
   });
 
   app.delete('/api/chats/:id', requireAuth, (req, res) => {
+    const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
     const chatId = String(req.params.id);
+    const target = db.chats.find((c) => c.id === chatId);
+    if (!target) {
+      res.json({ chats: db.chats });
+      return;
+    }
+    if (target.isOfficial || target.id === 'thread-official') {
+      res.status(403).json({ error: 'O canal oficial não pode ser excluído.' });
+      return;
+    }
+    const participants = Array.isArray(target.participantIds) ? target.participantIds : [];
+    const canDelete =
+      target.ownerId === authUser.id ||
+      participants.includes(authUser.id) ||
+      authUser.role === 'owner' ||
+      isFounderEmail(authUser.email);
+    if (!canDelete) {
+      res.status(403).json({ error: 'Sem permissão para excluir este chat.' });
+      return;
+    }
     db.chats = db.chats.filter((c) => c.id !== chatId || c.isOfficial);
     persistDb();
     broadcastWs({ type: 'sync_state', scope: 'chats' });
@@ -1734,6 +1734,20 @@ async function startServer() {
       return;
     }
 
+    if (action === 'set_role' && payload?.targetUserId) {
+      const targetId = String(payload.targetUserId);
+      const role = payload.role === 'moderator' ? 'moderator' : 'user';
+      db.accounts = db.accounts.map((a) => {
+        if (a.id !== targetId) return a;
+        if (isFounderEmail(a.email) || a.isOfficial) return a;
+        return enforceAccountInvariant({ ...a, role });
+      });
+      persistDb();
+      broadcastWs({ type: 'sync_state', scope: 'profiles' });
+      res.json({ accounts: db.accounts.map((a) => sanitizeAccountForClient(a)) });
+      return;
+    }
+
     if (action === 'suspend_user' && payload?.targetUserId) {
       const targetId = String(payload.targetUserId);
       const target = db.accounts.find((a) => a.id === targetId);
@@ -1744,7 +1758,61 @@ async function startServer() {
       const suspended = Boolean(payload.suspended);
       const reason = String(payload.reason || 'Violação das diretrizes');
       db.accounts = db.accounts.map((a) =>
-        a.id === targetId ? { ...a, suspended, suspendedReason: suspended ? reason : undefined } : a
+        a.id === targetId
+          ? {
+              ...a,
+              suspended,
+              banned: suspended ? Boolean(a.banned) : false,
+              suspendedReason: suspended ? reason : undefined,
+            }
+          : a
+      );
+      persistDb();
+      broadcastWs({ type: 'sync_state', scope: 'profiles' });
+      res.json({ accounts: db.accounts.map((a) => sanitizeAccountForClient(a)) });
+      return;
+    }
+
+    if (action === 'ban_user' && payload?.targetUserId) {
+      const targetId = String(payload.targetUserId);
+      const target = db.accounts.find((a) => a.id === targetId);
+      if (target && (isFounderEmail(target.email) || target.isOfficial)) {
+        res.status(403).json({ error: 'A conta Fundador não pode ser banida.' });
+        return;
+      }
+      const reason = String(payload.reason || 'Banimento permanente pela administração');
+      db.accounts = db.accounts.map((a) =>
+        a.id === targetId
+          ? {
+              ...a,
+              suspended: true,
+              banned: true,
+              suspendedReason: reason,
+            }
+          : a
+      );
+      persistDb();
+      broadcastWs({ type: 'sync_state', scope: 'profiles' });
+      res.json({ accounts: db.accounts.map((a) => sanitizeAccountForClient(a)) });
+      return;
+    }
+
+    if (action === 'warn_user' && payload?.targetUserId) {
+      const targetId = String(payload.targetUserId);
+      const target = db.accounts.find((a) => a.id === targetId);
+      if (target && (isFounderEmail(target.email) || target.isOfficial)) {
+        res.status(403).json({ error: 'A conta Fundador não pode receber avisos.' });
+        return;
+      }
+      const message = String(payload.reason || 'Aviso oficial da administração SYNQ.');
+      db.accounts = db.accounts.map((a) =>
+        a.id === targetId
+          ? {
+              ...a,
+              warningMessage: message,
+              warningAt: Date.now(),
+            }
+          : a
       );
       persistDb();
       broadcastWs({ type: 'sync_state', scope: 'profiles' });
@@ -1759,10 +1827,31 @@ async function startServer() {
         res.status(403).json({ error: 'A conta Fundador não pode ser excluída.' });
         return;
       }
-      db.accounts = db.accounts.filter((a) => a.id !== targetId);
-      db.posts = db.posts.filter((p) => p.authorId !== targetId);
+      db.accounts = db.accounts
+        .filter((a) => a.id !== targetId)
+        .map((a) =>
+          a.isOfficial
+            ? { ...a, authorizedUserIds: (a.authorizedUserIds ?? []).filter((id) => id !== targetId) }
+            : a
+        );
+      db.posts = db.posts
+        .filter((p) => p.authorId !== targetId)
+        .map((p) => ({
+          ...p,
+          comments: Array.isArray(p.comments)
+            ? (p.comments as Array<Record<string, unknown>>).filter((c) => c.authorId !== targetId)
+            : [],
+        }));
       db.stories = db.stories.filter((s) => s.authorId !== targetId);
       db.chatNotes = db.chatNotes.filter((n) => n.userId !== targetId);
+      db.chats = db.chats
+        .filter((c) => c.isOfficial || c.isGroup || c.peerId !== targetId)
+        .map((c) => ({
+          ...c,
+          participantIds: Array.isArray(c.participantIds)
+            ? (c.participantIds as string[]).filter((id) => id !== targetId)
+            : [],
+        }));
       persistDb();
       broadcastWs({ type: 'sync_state', scope: 'all' });
       res.json({ accounts: db.accounts.map((a) => sanitizeAccountForClient(a)) });
@@ -2059,6 +2148,21 @@ export class ErrorOverlay {}
 
   wss.on('connection', (ws) => {
     ws.send(JSON.stringify({ type: 'connected', ts: Date.now() }));
+    ws.on('message', (raw) => {
+      try {
+        const parsed = JSON.parse(String(raw)) as { type?: string; signal?: unknown };
+        if (parsed.type === 'call_signal' && parsed.signal) {
+          const payloadStr = JSON.stringify(parsed);
+          wss.clients.forEach((client) => {
+            if (client !== ws && client.readyState === WebSocket.OPEN) {
+              client.send(payloadStr);
+            }
+          });
+        }
+      } catch {
+        // ignore invalid frames
+      }
+    });
   });
 
   server.listen(PORT, '0.0.0.0', () => {

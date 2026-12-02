@@ -1,19 +1,33 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  Ban,
+  Check,
+  Clock,
   ExternalLink,
   Lock,
   MessageCircle,
   Music2,
   Pause,
   Play,
+  ShieldAlert,
+  Trash2,
   UserCheck,
   UserPlus,
 } from 'lucide-react';
 import {
+  banAccountPermanently,
+  canAccessFounderDashboard,
   canSendDirectMessage,
+  deleteAccountPermanently,
   isFounderUser,
+  setAccountSuspended,
+  setUserBadgeTier,
+  setUserRole,
+  warnAccount,
   type AuthUser,
   type Post,
+  type VerificationTier,
 } from '@/store';
 import { Sheet } from '@/components/Sheet';
 import { Avatar } from '@/components/Avatar';
@@ -40,8 +54,15 @@ interface UserProfileSheetProps {
   onOpenPhotoPost: (post: Post) => void;
   onOpenReel: (reelId: string) => void;
   onSelectAccount?: (account: AuthUser) => void;
+  onModerationChanged?: () => void;
   zIndexClass?: string;
 }
+
+const WARN_PRESETS = [
+  'Spam / Flood',
+  'Comportamento inadequado',
+  'Fora das diretrizes',
+];
 
 export function UserProfileSheet({
   open,
@@ -55,12 +76,16 @@ export function UserProfileSheet({
   onOpenPhotoPost,
   onOpenReel,
   onSelectAccount,
+  onModerationChanged,
   zIndexClass = 'z-[65]',
 }: UserProfileSheetProps) {
   const [playingBioSong, setPlayingBioSong] = useState(false);
   const [followModalTab, setFollowModalTab] = useState<'followers' | 'following' | null>(null);
   const [dmNotice, setDmNotice] = useState('');
   const [pendingExternalUrl, setPendingExternalUrl] = useState<string | null>(null);
+  const [modMode, setModMode] = useState<'warn' | 'suspend' | 'ban' | 'delete' | null>(null);
+  const [modReason, setModReason] = useState('');
+  const [modFeedback, setModFeedback] = useState<{ text: string; isError?: boolean } | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
   const stopAudio = () => {
@@ -78,8 +103,14 @@ export function UserProfileSheet({
       setDmNotice('');
       setPendingExternalUrl(null);
       setFollowModalTab(null);
+      setModMode(null);
+      setModReason('');
+      setModFeedback(null);
     } else {
       setFollowModalTab(null);
+      setModMode(null);
+      setModReason('');
+      setModFeedback(null);
     }
     return () => stopAudio();
   }, [open, account?.id]);
@@ -96,12 +127,18 @@ export function UserProfileSheet({
   }
   const followerCount = Array.from(followerIdSet).filter((id) => {
     const found = accountMap.get(id);
-    return Boolean(found && !found.suspended);
+    return Boolean(found && !found.suspended && !found.banned);
   }).length;
   const followingCount = Array.from(new Set(liveAccount.followingList || [])).filter((id) => {
     const found = accountMap.get(id);
-    return Boolean(found && !found.suspended);
+    return Boolean(found && !found.suspended && !found.banned);
   }).length;
+
+  const canModerateTarget =
+    canAccessFounderDashboard(currentUser) &&
+    !isFounderUser(liveAccount) &&
+    !liveAccount.isOfficial &&
+    liveAccount.id !== currentUser.id;
 
   const isFollowing = currentUser.followingList.includes(liveAccount.id);
   const isPrivateHidden = Boolean(
@@ -142,6 +179,13 @@ export function UserProfileSheet({
     } else {
       ambientPlayer.start('bio');
     }
+  };
+
+  const triggerModFeedback = (msg: string, isError = false) => {
+    setModMode(null);
+    setModReason('');
+    setModFeedback({ text: msg, isError });
+    onModerationChanged?.();
   };
 
   return (
@@ -189,6 +233,21 @@ export function UserProfileSheet({
             {liveAccount.isOfficial && (
               <span className="rounded bg-up/15 px-1.5 py-0.5 text-[10px] font-semibold text-up">
                 Oficial SYNQ
+              </span>
+            )}
+            {canModerateTarget && liveAccount.banned && (
+              <span className="rounded bg-down/20 px-1.5 py-0.5 text-[10px] font-semibold text-down">
+                Conta Banida
+              </span>
+            )}
+            {canModerateTarget && liveAccount.suspended && !liveAccount.banned && (
+              <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                Conta Suspensa
+              </span>
+            )}
+            {canModerateTarget && liveAccount.warningMessage && (
+              <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-200">
+                Aviso ativo
               </span>
             )}
             <button
@@ -417,6 +476,339 @@ export function UserProfileSheet({
             <p className="mt-2 rounded-xl bg-down/10 px-3 py-2 text-[11px] text-down">
               {dmNotice}
             </p>
+          )}
+
+          {canModerateTarget && (
+            <div className="mt-4 space-y-3 rounded-2xl bg-surface-2/90 p-3.5 hairline">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-xs font-bold text-white">
+                  <ShieldAlert size={14} className="text-up" />
+                  Ferramentas do Fundador
+                </span>
+                {liveAccount.suspendedReason && (liveAccount.suspended || liveAccount.banned) && (
+                  <span className="max-w-[160px] truncate text-[10px] text-down">
+                    {liveAccount.suspendedReason}
+                  </span>
+                )}
+              </div>
+
+              {/* Quick Badge & Role Controls */}
+              <div className="grid grid-cols-2 gap-2">
+                <label className="space-y-1 text-[10px] text-text-3">
+                  <span>Selo</span>
+                  <select
+                    value={liveAccount.badgeTier === 'platinum' ? 'gold' : liveAccount.badgeTier}
+                    onChange={(e) => {
+                      const nextTier = e.target.value as VerificationTier;
+                      setUserBadgeTier(currentUser.id, liveAccount.id, nextTier, {
+                        targetSnapshot: liveAccount,
+                        onCloudResult: (res) => {
+                          if (!res.ok) {
+                            setModFeedback({
+                              text:
+                                res.error ||
+                                'Selo não salvo na nuvem. Execute supabase/schema.sql no Supabase.',
+                              isError: true,
+                            });
+                          } else {
+                            setModFeedback({
+                              text:
+                                nextTier === 'none'
+                                  ? 'Selo removido e sincronizado para todos.'
+                                  : 'Selo atualizado e visível para todos.',
+                              isError: false,
+                            });
+                            onModerationChanged?.();
+                          }
+                        },
+                      });
+                      triggerModFeedback('Salvando selo...');
+                    }}
+                    aria-label={`Selo de ${liveAccount.handle}`}
+                    className="w-full rounded-lg bg-surface-3 px-2.5 py-1.5 text-[11px] font-medium text-white outline-none hairline"
+                  >
+                    <option value="none">Nenhum</option>
+                    <option value="blue">Azul</option>
+                    <option value="monochrome">Monocromático</option>
+                    <option value="gold">Ouro</option>
+                  </select>
+                </label>
+
+                <label className="space-y-1 text-[10px] text-text-3">
+                  <span>Cargo</span>
+                  <select
+                    value={liveAccount.role === 'moderator' ? 'moderator' : 'user'}
+                    onChange={(e) => {
+                      const nextRole = e.target.value === 'moderator' ? 'moderator' : 'user';
+                      setUserRole(currentUser.id, liveAccount.id, nextRole, {
+                        targetSnapshot: liveAccount,
+                        onCloudResult: (res) => {
+                          if (!res.ok) {
+                            setModFeedback({
+                              text:
+                                res.error ||
+                                'Cargo não salvo na nuvem. Execute supabase/schema.sql no Supabase.',
+                              isError: true,
+                            });
+                          } else {
+                            setModFeedback({
+                              text: 'Cargo atualizado e sincronizado.',
+                              isError: false,
+                            });
+                            onModerationChanged?.();
+                          }
+                        },
+                      });
+                      triggerModFeedback('Salvando cargo...');
+                    }}
+                    aria-label={`Cargo de ${liveAccount.handle}`}
+                    className="w-full rounded-lg bg-surface-3 px-2.5 py-1.5 text-[11px] font-medium text-white outline-none hairline"
+                  >
+                    <option value="user">Usuário</option>
+                    <option value="moderator">Moderador / Dev</option>
+                  </select>
+                </label>
+              </div>
+
+              {/* 4 Direct Moderation Actions */}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModFeedback(null);
+                    setModMode((m) => (m === 'warn' ? null : 'warn'));
+                    setModReason('');
+                  }}
+                  className={`flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                    modMode === 'warn'
+                      ? 'bg-amber-400 text-black'
+                      : 'bg-surface-3 text-amber-200 hover:bg-amber-500/20'
+                  }`}
+                >
+                  <AlertTriangle size={13} />
+                  Aviso
+                </button>
+
+                {liveAccount.suspended && !liveAccount.banned ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountSuspended(liveAccount.id, false, 'Reativado pela administração', liveAccount);
+                      triggerModFeedback('Suspensão removida. Conta reativada.');
+                    }}
+                    className="flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl bg-up/20 px-2.5 py-1.5 text-[11px] font-semibold text-up hover:bg-up/30"
+                  >
+                    <UserCheck size={13} />
+                    Reativar
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setModFeedback(null);
+                      setModMode((m) => (m === 'suspend' ? null : 'suspend'));
+                      setModReason('');
+                    }}
+                    className={`flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                      modMode === 'suspend'
+                        ? 'bg-amber-500 text-black'
+                        : 'bg-surface-3 text-text hover:text-white'
+                    }`}
+                  >
+                    <Clock size={13} />
+                    Suspender
+                  </button>
+                )}
+
+                {liveAccount.banned ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountSuspended(liveAccount.id, false, 'Desbanido pela administração', liveAccount);
+                      triggerModFeedback('Banimento removido. Conta desbanida.');
+                    }}
+                    className="flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl bg-up/20 px-2.5 py-1.5 text-[11px] font-semibold text-up hover:bg-up/30"
+                  >
+                    <UserCheck size={13} />
+                    Desbanir
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setModFeedback(null);
+                      setModMode((m) => (m === 'ban' ? null : 'ban'));
+                      setModReason('');
+                    }}
+                    className={`flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                      modMode === 'ban'
+                        ? 'bg-down text-white'
+                        : 'bg-down/15 text-down hover:bg-down/25'
+                    }`}
+                  >
+                    <Ban size={13} />
+                    Banir
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModFeedback(null);
+                    setModMode((m) => (m === 'delete' ? null : 'delete'));
+                    setModReason('');
+                  }}
+                  className={`flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                    modMode === 'delete'
+                      ? 'bg-down text-white'
+                      : 'bg-down/15 text-down hover:bg-down/25'
+                  }`}
+                >
+                  <Trash2 size={13} />
+                  Excluir Conta
+                </button>
+              </div>
+
+              {modMode === 'warn' && (
+                <div className="space-y-2 rounded-xl bg-[#0B0B0D] p-2.5 hairline">
+                  <div className="flex flex-wrap gap-1.5">
+                    {WARN_PRESETS.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setModReason(preset)}
+                        className="rounded-lg bg-surface-2 px-2 py-1 text-[10px] text-text-2 hover:text-white hairline"
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    value={modReason}
+                    onChange={(e) => setModReason(e.target.value)}
+                    placeholder="Digite o aviso oficial para o usuário..."
+                    className="w-full rounded-lg bg-surface-2 px-3 py-2 text-xs text-white outline-none placeholder:text-text-3 hairline"
+                  />
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setModMode(null)}
+                      className="flex-1 rounded-lg bg-surface-2 py-1.5 text-[11px] text-text-2"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!modReason.trim()}
+                      onClick={() => {
+                        warnAccount(currentUser.id, liveAccount.id, modReason.trim(), liveAccount);
+                        triggerModFeedback(`Aviso enviado para ${liveAccount.handle}.`);
+                      }}
+                      className="flex-1 rounded-lg bg-amber-400 py-1.5 text-[11px] font-bold text-black disabled:opacity-40"
+                    >
+                      Enviar Aviso
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {(modMode === 'suspend' || modMode === 'ban') && (
+                <div className="space-y-2 rounded-xl bg-[#0B0B0D] p-2.5 hairline">
+                  <p className="text-[11px] font-semibold text-white">
+                    {modMode === 'ban'
+                      ? `Banir ${liveAccount.handle} permanentemente`
+                      : `Suspender ${liveAccount.handle}`}
+                  </p>
+                  <input
+                    value={modReason}
+                    onChange={(e) => setModReason(e.target.value)}
+                    placeholder="Motivo (opcional)"
+                    className="w-full rounded-lg bg-surface-2 px-3 py-2 text-xs text-white outline-none placeholder:text-text-3 hairline"
+                  />
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setModMode(null)}
+                      className="flex-1 rounded-lg bg-surface-2 py-1.5 text-[11px] text-text-2"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (modMode === 'ban') {
+                          banAccountPermanently(
+                            currentUser.id,
+                            liveAccount.id,
+                            modReason.trim() || 'Banimento permanente pela administração',
+                            liveAccount
+                          );
+                          triggerModFeedback(`${liveAccount.handle} foi banida.`);
+                        } else {
+                          setAccountSuspended(
+                            liveAccount.id,
+                            true,
+                            modReason.trim() || 'Violação das diretrizes da comunidade',
+                            liveAccount
+                          );
+                          triggerModFeedback(`${liveAccount.handle} foi suspensa.`);
+                        }
+                      }}
+                      className={`flex-1 rounded-lg py-1.5 text-[11px] font-bold ${
+                        modMode === 'ban' ? 'bg-down text-white' : 'bg-amber-500 text-black'
+                      }`}
+                    >
+                      {modMode === 'ban' ? 'Confirmar Banimento' : 'Confirmar Suspensão'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {modMode === 'delete' && (
+                <div className="space-y-2 rounded-xl bg-down/10 p-2.5 hairline">
+                  <p className="text-[11px] font-semibold text-down">
+                    Excluir {liveAccount.handle} permanentemente? Todos os posts, comentários e mensagens serão removidos.
+                  </p>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setModMode(null)}
+                      className="flex-1 rounded-lg bg-surface-2 py-1.5 text-[11px] text-white"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        deleteAccountPermanently(liveAccount.id);
+                        onModerationChanged?.();
+                        onClose();
+                      }}
+                      className="flex-1 rounded-lg bg-down py-1.5 text-[11px] font-bold text-white"
+                    >
+                      Confirmar Exclusão
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {modFeedback && (
+                <div
+                  className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-medium ${
+                    modFeedback.isError
+                      ? 'bg-down/15 text-down'
+                      : 'bg-up/10 text-up'
+                  }`}
+                >
+                  {modFeedback.isError ? (
+                    <AlertTriangle size={12} className="shrink-0" />
+                  ) : (
+                    <Check size={12} className="shrink-0" />
+                  )}
+                  <span>{modFeedback.text}</span>
+                </div>
+              )}
+            </div>
           )}
         </div>
 

@@ -465,6 +465,16 @@ export function SettingsSheet({
               </div>
             )}
 
+            {/* Quick Privacy Toggle in Basic Tab */}
+            <div className="rounded-2xl bg-surface-2 px-4 py-2 hairline">
+              <ToggleRow
+                label="Perfil Privado"
+                description="Apenas seguidores veem suas fotos, reels e stories"
+                checked={settings.privateAccount}
+                onChange={(v) => patchSetting('privateAccount', v)}
+              />
+            </div>
+
             {/* Basic Preferences: Notifications */}
             <div className="rounded-2xl bg-surface-2 px-4 py-3 hairline">
               <div className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-white">

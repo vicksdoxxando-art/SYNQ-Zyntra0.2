@@ -5,6 +5,7 @@ import {
   EMPTY_SPOTIFY_ACTIVITY,
   hydrateFromCloudPayload,
   isFounderEmail,
+  isGhostUser,
   reconcileFollowSymmetry,
   resolveBadgeTier,
   type AuthUser,
@@ -48,15 +49,55 @@ const pendingPosts = new Map<string, Post>();
 const pendingDeletedPostIds = new Set<string>();
 const pendingLikes = new Map<string, Map<string, boolean>>();
 const pendingComments = new Map<string, PostComment[]>();
+const pendingDeletedCommentIds = new Set<string>();
 const pendingCommentLikes = new Map<
   string,
   { postId: string; commentId: string; userId: string; liked: boolean; likes: number; likedByIds: string[] }
 >();
 const pendingFollows = new Map<string, { actorId: string; targetId: string; following: boolean }>();
+const chatCreationPromises = new Map<string, Promise<void>>();
+const pendingChats = new Map<string, ChatThread>();
+const pendingMessages = new Map<string, ChatMessage[]>();
+const pendingDeletedChatIds = new Set<string>();
+const pendingBadgeMutations = new Map<
+  string,
+  { badgeTier?: VerificationTier; role?: AuthUser['role']; expiresAt: number }
+>();
+const pendingModerationMutations = new Map<
+  string,
+  {
+    suspended?: boolean;
+    banned?: boolean;
+    suspendedReason?: string;
+    warningMessage?: string;
+    warningAt?: number;
+    expiresAt: number;
+  }
+>();
+const pendingDeletedAccountIds = new Set<string>();
+const accountDeletedListeners = new Set<(reason?: string) => void>();
+
+export function onAccountDeletedByAdmin(cb: (reason?: string) => void): () => void {
+  accountDeletedListeners.add(cb);
+  return () => {
+    accountDeletedListeners.delete(cb);
+  };
+}
+
+const WATCH_PARTY_CLIENT_ID = `wp-client-${Math.random().toString(36).slice(2, 10)}`;
+const activeWatchPartyChannels = new Map<string, ReturnType<NonNullable<typeof supabase>['channel']>>();
+let activeChatLiveChannel: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
+
+export function makeDmChatId(userA: string, userB: string): string {
+  const sorted = [userA, userB].sort();
+  return `dm-${sorted[0]}-${sorted[1]}`;
+}
 
 const LIKE_OVERRIDES_KEY = 'synq_v4_local_like_overrides';
 const COMMENT_OVERRIDES_KEY = 'synq_v4_local_comment_overrides';
+const DELETED_COMMENTS_KEY = 'synq_v4_deleted_comments';
 const COMMENT_LIKE_OVERRIDES_KEY = 'synq_v4_local_comment_like_overrides';
+const DELETED_CHATS_KEY = 'synq_v4_deleted_chats';
 
 function readLikeOverrides(): Record<string, boolean> {
   try {
@@ -128,6 +169,27 @@ function clearCommentOverride(commentId: string): void {
   writeCommentOverrides(map);
 }
 
+function readDeletedCommentIds(): Set<string> {
+  try {
+    const raw = localStorage.getItem(DELETED_COMMENTS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.filter((x): x is string => typeof x === 'string')) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function addDeletedCommentId(commentId: string): void {
+  try {
+    const set = readDeletedCommentIds();
+    set.add(commentId);
+    localStorage.setItem(DELETED_COMMENTS_KEY, JSON.stringify(Array.from(set).slice(-200)));
+  } catch {
+    // ignore
+  }
+}
+
 type StoredCommentLikeOverride = {
   postId: string;
   commentId: string;
@@ -171,6 +233,80 @@ function clearCommentLikeOverride(postId: string, commentId: string, userId: str
   writeCommentLikeOverrides(map);
 }
 
+function readDeletedChatsMap(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(DELETED_CHATS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, number>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeDeletedChatsMap(map: Record<string, number>): void {
+  try {
+    const entries = Object.entries(map).slice(-200);
+    localStorage.setItem(DELETED_CHATS_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    // ignore
+  }
+}
+
+function setChatDeletedOverride(chatId: string, userId?: string, deletedAt = Date.now()): void {
+  const map = readDeletedChatsMap();
+  if (userId) {
+    map[`${userId}::${chatId}`] = deletedAt;
+  } else {
+    map[`_::${chatId}`] = deletedAt;
+  }
+  writeDeletedChatsMap(map);
+}
+
+export function clearChatDeletedOverride(chatId: string, userId?: string): void {
+  pendingDeletedChatIds.delete(chatId);
+  const map = readDeletedChatsMap();
+  let changed = false;
+  if (userId && `${userId}::${chatId}` in map) {
+    delete map[`${userId}::${chatId}`];
+    changed = true;
+  }
+  if (`_::${chatId}` in map) {
+    delete map[`_::${chatId}`];
+    changed = true;
+  }
+  if (changed) writeDeletedChatsMap(map);
+}
+
+function getChatDeletedTimestamp(chatId: string, userId?: string): number | null {
+  const map = readDeletedChatsMap();
+  const userTs = userId ? map[`${userId}::${chatId}`] : undefined;
+  const globalTs = map[`_::${chatId}`];
+  if (typeof userTs === 'number' && typeof globalTs === 'number') {
+    return Math.max(userTs, globalTs);
+  }
+  if (typeof userTs === 'number') return userTs;
+  if (typeof globalTs === 'number') return globalTs;
+  return null;
+}
+
+function isChatLocallyDeleted(
+  chatId: string,
+  userId: string | undefined,
+  latestMessageAt: number,
+  isOfficial?: boolean
+): boolean {
+  if (isOfficial || chatId === 'thread-official') return false;
+  if (pendingDeletedChatIds.has(chatId)) return true;
+  const deletedAt = getChatDeletedTimestamp(chatId, userId);
+  if (!deletedAt) return false;
+  if (latestMessageAt > deletedAt) {
+    clearChatDeletedOverride(chatId, userId);
+    return false;
+  }
+  return true;
+}
+
 function readLocalPostsCache(): Post[] {
   try {
     const raw = localStorage.getItem('synq_v4_posts');
@@ -188,6 +324,17 @@ function readLocalAccountsCache(): AuthUser[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? (parsed as AuthUser[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function readLocalChatsCache(): ChatThread[] {
+  try {
+    const raw = localStorage.getItem('synq_v4_chats');
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as ChatThread[]) : [];
   } catch {
     return [];
   }
@@ -219,6 +366,7 @@ function mergeSupabaseAndBridgedUser(profileUser: AuthUser, bridged: AuthUser | 
           ? bridged.connections
           : profileUser.connections,
     badges: profileUser.badges?.length ? profileUser.badges : bridged.badges,
+    isGhost: Boolean(profileUser.isGhost || bridged.isGhost || isGhostUser(profileUser)),
     role: profileUser.role,
     badgeTier: profileUser.badgeTier,
     verified: profileUser.verified,
@@ -354,7 +502,12 @@ interface SupabaseProfileRow {
   is_verified: boolean;
   is_founder: boolean;
   badge_tier: VerificationTier;
-  role: 'owner' | 'user';
+  role: 'owner' | 'moderator' | 'user';
+  suspended?: boolean | null;
+  suspended_reason?: string | null;
+  banned?: boolean | null;
+  warning_message?: string | null;
+  warning_at?: string | null;
   followers_list: string[] | null;
   following_list: string[] | null;
   connections?: UserConnection[] | null;
@@ -365,8 +518,10 @@ interface SupabaseProfileRow {
   created_at: string;
 }
 
+const CORE_PUBLIC_PROFILE_COLUMNS =
+  'id,username,display_name,avatar_url,banner_url,bio,link,is_verified,is_founder,badge_tier,role,followers_list,following_list,connections,spotify_activity,status_bubble,bio_song,settings,created_at';
 const PUBLIC_PROFILE_COLUMNS =
-  'id,username,display_name,avatar_url,banner_url,bio,link,is_verified,is_founder,badge_tier,role,followers_list,following_list,connections,spotify_activity,status_bubble,bio_song,created_at';
+  `${CORE_PUBLIC_PROFILE_COLUMNS},suspended,suspended_reason,banned,warning_message,warning_at`;
 
 function mapSupabaseProfileToUser(
   row: SupabaseProfileRow,
@@ -389,6 +544,13 @@ function mapSupabaseProfileToUser(
       })
     : base.connections;
 
+  const isBanned = isFounder ? false : Boolean(row.banned);
+  const isSuspended = isFounder ? false : Boolean(row.suspended || row.banned);
+  const isGhost = Boolean(
+    !isFounder &&
+      (row.username?.toLowerCase().startsWith('@ghost_') || (!cleanEmail && row.id.startsWith('ghost-')))
+  );
+
   return {
     ...base,
     id: row.id,
@@ -403,12 +565,31 @@ function mapSupabaseProfileToUser(
       ? { ...EMPTY_SPOTIFY_ACTIVITY, ...row.spotify_activity }
       : { ...EMPTY_SPOTIFY_ACTIVITY },
     statusBubble: row.status_bubble || base.statusBubble,
-    bioSong: row.bio_song || undefined,
-    settings: row.settings ? ({ ...base.settings, ...row.settings } as UserSettings) : base.settings,
-    role: isFounder ? 'owner' : row.role === 'owner' ? 'owner' : 'user',
+    bioSong: isGhost ? undefined : (row.bio_song || undefined),
+    isGhost,
+    settings: options?.includeEmail
+      ? row.settings
+        ? ({ ...base.settings, ...row.settings } as UserSettings)
+        : base.settings
+      : ({
+          ...base.settings,
+          privateAccount: Boolean((row.settings as Record<string, unknown> | null)?.privateAccount),
+        } as UserSettings),
+    role: isFounder
+      ? 'owner'
+      : row.role === 'moderator'
+        ? 'moderator'
+        : row.role === 'owner'
+          ? 'owner'
+          : 'user',
     isFounder,
     badgeTier: isFounder ? 'platinum' : (row.badge_tier || (row.is_verified ? 'blue' : 'none')),
     verified: isFounder ? true : Boolean(row.is_verified),
+    suspended: isSuspended,
+    banned: isBanned,
+    suspendedReason: isSuspended ? (row.suspended_reason || undefined) : undefined,
+    warningMessage: isFounder ? undefined : (row.warning_message || undefined),
+    warningAt: !isFounder && row.warning_at ? new Date(row.warning_at).getTime() : undefined,
     createdAt: row.created_at ? new Date(row.created_at).getTime() : Date.now(),
   };
 }
@@ -416,24 +597,29 @@ function mapSupabaseProfileToUser(
 function buildFallbackAuthUserFromSupabase(sbUser: {
   id: string;
   email?: string;
+  is_anonymous?: boolean;
   user_metadata?: Record<string, unknown>;
 }): AuthUser {
   const cleanEmail = (sbUser.email || '').trim().toLowerCase();
   const isFounder = isFounderEmail(cleanEmail);
+  const isGhost = Boolean(!isFounder && sbUser.is_anonymous && !cleanEmail);
   const metaUsername = String(sbUser.user_metadata?.username || '').trim();
   const rawHandle =
     metaUsername ||
-    `@${(cleanEmail.split('@')[0] || 'usuario').replace(/[^a-z0-9._]/gi, '').toLowerCase()}`;
+    (isGhost
+      ? `@ghost_${sbUser.id.slice(0, 6)}`
+      : `@${(cleanEmail.split('@')[0] || 'usuario').replace(/[^a-z0-9._]/gi, '').toLowerCase()}`);
   const cleanHandle = rawHandle.startsWith('@') ? rawHandle : `@${rawHandle}`;
   const displayName =
     String(sbUser.user_metadata?.display_name || '').trim() ||
-    (isFounder ? 'Fundador SYNQ' : cleanHandle.slice(1));
+    (isFounder ? 'Fundador SYNQ' : isGhost ? `Fantasma ${sbUser.id.slice(0, 4).toUpperCase()}` : cleanHandle.slice(1));
 
   const user = buildNewUser({
     id: sbUser.id,
     name: displayName,
     handle: cleanHandle,
     email: cleanEmail,
+    isGhost,
   });
   if (isFounder) {
     return {
@@ -448,9 +634,10 @@ function buildFallbackAuthUserFromSupabase(sbUser: {
 }
 
 async function ensureSupabaseProfileRow(
-  sbUser: { id: string; email?: string; user_metadata?: Record<string, unknown> },
+  sbUser: { id: string; email?: string; is_anonymous?: boolean; user_metadata?: Record<string, unknown> },
   override?: { name?: string; handle?: string }
 ): Promise<AuthUser> {
+  const isAnonGhost = Boolean(sbUser.is_anonymous && !(sbUser.email || '').trim());
   const fallback = buildFallbackAuthUserFromSupabase(sbUser);
   if (!supabase || !(await isSupabaseSchemaReady())) {
     if (override?.name || override?.handle) {
@@ -465,6 +652,26 @@ async function ensureSupabaseProfileRow(
 
   const cleanEmail = (sbUser.email || '').trim().toLowerCase();
   const isFounder = isFounderEmail(cleanEmail);
+
+  // Check if user was permanently deleted or banned before attempting profile sync/creation
+  if (!isFounder) {
+    try {
+      const { data: banRow } = await supabase
+        .from('account_bans')
+        .select('action_type,reason')
+        .eq('id', sbUser.id)
+        .maybeSingle();
+      if (banRow?.action_type === 'deleted') {
+        await supabase.auth.signOut().catch(() => undefined);
+        throw new CloudAuthError(
+          String(banRow.reason || 'Esta conta foi excluída permanentemente pela administração.'),
+          'ACCOUNT_DELETED'
+        );
+      }
+    } catch (err) {
+      if (err instanceof CloudAuthError && err.code === 'ACCOUNT_DELETED') throw err;
+    }
+  }
 
   const existing = await supabase
     .from('profiles')
@@ -487,6 +694,8 @@ async function ensureSupabaseProfileRow(
           is_verified: true,
           badge_tier: 'platinum',
           role: 'owner',
+          suspended: false,
+          banned: false,
         })
         .eq('id', sbUser.id)
         .select('*')
@@ -495,7 +704,8 @@ async function ensureSupabaseProfileRow(
         return mapSupabaseProfileToUser(updated.data as SupabaseProfileRow, { includeEmail: true });
       }
     }
-    return mapSupabaseProfileToUser(row, { includeEmail: true });
+    const mapped = mapSupabaseProfileToUser(row, { includeEmail: true });
+    return isAnonGhost ? { ...mapped, isGhost: true, bioSong: undefined } : mapped;
   }
 
   const handle = override?.handle || fallback.handle;
@@ -564,13 +774,15 @@ function applyPendingMutationsToState(
   const localPosts = readLocalPostsCache();
   const localPostMap = new Map(localPosts.map((p) => [p.id, p]));
 
-  // 1. Preserve official / local-only follow lists before applying pendingFollows
-  const remoteIds = new Set(rawAccounts.map((a) => a.id));
+  // 1. Filter out recently deleted accounts & preserve official/local accounts before pendingFollows
+  const filteredRemote = rawAccounts.filter((a) => !pendingDeletedAccountIds.has(a.id));
+  const remoteIds = new Set(filteredRemote.map((a) => a.id));
   const combinedAccounts: AuthUser[] = [
-    ...rawAccounts,
+    ...filteredRemote,
     ...localAccounts.filter(
       (a) =>
         !remoteIds.has(a.id) &&
+        !pendingDeletedAccountIds.has(a.id) &&
         (a.isOfficial || a.id.startsWith('synq-') || a.id.startsWith('ghost-') || a.id.startsWith('usr-'))
     ),
   ];
@@ -615,14 +827,53 @@ function applyPendingMutationsToState(
     }
   }
 
+  // Apply recent in-flight badge/role/moderation mutations
+  const nowTs = Date.now();
+  if (pendingBadgeMutations.size > 0) {
+    nextAccounts = nextAccounts.map((acc) => {
+      const mut = pendingBadgeMutations.get(acc.id);
+      if (!mut) return acc;
+      if (nowTs > mut.expiresAt) {
+        pendingBadgeMutations.delete(acc.id);
+        return acc;
+      }
+      const nextTier = mut.badgeTier ?? acc.badgeTier;
+      return {
+        ...acc,
+        badgeTier: nextTier,
+        verified: nextTier !== 'none',
+        role: mut.role ?? acc.role,
+      };
+    });
+  }
+
+  if (pendingModerationMutations.size > 0) {
+    nextAccounts = nextAccounts.map((acc) => {
+      const mut = pendingModerationMutations.get(acc.id);
+      if (!mut) return acc;
+      if (nowTs > mut.expiresAt) {
+        pendingModerationMutations.delete(acc.id);
+        return acc;
+      }
+      return {
+        ...acc,
+        ...(mut.suspended !== undefined ? { suspended: mut.suspended } : {}),
+        ...(mut.banned !== undefined ? { banned: mut.banned } : {}),
+        ...(mut.suspendedReason !== undefined ? { suspendedReason: mut.suspendedReason || undefined } : {}),
+        ...(mut.warningMessage !== undefined ? { warningMessage: mut.warningMessage || undefined } : {}),
+        ...(mut.warningAt !== undefined ? { warningAt: mut.warningAt } : {}),
+      };
+    });
+  }
+
   nextAccounts = reconcileFollowSymmetry(nextAccounts);
   const accMap = new Map(nextAccounts.map((a) => [a.id, a]));
   const accByHandle = new Map(nextAccounts.map((a) => [a.handle.toLowerCase(), a]));
 
-  // 2. Merge posts with pendingPosts + local non-UUID posts (e.g. official accounts)
+  // 2. Merge posts with pendingPosts + local non-UUID posts (excluding deleted authors)
   const postMap = new Map<string, Post>();
   for (const p of rawPosts) {
-    if (!pendingDeletedPostIds.has(p.id)) {
+    if (!pendingDeletedPostIds.has(p.id) && !pendingDeletedAccountIds.has(p.authorId)) {
       postMap.set(p.id, p);
     }
   }
@@ -676,11 +927,16 @@ function applyPendingMutationsToState(
       }
       const likedByIds = Array.from(likeSet);
 
-      // Merge comments + preserve local/unsynced comments + pendingComments + comment likes
+      // Merge comments + preserve local/unsynced comments + pendingComments + comment likes (excluding deleted)
       const commentMap = new Map<string, PostComment>();
       const localCommentMap = new Map((localPost?.comments || []).map((c) => [c.id, c]));
+      const deletedCommentSet = new Set([
+        ...Array.from(pendingDeletedCommentIds),
+        ...Array.from(readDeletedCommentIds()),
+      ]);
 
       for (const c of post.comments || []) {
+        if (deletedCommentSet.has(c.id)) continue;
         if (c.id in storedCommentOverrides) {
           delete storedCommentOverrides[c.id];
           commentOverridesChanged = true;
@@ -711,19 +967,19 @@ function applyPendingMutationsToState(
       }
 
       for (const lc of localPost?.comments || []) {
-        if (!commentMap.has(lc.id) && !UUID_RE.test(lc.authorId)) {
+        if (!deletedCommentSet.has(lc.id) && !commentMap.has(lc.id) && !UUID_RE.test(lc.authorId)) {
           commentMap.set(lc.id, lc);
         }
       }
 
       for (const entry of Object.values(storedCommentOverrides)) {
-        if (entry.postId === post.id && !commentMap.has(entry.comment.id)) {
+        if (entry.postId === post.id && !deletedCommentSet.has(entry.comment.id) && !commentMap.has(entry.comment.id)) {
           commentMap.set(entry.comment.id, entry.comment);
         }
       }
 
       for (const pc of pendingComments.get(post.id) || []) {
-        if (!commentMap.has(pc.id)) {
+        if (!deletedCommentSet.has(pc.id) && !commentMap.has(pc.id)) {
           commentMap.set(pc.id, pc);
         }
       }
@@ -792,7 +1048,7 @@ async function runBootstrapFromCloud(): Promise<CloudBootstrapPayload | null> {
       const { data: authSess } = await supabase.auth.getSession();
       const currentAuthUser = authSess?.session?.user;
 
-      const [profilesRes, postsRes, likesRes, commentsRes, chatsRes, msgsRes, storiesRes, notesRes] =
+      const [initialProfilesRes, postsRes, likesRes, commentsRes, chatsRes, msgsRes, storiesRes, notesRes] =
         await Promise.all([
           supabase.from('profiles').select(PUBLIC_PROFILE_COLUMNS).order('created_at', { ascending: true }),
           supabase.from('posts').select('*').order('created_at', { ascending: false }),
@@ -804,8 +1060,45 @@ async function runBootstrapFromCloud(): Promise<CloudBootstrapPayload | null> {
           supabase.from('chat_notes').select('*').order('updated_at', { ascending: false }),
         ]);
 
+      let profilesData = initialProfilesRes.data as SupabaseProfileRow[] | null;
+      let profilesError = initialProfilesRes.error;
+
+      if (profilesError && (profilesError.code === '42703' || profilesError.code === 'PGRST204')) {
+        const coreRes = await supabase
+          .from('profiles')
+          .select(CORE_PUBLIC_PROFILE_COLUMNS)
+          .order('created_at', { ascending: true });
+        profilesData = coreRes.data as SupabaseProfileRow[] | null;
+        profilesError = coreRes.error;
+      }
+      const profilesRes = { data: profilesData, error: profilesError };
+
       // Só assume dados do Supabase se as tabelas principais existirem sem erro (ex: PGRST205)
       if (!profilesRes.error && !postsRes.error && !chatsRes.error) {
+        if (currentAuthUser && !isFounderEmail(currentAuthUser.email || '')) {
+          const selfExists = (profilesRes.data || []).some(
+            (r) => (r as SupabaseProfileRow).id === currentAuthUser.id
+          );
+          if (!selfExists) {
+            try {
+              const { data: banRow } = await supabase
+                .from('account_bans')
+                .select('action_type,reason')
+                .eq('id', currentAuthUser.id)
+                .maybeSingle();
+              if (banRow?.action_type === 'deleted') {
+                await supabase.auth.signOut().catch(() => undefined);
+                setAuthToken(null);
+                accountDeletedListeners.forEach((cb) =>
+                  cb(String(banRow.reason || 'Sua conta foi excluída permanentemente pela administração.'))
+                );
+              }
+            } catch {
+              // ignore if account_bans table not yet created
+            }
+          }
+        }
+
         const rawAccounts = (profilesRes.data || []).map((r) => {
           const row = r as SupabaseProfileRow;
           const isSelf = Boolean(currentAuthUser && row.id === currentAuthUser.id);
@@ -896,36 +1189,99 @@ async function runBootstrapFromCloud(): Promise<CloudBootstrapPayload | null> {
         const { accounts, posts } = applyPendingMutationsToState(rawAccounts, rawPosts);
         const accMap = new Map(accounts.map((a) => [a.id, a]));
 
-        const chats: ChatThread[] = (chatsRes.data || []).map((c: Record<string, unknown>) => {
+        const localChatsMap = new Map(readLocalChatsCache().map((c) => [c.id, c]));
+        const remoteChatMap = new Map<string, ChatThread>();
+        const activeUserId = currentAuthUser?.id || '';
+
+        for (const rawChat of chatsRes.data || []) {
+          const c = rawChat as Record<string, unknown>;
+          const chatId = String(c.id);
           const participantIds = Array.isArray(c.participant_ids)
             ? (c.participant_ids as string[])
             : [];
-          const messages: ChatMessage[] = msgRows
-            .filter((m: Record<string, unknown>) => m.chat_id === c.id)
-            .map((m: Record<string, unknown>) => ({
-              id: String(m.id),
-              senderId: String(m.sender_id),
-              senderName: String(m.sender_name || ''),
-              text: String(m.text || ''),
-              media: (m.media as PreparedMedia | undefined) || undefined,
-              createdAt: new Date(String(m.created_at || Date.now())).getTime(),
-            }));
-          const peer = accounts.find((a) => participantIds.includes(a.id)) || accounts[0];
-          return {
-            id: String(c.id),
-            isGroup: Boolean(c.is_group),
-            isOfficial: Boolean(c.is_official),
-            ownerId: c.owner_id ? String(c.owner_id) : undefined,
+          const isGroup = Boolean(c.is_group);
+          const isOfficial = Boolean(c.is_official);
+          const ownerId = c.owner_id ? String(c.owner_id) : undefined;
+
+          if (
+            activeUserId &&
+            !isOfficial &&
+            !participantIds.includes(activeUserId) &&
+            ownerId !== activeUserId
+          ) {
+            continue;
+          }
+
+          const localMatch = localChatsMap.get(chatId);
+          const msgMap = new Map<string, ChatMessage>();
+          for (const m of msgRows) {
+            if (m.chat_id !== c.id) continue;
+            const rec = m as Record<string, unknown>;
+            const msgId = String(rec.id);
+            msgMap.set(msgId, {
+              id: msgId,
+              senderId: String(rec.sender_id),
+              senderName: String(rec.sender_name || ''),
+              text: String(rec.text || ''),
+              media: (rec.media as PreparedMedia | undefined) || undefined,
+              createdAt: new Date(String(rec.created_at || Date.now())).getTime(),
+            });
+          }
+          for (const pm of pendingMessages.get(chatId) || []) {
+            if (!msgMap.has(pm.id)) msgMap.set(pm.id, pm);
+          }
+
+          const messages = Array.from(msgMap.values()).sort((a, b) => a.createdAt - b.createdAt);
+          const latestMsgAt = messages.length > 0 ? messages[messages.length - 1].createdAt : 0;
+          if (isChatLocallyDeleted(chatId, activeUserId || undefined, latestMsgAt, isOfficial)) {
+            continue;
+          }
+
+          const otherParticipantId = participantIds.find((id) => id !== activeUserId);
+          const peer = !isGroup
+            ? accounts.find((a) => a.id === otherParticipantId) ||
+              accounts.find((a) => participantIds.includes(a.id))
+            : undefined;
+
+          remoteChatMap.set(chatId, {
+            id: chatId,
+            isGroup,
+            isOfficial,
+            ownerId,
             participantIds,
-            peerId: peer?.id || String(c.id),
-            peerName: String(c.title || peer?.name || 'Conversa'),
-            peerHandle: peer?.handle || '@synq',
-            peerAvatar: peer?.avatar,
-            statusText: c.is_group ? 'Sala em Grupo' : 'Mensagem Direta',
-            unread: 0,
+            peerId: isGroup ? chatId : peer?.id || otherParticipantId || chatId,
+            peerName: isGroup
+              ? String(c.title || 'Grupo Watch Party')
+              : peer?.name || String(c.title || 'Mensagem Direta'),
+            peerHandle: isGroup
+              ? `${Math.max(1, participantIds.length)} membros`
+              : peer?.handle || '@synq',
+            peerAvatar: isGroup ? undefined : peer?.avatar,
+            customNickname: localMatch?.customNickname,
+            muted: localMatch?.muted,
+            blocked: localMatch?.blocked,
+            statusText: isGroup ? 'Sala em Grupo' : 'Mensagem Direta',
+            unread: localMatch?.unread || 0,
             messages,
-          };
-        });
+          });
+        }
+
+        for (const [pendingId, pendingThread] of pendingChats.entries()) {
+          if (pendingDeletedChatIds.has(pendingId)) continue;
+          if (!remoteChatMap.has(pendingId)) {
+            const pMsgs = pendingMessages.get(pendingId) || [];
+            const mergedMsgs = [...pendingThread.messages];
+            for (const pm of pMsgs) {
+              if (!mergedMsgs.some((m) => m.id === pm.id)) mergedMsgs.push(pm);
+            }
+            remoteChatMap.set(pendingId, {
+              ...pendingThread,
+              messages: mergedMsgs.sort((a, b) => a.createdAt - b.createdAt),
+            });
+          }
+        }
+
+        const chats: ChatThread[] = Array.from(remoteChatMap.values());
 
         const stories: StoryItem[] | undefined = storiesRes.error
           ? undefined
@@ -980,8 +1336,24 @@ async function runBootstrapFromCloud(): Promise<CloudBootstrapPayload | null> {
   try {
     const payload = await apiFetch<CloudBootstrapPayload>('/api/bootstrap');
     const applied = applyPendingMutationsToState(payload.accounts || [], payload.posts || []);
+    const activeUserId = (() => {
+      try {
+        return localStorage.getItem('synq_v4_current_user_id') || undefined;
+      } catch {
+        return undefined;
+      }
+    })();
+    const hasAuthoritativeChats = Array.isArray(payload.chats) && payload.chats.length > 0;
+    const filteredChats = hasAuthoritativeChats
+      ? payload.chats!.filter((c) => {
+          const msgs = Array.isArray(c.messages) ? c.messages : [];
+          const latestMsgAt = msgs.length > 0 ? msgs[msgs.length - 1].createdAt : 0;
+          return !isChatLocallyDeleted(c.id, activeUserId, latestMsgAt, c.isOfficial);
+        })
+      : undefined;
     const nextPayload: CloudBootstrapPayload = {
       ...payload,
+      chats: filteredChats,
       ...(payload.accounts && payload.accounts.length > 0 ? { accounts: applied.accounts } : {}),
       ...(payload.posts ? { posts: applied.posts } : {}),
     };
@@ -1048,8 +1420,8 @@ export async function restoreCloudSession(): Promise<AuthUser | null> {
         const profileUser = await ensureSupabaseProfileRow(session.user);
         return mergeSupabaseAndBridgedUser(profileUser, bridged);
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      if (err instanceof CloudAuthError && err.code === 'ACCOUNT_DELETED') throw err;
     }
   }
 
@@ -1311,11 +1683,37 @@ export async function cloudSearchProfiles(query: string): Promise<AuthUser[]> {
   if (await isSupabaseSchemaReady() && supabase) {
     try {
       const req = supabase.from('profiles').select(PUBLIC_PROFILE_COLUMNS);
-      const { data, error } = q
+      const initialSearch = q
         ? await req.or(`username.ilike.%${q}%,display_name.ilike.%${q}%`).limit(30)
         : await req.limit(30);
+      let data = initialSearch.data as SupabaseProfileRow[] | null;
+      let error = initialSearch.error;
+      if (error && (error.code === '42703' || error.code === 'PGRST204')) {
+        const fallbackReq = supabase.from('profiles').select(CORE_PUBLIC_PROFILE_COLUMNS);
+        const fallbackRes = q
+          ? await fallbackReq.or(`username.ilike.%${q}%,display_name.ilike.%${q}%`).limit(30)
+          : await fallbackReq.limit(30);
+        data = fallbackRes.data as SupabaseProfileRow[] | null;
+        error = fallbackRes.error;
+      }
       if (!error && data) {
-        return data.map((r) => mapSupabaseProfileToUser(r as SupabaseProfileRow, { includeEmail: false }));
+        const nowTs = Date.now();
+        return data
+          .map((r) => mapSupabaseProfileToUser(r as SupabaseProfileRow, { includeEmail: false }))
+          .filter((u) => !u.suspended && !u.banned && !pendingDeletedAccountIds.has(u.id))
+          .map((u) => {
+            const pendingBadge = pendingBadgeMutations.get(u.id);
+            if (pendingBadge && nowTs <= pendingBadge.expiresAt) {
+              const nextTier = pendingBadge.badgeTier ?? u.badgeTier;
+              return {
+                ...u,
+                badgeTier: nextTier,
+                verified: nextTier !== 'none',
+                role: pendingBadge.role ?? u.role,
+              };
+            }
+            return u;
+          });
       }
     } catch {
       // fall back to Express
@@ -1326,7 +1724,7 @@ export async function cloudSearchProfiles(query: string): Promise<AuthUser[]> {
     const res = await apiFetch<{ profiles: AuthUser[] }>(
       `/api/profiles/search?q=${encodeURIComponent(q)}`
     );
-    return res.profiles || [];
+    return (res.profiles || []).filter((u) => !u.suspended && !u.banned);
   } catch {
     return [];
   }
@@ -1752,6 +2150,37 @@ export async function cloudToggleCommentLike(
   }
 }
 
+export async function cloudDeleteComment(postId: string, commentId: string): Promise<void> {
+  pendingDeletedCommentIds.add(commentId);
+  addDeletedCommentId(commentId);
+  clearCommentOverride(commentId);
+
+  const pendingList = pendingComments.get(postId);
+  if (pendingList) {
+    const filtered = pendingList.filter((c) => c.id !== commentId);
+    if (filtered.length > 0) pendingComments.set(postId, filtered);
+    else pendingComments.delete(postId);
+  }
+
+  const pendingCreate = postCreationPromises.get(postId);
+  if (pendingCreate) await pendingCreate;
+
+  if ((await isSupabaseSchemaReady()) && supabase) {
+    try {
+      await supabase.from('comments').delete().eq('id', commentId);
+    } catch {
+      // ignore
+    }
+  }
+  try {
+    await apiFetch(`/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}`, {
+      method: 'DELETE',
+    });
+  } catch {
+    // ignore
+  }
+}
+
 export async function cloudDeletePost(postId: string): Promise<void> {
   pendingDeletedPostIds.add(postId);
   pendingPosts.delete(postId);
@@ -1830,61 +2259,135 @@ export async function cloudDeleteHighlight(highlightId: string): Promise<void> {
   }
 }
 
-export async function cloudCreateDm(peerId: string): Promise<void> {
-  if (await isSupabaseSchemaReady() && supabase) {
-    try {
-      const { data: authData } = await supabase.auth.getUser();
-      const uid = authData.user?.id;
-      if (uid) {
-        const sorted = [uid, peerId].sort();
-        const chatId = `dm-${sorted[0]}-${sorted[1]}`;
-        await supabase.from('chats').upsert({
-          id: chatId,
-          is_group: false,
-          is_official: false,
-          owner_id: uid,
-          title: 'Mensagem Direta',
-          participant_ids: sorted,
-        });
-      }
-    } catch {
-      // ignore
-    }
-  }
+async function broadcastChatLive(scope: string): Promise<void> {
+  if (!isSupabaseConfigured || !supabase) return;
   try {
-    await apiFetch('/api/chats/dm', { method: 'POST', body: JSON.stringify({ peerId }) });
+    if (activeChatLiveChannel && activeChatLiveChannel.state === 'joined') {
+      await activeChatLiveChannel.send({
+        type: 'broadcast',
+        event: 'chat_sync',
+        payload: { scope, ts: Date.now() },
+      });
+    }
   } catch {
     // ignore
   }
 }
 
-export async function cloudCreateGroup(title: string, memberIds: string[]): Promise<void> {
-  if (await isSupabaseSchemaReady() && supabase) {
-    try {
-      const { data: authData } = await supabase.auth.getUser();
-      const uid = authData.user?.id;
-      if (uid) {
-        const participants = Array.from(new Set([uid, ...memberIds]));
-        await supabase.from('chats').insert({
-          id: `grp-${Date.now()}`,
-          is_group: true,
-          is_official: false,
-          owner_id: uid,
-          title,
-          participant_ids: participants,
-        });
+export async function cloudCreateDm(
+  peerId: string,
+  chatIdOverride?: string,
+  threadSnapshot?: ChatThread
+): Promise<void> {
+  const effectiveChatId = chatIdOverride || threadSnapshot?.id || '';
+  if (effectiveChatId) {
+    clearChatDeletedOverride(effectiveChatId, threadSnapshot?.ownerId);
+  }
+  if (threadSnapshot) {
+    pendingChats.set(threadSnapshot.id, threadSnapshot);
+  }
+  const createPromise = (async () => {
+    if ((await isSupabaseSchemaReady()) && supabase) {
+      try {
+        const { data: authData } = await supabase.auth.getUser();
+        const uid = authData.user?.id;
+        if (uid) {
+          const sorted = [uid, peerId].sort();
+          const chatId = effectiveChatId || makeDmChatId(uid, peerId);
+          clearChatDeletedOverride(chatId, uid);
+          await supabase.from('chats').upsert({
+            id: chatId,
+            is_group: false,
+            is_official: false,
+            owner_id: uid,
+            title: 'Mensagem Direta',
+            participant_ids: sorted,
+          });
+          await broadcastChatLive('chats');
+        }
+      } catch {
+        // ignore
       }
+    }
+    try {
+      await apiFetch('/api/chats/dm', {
+        method: 'POST',
+        body: JSON.stringify({ peerId, chatId: effectiveChatId || undefined }),
+      });
     } catch {
       // ignore
     }
+  })();
+
+  if (effectiveChatId) {
+    chatCreationPromises.set(effectiveChatId, createPromise);
   }
   try {
-    await apiFetch('/api/chats/group', {
-      method: 'POST',
-      body: JSON.stringify({ title, memberIds }),
-    });
-  } catch {
-    // ignore
+    await createPromise;
+  } finally {
+    if (effectiveChatId) {
+      window.setTimeout(() => {
+        if (chatCreationPromises.get(effectiveChatId) === createPromise) {
+          chatCreationPromises.delete(effectiveChatId);
+        }
+        pendingChats.delete(effectiveChatId);
+      }, 4000);
+    }
+  }
+}
+
+export async function cloudCreateGroup(
+  title: string,
+  memberIds: string[],
+  groupIdOverride?: string,
+  threadSnapshot?: ChatThread
+): Promise<void> {
+  const groupId = groupIdOverride || `grp-${Date.now()}`;
+  clearChatDeletedOverride(groupId, threadSnapshot?.ownerId);
+  if (threadSnapshot) {
+    pendingChats.set(groupId, threadSnapshot);
+  }
+  const createPromise = (async () => {
+    if ((await isSupabaseSchemaReady()) && supabase) {
+      try {
+        const { data: authData } = await supabase.auth.getUser();
+        const uid = authData.user?.id;
+        if (uid) {
+          const participants = Array.from(new Set([uid, ...memberIds]));
+          await supabase.from('chats').upsert({
+            id: groupId,
+            is_group: true,
+            is_official: false,
+            owner_id: uid,
+            title,
+            participant_ids: participants,
+          });
+          await broadcastChatLive('chats');
+        }
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      await apiFetch('/api/chats/group', {
+        method: 'POST',
+        body: JSON.stringify({ id: groupId, title, memberIds }),
+      });
+    } catch {
+      // ignore
+    }
+  })();
+
+  chatCreationPromises.set(groupId, createPromise);
+  try {
+    await createPromise;
+  } finally {
+    window.setTimeout(() => {
+      if (chatCreationPromises.get(groupId) === createPromise) {
+        chatCreationPromises.delete(groupId);
+      }
+      pendingChats.delete(groupId);
+    }, 4000);
   }
 }
 
@@ -1896,27 +2399,94 @@ export async function cloudSendMessage(
   media?: PreparedMedia,
   msgId?: string
 ): Promise<void> {
-  if (await isSupabaseSchemaReady() && supabase) {
+  clearChatDeletedOverride(chatId, senderId);
+  const resolvedMsgId = msgId || `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const optimisticMsg: ChatMessage = {
+    id: resolvedMsgId,
+    senderId,
+    senderName,
+    text,
+    media,
+    createdAt: Date.now(),
+  };
+  const existingPending = pendingMessages.get(chatId) || [];
+  pendingMessages.set(chatId, [...existingPending, optimisticMsg]);
+
+  try {
+    const pendingChatCreate = chatCreationPromises.get(chatId);
+    if (pendingChatCreate) await pendingChatCreate;
+
+    if ((await isSupabaseSchemaReady()) && supabase) {
+      try {
+        const { data: authData } = await supabase.auth.getUser();
+        const authUser = authData.user;
+        const effectiveSenderId =
+          authUser?.id && (authUser.id === senderId || !UUID_RE.test(senderId))
+            ? authUser.id
+            : UUID_RE.test(senderId)
+              ? senderId
+              : authUser?.id;
+
+        if (effectiveSenderId) {
+          const localChat = readLocalChatsCache().find((c) => c.id === chatId);
+          let { error } = await supabase.from('chat_messages').insert({
+            id: resolvedMsgId,
+            chat_id: chatId,
+            sender_id: effectiveSenderId,
+            sender_name: senderName,
+            text,
+            media: media || null,
+          });
+
+          if (error?.code === '23503') {
+            if (authUser) await ensureSupabaseProfileRow(authUser);
+            const fallbackParticipants = localChat?.participantIds?.length
+              ? Array.from(new Set(localChat.participantIds))
+              : [effectiveSenderId];
+            await supabase.from('chats').upsert({
+              id: chatId,
+              is_group: Boolean(localChat?.isGroup),
+              is_official: Boolean(localChat?.isOfficial),
+              owner_id: UUID_RE.test(localChat?.ownerId || '') ? localChat?.ownerId : effectiveSenderId,
+              title: localChat?.peerName || 'Mensagem Direta',
+              participant_ids: fallbackParticipants,
+            });
+            const retry = await supabase.from('chat_messages').insert({
+              id: resolvedMsgId,
+              chat_id: chatId,
+              sender_id: effectiveSenderId,
+              sender_name: senderName,
+              text,
+              media: media || null,
+            });
+            error = retry.error;
+          }
+
+          if (!error) {
+            await broadcastChatLive('chats');
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
     try {
-      await supabase.from('chat_messages').insert({
-        id: msgId || `msg-${Date.now()}`,
-        chat_id: chatId,
-        sender_id: senderId,
-        sender_name: senderName,
-        text,
-        media: media || null,
+      await apiFetch(`/api/chats/${encodeURIComponent(chatId)}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({ id: resolvedMsgId, text, media }),
       });
     } catch {
       // ignore
     }
-  }
-  try {
-    await apiFetch(`/api/chats/${encodeURIComponent(chatId)}/messages`, {
-      method: 'POST',
-      body: JSON.stringify({ text, media }),
-    });
-  } catch {
-    // ignore
+  } finally {
+    window.setTimeout(() => {
+      const list = pendingMessages.get(chatId);
+      if (list) {
+        const next = list.filter((m) => m.id !== resolvedMsgId);
+        if (next.length > 0) pendingMessages.set(chatId, next);
+        else pendingMessages.delete(chatId);
+      }
+    }, 4000);
   }
 }
 
@@ -1943,11 +2513,39 @@ export async function cloudPatchChat(chatId: string, patch: Record<string, unkno
   }
 }
 
-export async function cloudDeleteChat(chatId: string): Promise<void> {
+export async function cloudDeleteChat(chatId: string, userId?: string): Promise<void> {
+  if (!chatId || chatId === 'thread-official') return;
+
+  pendingChats.delete(chatId);
+  pendingMessages.delete(chatId);
+  pendingDeletedChatIds.add(chatId);
+  setChatDeletedOverride(chatId, userId, Date.now());
+
   try {
-    await apiFetch(`/api/chats/${encodeURIComponent(chatId)}`, { method: 'DELETE' });
-  } catch {
-    // ignore
+    const pendingCreate = chatCreationPromises.get(chatId);
+    if (pendingCreate) {
+      await pendingCreate;
+    }
+
+    if ((await isSupabaseSchemaReady()) && supabase) {
+      try {
+        await supabase.from('chat_messages').delete().eq('chat_id', chatId);
+        await supabase.from('chats').delete().eq('id', chatId).eq('is_official', false);
+        await broadcastChatLive('chats');
+      } catch {
+        // ignore
+      }
+    }
+
+    try {
+      await apiFetch(`/api/chats/${encodeURIComponent(chatId)}`, { method: 'DELETE' });
+    } catch {
+      // ignore
+    }
+  } finally {
+    window.setTimeout(() => {
+      pendingDeletedChatIds.delete(chatId);
+    }, 8000);
   }
 }
 
@@ -2030,6 +2628,22 @@ export async function cloudFetchWatchParty(roomId: string): Promise<WatchPartySt
 }
 
 export async function cloudSaveWatchParty(state: WatchPartyState): Promise<void> {
+  const safeOwnerId = state.ownerId && UUID_RE.test(state.ownerId) ? state.ownerId : null;
+  if (isSupabaseConfigured && supabase) {
+    try {
+      const liveChan = activeWatchPartyChannels.get(state.roomId);
+      if (liveChan && liveChan.state === 'joined') {
+        void liveChan.send({
+          type: 'broadcast',
+          event: 'wp_state',
+          payload: { senderClientId: WATCH_PARTY_CLIENT_ID, state },
+        });
+      }
+    } catch {
+      // ignore broadcast send error
+    }
+  }
+
   if (await isSupabaseSchemaReady() && supabase) {
     try {
       await supabase.from('watch_party_rooms').upsert({
@@ -2038,7 +2652,7 @@ export async function cloudSaveWatchParty(state: WatchPartyState): Promise<void>
         title: state.title,
         playing: state.playing,
         playback_time: state.currentTime,
-        owner_id: state.ownerId || null,
+        owner_id: safeOwnerId,
         room_shutdown: Boolean(state.roomShutdown),
         messages: state.messages,
         updated_at: new Date().toISOString(),
@@ -2117,12 +2731,219 @@ export async function cloudSentinelaShutdown(input: Record<string, unknown>): Pr
 export async function cloudAdminAction(
   action: string,
   payload?: Record<string, unknown>
-): Promise<void> {
-  try {
-    await apiFetch('/api/admin/action', {
-      method: 'POST',
-      body: JSON.stringify({ action, payload }),
+): Promise<{ ok: boolean; error?: string }> {
+  let rpcOk = false;
+  let lastError: string | undefined;
+  const targetId = payload?.targetUserId ? String(payload.targetUserId) : '';
+  const requiresCloudProfileSync =
+    Boolean(targetId) &&
+    UUID_RE.test(targetId) &&
+    (action === 'set_badge' ||
+      action === 'set_role' ||
+      action === 'suspend_user' ||
+      action === 'ban_user' ||
+      action === 'warn_user' ||
+      action === 'delete_user');
+
+  if (action === 'set_badge' && targetId) {
+    const tier = String(payload?.tier || 'none') as VerificationTier;
+    const safeTier: VerificationTier = tier === 'platinum' ? 'gold' : tier;
+    const prev = pendingBadgeMutations.get(targetId);
+    pendingBadgeMutations.set(targetId, {
+      ...prev,
+      badgeTier: safeTier,
+      expiresAt: Date.now() + 20_000,
     });
+    if ((await isSupabaseSchemaReady()) && supabase && UUID_RE.test(targetId)) {
+      try {
+        const { error } = await supabase.rpc('admin_set_badge_tier', {
+          target_user_id: targetId,
+          new_tier: safeTier,
+        });
+        if (!error) {
+          rpcOk = true;
+        } else {
+          lastError = error.message;
+        }
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
+      }
+
+      if (!rpcOk) {
+        try {
+          const { data: updatedRow, error: directError } = await supabase
+            .from('profiles')
+            .update({
+              badge_tier: safeTier,
+              is_verified: safeTier !== 'none',
+            })
+            .eq('id', targetId)
+            .select('id,badge_tier,is_verified')
+            .maybeSingle();
+          if (!directError && updatedRow?.badge_tier === safeTier) {
+            rpcOk = true;
+            lastError = undefined;
+          } else if (directError) {
+            lastError = directError.message;
+          }
+        } catch (err) {
+          lastError = err instanceof Error ? err.message : String(err);
+        }
+      }
+
+      if (rpcOk) {
+        await broadcastChatLive('profiles');
+      }
+    }
+  } else if (action === 'set_role' && targetId) {
+    const role = payload?.role === 'moderator' ? 'moderator' : 'user';
+    const prev = pendingBadgeMutations.get(targetId);
+    pendingBadgeMutations.set(targetId, {
+      ...prev,
+      role,
+      expiresAt: Date.now() + 20_000,
+    });
+    if ((await isSupabaseSchemaReady()) && supabase && UUID_RE.test(targetId)) {
+      try {
+        const { error } = await supabase.rpc('admin_set_user_role', {
+          target_user_id: targetId,
+          new_role: role,
+        });
+        if (!error) {
+          rpcOk = true;
+        } else {
+          lastError = error.message;
+        }
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
+      }
+
+      if (!rpcOk) {
+        try {
+          const { data: updatedRow, error: directError } = await supabase
+            .from('profiles')
+            .update({ role })
+            .eq('id', targetId)
+            .select('id,role')
+            .maybeSingle();
+          if (!directError && updatedRow?.role === role) {
+            rpcOk = true;
+            lastError = undefined;
+          } else if (directError) {
+            lastError = directError.message;
+          }
+        } catch (err) {
+          lastError = err instanceof Error ? err.message : String(err);
+        }
+      }
+
+      if (rpcOk) {
+        await broadcastChatLive('profiles');
+      }
+    }
+  } else if (
+    (action === 'suspend_user' || action === 'ban_user' || action === 'warn_user' || action === 'delete_user') &&
+    targetId
+  ) {
+    const reason = String(payload?.reason || '');
+    let rpcAction: 'suspend' | 'unsuspend' | 'ban' | 'warn' | 'delete' = 'suspend';
+
+    if (action === 'suspend_user') {
+      const isSuspended = Boolean(payload?.suspended);
+      rpcAction = isSuspended ? 'suspend' : 'unsuspend';
+      pendingModerationMutations.set(targetId, {
+        suspended: isSuspended,
+        banned: false,
+        suspendedReason: isSuspended ? reason || 'Conta suspensa pela administração.' : '',
+        expiresAt: Date.now() + 15_000,
+      });
+    } else if (action === 'ban_user') {
+      rpcAction = 'ban';
+      pendingModerationMutations.set(targetId, {
+        suspended: true,
+        banned: true,
+        suspendedReason: reason || 'Conta banida permanentemente pelo Fundador.',
+        expiresAt: Date.now() + 15_000,
+      });
+    } else if (action === 'warn_user') {
+      rpcAction = 'warn';
+      pendingModerationMutations.set(targetId, {
+        warningMessage: reason || 'Aviso oficial da administração SYNQ.',
+        warningAt: Date.now(),
+        expiresAt: Date.now() + 15_000,
+      });
+    } else if (action === 'delete_user') {
+      rpcAction = 'delete';
+      pendingDeletedAccountIds.add(targetId);
+    }
+
+    if ((await isSupabaseSchemaReady()) && supabase && UUID_RE.test(targetId)) {
+      try {
+        const { error } = await supabase.rpc('admin_moderate_user', {
+          target_user_id: targetId,
+          action_type: rpcAction,
+          reason,
+        });
+        if (!error) {
+          rpcOk = true;
+          await broadcastChatLive('profiles');
+        } else {
+          lastError = error.message;
+        }
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
+      }
+    }
+  }
+
+  try {
+    const apiRes = await apiFetch<{ ok?: boolean; skippedCloud?: boolean; persistedCloud?: boolean }>(
+      '/api/admin/action',
+      {
+        method: 'POST',
+        body: JSON.stringify({ action, payload }),
+      }
+    );
+    if (apiRes?.persistedCloud) {
+      await broadcastChatLive('profiles');
+      return { ok: true };
+    }
+    if (apiRes?.skippedCloud && requiresCloudProfileSync) {
+      return {
+        ok: rpcOk,
+        error: rpcOk
+          ? undefined
+          : lastError || 'Execute supabase/schema.sql no Supabase SQL Editor para salvar na nuvem.',
+      };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: rpcOk,
+      error: rpcOk ? undefined : lastError || (err instanceof Error ? err.message : undefined),
+    };
+  }
+}
+
+export async function cloudAcknowledgeWarning(): Promise<void> {
+  if ((await isSupabaseSchemaReady()) && supabase) {
+    try {
+      const { data: authData } = await supabase.auth.getUser();
+      const uid = authData.user?.id;
+      if (uid) {
+        pendingModerationMutations.set(uid, {
+          warningMessage: '',
+          warningAt: undefined,
+          expiresAt: Date.now() + 8000,
+        });
+        await supabase.rpc('acknowledge_my_warning');
+      }
+    } catch {
+      // ignore
+    }
+  }
+  try {
+    await apiFetch('/api/profiles/ack-warning', { method: 'POST' });
   } catch {
     // ignore
   }
@@ -2224,6 +3045,19 @@ export function connectCloudSocket(onSync: (scope: string) => void): () => void 
 
   let cancelled = false;
   let sbChannel: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
+  let chatLiveChan: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
+
+  if (isSupabaseConfigured && supabase) {
+    chatLiveChan = supabase
+      .channel('synq-chat-live', { config: { broadcast: { self: false } } })
+      .on('broadcast', { event: 'chat_sync' }, ({ payload }) => {
+        const scope = String((payload as { scope?: string } | undefined)?.scope || 'chats');
+        onSync(scope);
+      })
+      .subscribe();
+    activeChatLiveChannel = chatLiveChan;
+  }
+
   void isSupabaseSchemaReady().then((ready) => {
     if (cancelled || !ready || !supabase) return;
     sbChannel = supabase
@@ -2242,6 +3076,10 @@ export function connectCloudSocket(onSync: (scope: string) => void): () => void 
   return () => {
     cancelled = true;
     syncListeners.delete(onSync);
+    if (chatLiveChan && supabase) {
+      if (activeChatLiveChannel === chatLiveChan) activeChatLiveChannel = null;
+      void supabase.removeChannel(chatLiveChan);
+    }
     if (sbChannel && supabase) {
       void supabase.removeChannel(sbChannel);
     }
@@ -2262,6 +3100,22 @@ export function subscribeWatchParty(
 
   let cancelled = false;
   let sbChannel: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
+  let broadcastChan: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
+
+  if (isSupabaseConfigured && supabase) {
+    broadcastChan = supabase
+      .channel(`watch-party-live-${roomId}`, {
+        config: { broadcast: { self: false } },
+      })
+      .on('broadcast', { event: 'wp_state' }, (msg) => {
+        const payload = msg.payload as { senderClientId?: string; state?: WatchPartyState } | undefined;
+        if (!payload?.state || payload.senderClientId === WATCH_PARTY_CLIENT_ID) return;
+        onUpdate(payload.state);
+      })
+      .subscribe();
+    activeWatchPartyChannels.set(roomId, broadcastChan);
+  }
+
   void isSupabaseSchemaReady().then((ready) => {
     if (cancelled || !ready || !supabase) return;
     sbChannel = supabase
@@ -2298,6 +3152,12 @@ export function subscribeWatchParty(
     existing?.delete(onUpdate);
     if (existing && existing.size === 0) {
       watchPartyListeners.delete(roomId);
+    }
+    if (broadcastChan && supabase) {
+      if (activeWatchPartyChannels.get(roomId) === broadcastChan) {
+        activeWatchPartyChannels.delete(roomId);
+      }
+      void supabase.removeChannel(broadcastChan);
     }
     if (sbChannel && supabase) {
       void supabase.removeChannel(sbChannel);

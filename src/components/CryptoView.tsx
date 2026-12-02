@@ -1,5 +1,16 @@
-import { useState } from 'react';
-import { ArrowDownRight, ArrowUpRight, RefreshCw, Search, Star } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  ArrowDownRight,
+  ArrowUpRight,
+  ExternalLink,
+  Flame,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Star,
+  TrendingUp,
+  X,
+} from 'lucide-react';
 import type { CryptoAsset } from '@/store';
 import { Sparkline } from '@/components/Sparkline';
 import { Sheet } from '@/components/Sheet';
@@ -14,6 +25,60 @@ interface CryptoViewProps {
   onToggleStar: (id: string) => void;
 }
 
+interface BestPickAnalysis {
+  bestAssetId: string;
+  bestSymbol: string;
+  bestName: string;
+  score: number;
+  probAltaPct: number;
+  riskLevel: string;
+  marketRegime: string;
+  headlinePtBr: string;
+  reasoningPtBr: string;
+  criteriaMatched: string[];
+  runnerUps: Array<{
+    assetId: string;
+    symbol: string;
+    name: string;
+    score: number;
+    probAltaPct: number;
+    reasonPtBr: string;
+  }>;
+}
+
+interface ProbabilitiesAnalysis {
+  symbol: string;
+  probAltaPct: number;
+  probLateralPct: number;
+  probQuedaPct: number;
+  confidencePct: number;
+  horizon: string;
+  riskLevel: string;
+  bullScenarioPtBr: string;
+  bearScenarioPtBr: string;
+  rationalePtBr: string;
+  keySignals: Array<{
+    label: string;
+    impact: string;
+  }>;
+}
+
+function formatChainBadge(chainId?: string): string | null {
+  if (!chainId) return null;
+  const map: Record<string, string> = {
+    solana: 'SOL',
+    ethereum: 'ETH',
+    base: 'BASE',
+    bsc: 'BSC',
+    arbitrum: 'ARB',
+    polygon: 'MATIC',
+    avalanche: 'AVAX',
+    sui: 'SUI',
+    ton: 'TON',
+  };
+  return map[chainId.toLowerCase()] || chainId.slice(0, 4).toUpperCase();
+}
+
 export function CryptoView({
   assets,
   loading = false,
@@ -22,24 +87,82 @@ export function CryptoView({
   onRefresh,
   onToggleStar,
 }: CryptoViewProps) {
-  const [filter, setFilter] = useState<'all' | 'watchlist'>('all');
+  const [filter, setFilter] = useState<'all' | 'memes' | 'majors' | 'watchlist'>('all');
   const [query, setQuery] = useState('');
+  const [remoteResults, setRemoteResults] = useState<CryptoAsset[] | null>(null);
+  const [searchingRemote, setSearchingRemote] = useState(false);
   const [selected, setSelected] = useState<CryptoAsset | null>(null);
   const [usdAmount, setUsdAmount] = useState('1000');
 
-  const visible = assets.filter((a) => {
+  // Gemini AI Filter (Best Pick)
+  const [aiPickLoading, setAiPickLoading] = useState(false);
+  const [aiPickError, setAiPickError] = useState('');
+  const [aiPick, setAiPick] = useState<BestPickAnalysis | null>(null);
+
+  // Gemini AI Probabilities (per asset)
+  const [probLoading, setProbLoading] = useState(false);
+  const [probError, setProbError] = useState('');
+  const [probMap, setProbMap] = useState<Record<string, ProbabilitiesAnalysis>>({});
+
+  // Live DexScreener + CoinGecko search across thousands of real memecoins & cryptos
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (trimmed.length < 2) {
+      setRemoteResults(null);
+      setSearchingRemote(false);
+      return;
+    }
+
+    let cancelled = false;
+    setSearchingRemote(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/crypto/markets?q=${encodeURIComponent(trimmed)}`);
+        const data = (await res.json()) as { assets?: CryptoAsset[] };
+        if (!cancelled && res.ok && Array.isArray(data.assets)) {
+          const starredMap = new Map(assets.map((a) => [a.id, Boolean(a.starred)]));
+          setRemoteResults(
+            data.assets.map((item) => ({
+              ...item,
+              starred: starredMap.get(item.id) || item.starred,
+            }))
+          );
+        }
+      } catch {
+        // Fallback to local filter when offline
+      } finally {
+        if (!cancelled) setSearchingRemote(false);
+      }
+    }, 380);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [query]);
+
+  const pool = remoteResults !== null ? remoteResults : assets;
+
+  const visible = pool.filter((a) => {
     if (filter === 'watchlist' && !a.starred) return false;
-    if (!query.trim()) return true;
+    if (filter === 'memes' && a.category !== 'meme') return false;
+    if (filter === 'majors' && a.category === 'meme') return false;
+    if (!query.trim() || remoteResults !== null) return true;
     const q = query.toLowerCase();
-    return a.name.toLowerCase().includes(q) || a.symbol.toLowerCase().includes(q);
+    return (
+      a.name.toLowerCase().includes(q) ||
+      a.symbol.toLowerCase().includes(q) ||
+      (a.chainId || '').toLowerCase().includes(q) ||
+      (a.tokenAddress || '').toLowerCase().includes(q)
+    );
   });
 
   const avgDelta24h =
-    assets.length > 0
+    visible.length > 0
       ? Number(
           (
-            assets.reduce((acc, a) => acc + (Number.isFinite(a.change24h) ? a.change24h : 0), 0) /
-            assets.length
+            visible.reduce((acc, a) => acc + (Number.isFinite(a.change24h) ? a.change24h : 0), 0) /
+            visible.length
           ).toFixed(2)
         )
       : 0;
@@ -51,90 +174,275 @@ export function CryptoView({
       })
     : null;
 
+  const handleRunAiFilter = async () => {
+    const candidates = (visible.length > 0 ? visible : assets).slice(0, 28);
+    if (candidates.length === 0) return;
+    setAiPickLoading(true);
+    setAiPickError('');
+    try {
+      const res = await fetch('/api/crypto/ai-analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'best_pick',
+          category: filter === 'watchlist' ? 'all' : filter,
+          assets: candidates,
+        }),
+      });
+      const data = (await res.json()) as BestPickAnalysis & { error?: string };
+      if (!res.ok) {
+        setAiPickError(data.error || 'Falha ao consultar o Filtro IA.');
+        return;
+      }
+      setAiPick(data);
+    } catch {
+      setAiPickError('Erro de conexão ao consultar o Filtro IA.');
+    } finally {
+      setAiPickLoading(false);
+    }
+  };
+
+  const handleRunProbabilities = async (asset: CryptoAsset) => {
+    setProbLoading(true);
+    setProbError('');
+    try {
+      const res = await fetch('/api/crypto/ai-analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'probabilities',
+          asset,
+        }),
+      });
+      const data = (await res.json()) as ProbabilitiesAnalysis & { error?: string };
+      if (!res.ok) {
+        setProbError(data.error || 'Falha ao calcular probabilidades com IA.');
+        return;
+      }
+      setProbMap((prev) => ({ ...prev, [asset.id]: data }));
+    } catch {
+      setProbError('Erro de conexão ao calcular probabilidades com IA.');
+    } finally {
+      setProbLoading(false);
+    }
+  };
+
+  const openAssetById = (assetId: string, fallbackSymbol?: string) => {
+    const allKnown = [...(remoteResults || []), ...assets];
+    const found =
+      allKnown.find((a) => a.id === assetId) ||
+      (fallbackSymbol
+        ? allKnown.find((a) => a.symbol.toLowerCase() === fallbackSymbol.toLowerCase())
+        : undefined);
+    if (found) {
+      setProbError('');
+      setSelected(found);
+    }
+  };
+
+  const selectedProb = selected ? probMap[selected.id] : undefined;
+  const totalTxns = selected?.txns24h
+    ? selected.txns24h.buys + selected.txns24h.sells
+    : 0;
+  const buysPct =
+    totalTxns > 0 && selected?.txns24h
+      ? Math.round((selected.txns24h.buys / totalTxns) * 100)
+      : 50;
+
   return (
-    <div className="pb-24">
-      <header className="sticky top-0 z-20 bg-[#0B0B0D]/90 px-4 pt-3.5 pb-3 backdrop-blur-md hairline-b">
-        <div className="flex items-center justify-between">
-          <h1 className="text-lg font-bold tracking-tight text-white">Mercado</h1>
-          <div className="flex items-center gap-1 rounded-lg bg-surface-1 p-1 hairline">
-            {(
-              [
-                { id: 'all', label: 'Todos' },
-                { id: 'watchlist', label: 'Favoritos' },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                onClick={() => setFilter(tab.id)}
-                className={`rounded-md px-2.5 py-1 text-xs font-medium transition whitespace-nowrap shrink-0 ${
-                  filter === tab.id ? 'bg-white text-black' : 'text-text-2 hover:text-text'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
+    <div className="pb-20">
+      <header className="sticky top-0 z-20 bg-[#0B0B0D]/95 px-4 pt-3 pb-2.5 backdrop-blur-md hairline-b">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h1 className="text-base font-bold tracking-tight text-white">Cripto &amp; Memecoins</h1>
+            <p className="text-[10px] text-text-3">DexScreener + Mercado Global ao Vivo</p>
           </div>
-        </div>
-
-        <div className="mt-2.5 flex items-center gap-2 rounded-xl bg-surface-1 px-3 py-2 hairline">
-          <Search size={15} className="text-text-3" />
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Buscar BTC, ETH, SOL…"
-            className="w-full bg-transparent text-sm text-text outline-none placeholder:text-text-3"
-          />
-        </div>
-      </header>
-
-      {/* Live Market Summary */}
-      <div className="px-4 pt-4 pb-3">
-        <div className="flex items-center justify-between gap-3 rounded-2xl bg-surface-1 p-4 hairline">
-          <div className="min-w-0">
-            <div className="text-xs text-text-2">Cotações em Tempo Real</div>
-            <div className="mt-1 flex flex-wrap items-baseline gap-2.5">
-              <span className="font-mono text-lg font-semibold tabular-nums text-white">
-                {assets.length > 0 ? `${assets.length} ativos` : 'Sem dados'}
-              </span>
-              {assets.length > 0 && (
-                <span
-                  className={`flex items-center gap-0.5 font-mono text-xs font-medium tabular-nums ${
-                    avgDelta24h >= 0 ? 'text-up' : 'text-down'
-                  }`}
-                >
-                  {avgDelta24h >= 0 ? <ArrowUpRight size={13} /> : <ArrowDownRight size={13} />}
-                  {avgDelta24h >= 0 ? '+' : ''}
-                  {avgDelta24h.toFixed(2)}% média 24h
-                </span>
-              )}
-            </div>
-            {updatedLabel && (
-              <div className="mt-1 text-[11px] text-text-3">
-                Atualizado às {updatedLabel}
-              </div>
-            )}
-          </div>
-
           {onRefresh && (
             <button
               type="button"
               disabled={loading}
               onClick={onRefresh}
               aria-label="Atualizar cotações"
-              className="flex h-9 items-center gap-1.5 rounded-xl border border-white/15 bg-[#16161B] px-3 text-xs font-semibold text-white transition hover:bg-[#22222A] disabled:opacity-50 shrink-0"
+              className="flex h-8 items-center gap-1.5 rounded-lg bg-surface-1 px-2.5 text-[11px] font-semibold text-white hairline hover:bg-surface-2 disabled:opacity-50 shrink-0"
             >
-              <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
+              <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
               Atualizar
             </button>
+          )}
+        </div>
+
+        {/* Filter Tabs */}
+        <div className="no-scrollbar mt-2.5 flex items-center gap-1.5 overflow-x-auto">
+          {(
+            [
+              { id: 'all', label: 'Tudo' },
+              { id: 'memes', label: 'Memecoins (DEX)' },
+              { id: 'majors', label: 'Principais' },
+              { id: 'watchlist', label: 'Favoritos' },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setFilter(tab.id)}
+              className={`rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition whitespace-nowrap shrink-0 ${
+                filter === tab.id
+                  ? 'bg-white text-black'
+                  : 'bg-surface-1 text-text-2 hover:text-white hairline'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Real-time Search across thousands of DexScreener memecoins & coins */}
+        <div className="mt-2.5 flex items-center gap-2 rounded-xl bg-surface-1 px-3 py-2 hairline">
+          <Search size={14} className="shrink-0 text-text-3" />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Buscar BTC, PEPE, BONK ou endereço de contrato…"
+            className="w-full bg-transparent text-xs text-text outline-none placeholder:text-text-3"
+          />
+          {searchingRemote && (
+            <RefreshCw size={12} className="shrink-0 animate-spin text-up" />
+          )}
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery('')}
+              aria-label="Limpar busca"
+              className="text-text-3 hover:text-white"
+            >
+              <X size={13} />
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* AI Filter: Melhor do Momento + Market Snapshot */}
+      <div className="space-y-3 px-4 pt-3 pb-2">
+        <div className="rounded-2xl bg-surface-1 p-3.5 hairline">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                <Sparkles size={14} className="text-up" />
+                Filtro IA · Melhor do Momento
+              </div>
+              <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-text-3">
+                <span>{visible.length} ativos ao vivo</span>
+                {visible.length > 0 && (
+                  <span
+                    className={`font-mono font-medium tabular-nums ${
+                      avgDelta24h >= 0 ? 'text-up' : 'text-down'
+                    }`}
+                  >
+                    {avgDelta24h >= 0 ? '+' : ''}
+                    {avgDelta24h.toFixed(2)}% média 24h
+                  </span>
+                )}
+                {updatedLabel && <span>· {updatedLabel}</span>}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={aiPickLoading || visible.length === 0}
+              onClick={() => void handleRunAiFilter()}
+              className="flex h-8 items-center gap-1.5 rounded-lg bg-up px-3 text-[11px] font-bold text-black transition hover:opacity-90 disabled:opacity-45 shrink-0"
+            >
+              <Sparkles size={12} />
+              {aiPickLoading ? 'Analisando…' : aiPick ? 'Refiltrar IA' : 'Filtrar IA'}
+            </button>
+          </div>
+
+          {aiPickError && (
+            <div className="mt-2.5 rounded-xl bg-down/15 px-3 py-2 text-[11px] text-down">
+              {aiPickError}
+            </div>
+          )}
+
+          {aiPick && (
+            <div className="mt-3 space-y-2.5 rounded-xl bg-[#0B0B0D] p-3 hairline">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="inline-flex items-center gap-1 rounded bg-up/15 px-1.5 py-0.5 text-[10px] font-bold text-up">
+                      <Flame size={10} /> TOP IA {aiPick.score}/100
+                    </span>
+                    <span className="text-xs font-bold text-white">
+                      {aiPick.bestSymbol} · {aiPick.bestName}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs font-medium text-white">{aiPick.headlinePtBr}</p>
+                </div>
+
+                <div className="shrink-0 text-right">
+                  <div className="font-mono text-sm font-bold text-up tabular-nums">
+                    {Math.round(aiPick.probAltaPct)}% Alta
+                  </div>
+                  <div className="text-[10px] text-text-3">Risco {aiPick.riskLevel}</div>
+                </div>
+              </div>
+
+              <p className="text-[11px] leading-relaxed text-text-2">{aiPick.reasoningPtBr}</p>
+
+              {aiPick.criteriaMatched?.length > 0 && (
+                <div className="flex flex-wrap gap-1">
+                  {aiPick.criteriaMatched.slice(0, 4).map((crit) => (
+                    <span
+                      key={crit}
+                      className="rounded bg-surface-2 px-2 py-0.5 text-[10px] text-text-2 hairline"
+                    >
+                      {crit}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {aiPick.runnerUps?.length > 0 && (
+                <div className="space-y-1 pt-1 hairline-t">
+                  <div className="text-[10px] font-semibold text-text-3">Outras opções no radar</div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {aiPick.runnerUps.slice(0, 2).map((ru) => (
+                      <button
+                        key={ru.assetId}
+                        type="button"
+                        onClick={() => openAssetById(ru.assetId, ru.symbol)}
+                        className="rounded-lg bg-surface-1 px-2.5 py-1.5 text-left hover:bg-surface-2 hairline"
+                      >
+                        <div className="flex items-center justify-between text-[11px] font-semibold text-white">
+                          <span>{ru.symbol}</span>
+                          <span className="font-mono text-up">{Math.round(ru.probAltaPct)}%</span>
+                        </div>
+                        <div className="truncate text-[10px] text-text-3">{ru.reasonPtBr}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => openAssetById(aiPick.bestAssetId, aiPick.bestSymbol)}
+                className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-white py-2 text-xs font-semibold text-black hover:bg-white/90"
+              >
+                <TrendingUp size={13} />
+                Abrir {aiPick.bestSymbol} &amp; Ver Probabilidades
+              </button>
+            </div>
           )}
         </div>
       </div>
 
       {/* Asset List */}
       <div className="divide-y divide-white/[0.06]">
-        {loading && assets.length === 0 ? (
-          <p className="py-12 text-center text-xs text-text-2">Carregando cotações reais…</p>
-        ) : error && assets.length === 0 ? (
+        {(loading && assets.length === 0) || (searchingRemote && visible.length === 0) ? (
+          <p className="py-12 text-center text-xs text-text-2">
+            {searchingRemote ? 'Buscando memecoins e pares na DexScreener…' : 'Carregando cotações reais…'}
+          </p>
+        ) : error && visible.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-3 px-6 py-12 text-center">
             <p className="text-xs text-text-3">{error}</p>
             {onRefresh && (
@@ -148,40 +456,76 @@ export function CryptoView({
             )}
           </div>
         ) : visible.length === 0 ? (
-          <p className="py-12 text-center text-sm text-text-3">
+          <p className="py-12 text-center text-xs text-text-3">
             {filter === 'watchlist'
               ? 'Nenhum ativo favoritado ainda.'
-              : 'Nenhum ativo encontrado nesta aba.'}
+              : 'Nenhum token encontrado. Digite pelo menos 2 caracteres para buscar na DexScreener.'}
           </p>
         ) : (
           visible.map((asset) => {
             const up = asset.change24h >= 0;
+            const chainTag = formatChainBadge(asset.chainId);
             return (
               <div
                 key={asset.id}
-                className="flex items-center justify-between gap-3 px-4 py-3.5 transition hover:bg-surface-1/60"
+                className="flex items-center justify-between gap-2.5 px-4 py-3 transition hover:bg-surface-1/60"
               >
                 <button
-                  onClick={() => setSelected(asset)}
-                  className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left"
+                  type="button"
+                  onClick={() => {
+                    setProbError('');
+                    setSelected(asset);
+                  }}
+                  className="flex min-w-0 flex-1 items-center justify-between gap-2.5 text-left"
                 >
-                  <div className="min-w-[84px]">
-                    <div className="text-sm font-semibold text-white">{asset.symbol}</div>
-                    <div className="truncate text-xs text-text-3">{asset.name}</div>
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    {asset.logoUrl ? (
+                      <img
+                        src={asset.logoUrl}
+                        alt={asset.symbol}
+                        referrerPolicy="no-referrer"
+                        className="h-8 w-8 shrink-0 rounded-full bg-surface-2 object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-surface-2 text-[10px] font-bold text-white">
+                        {asset.symbol.slice(0, 3)}
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-sm font-semibold text-white">
+                          {asset.symbol}
+                        </span>
+                        {chainTag && (
+                          <span className="rounded bg-surface-2 px-1 py-0.5 text-[9px] font-semibold text-text-2 hairline">
+                            {chainTag}
+                          </span>
+                        )}
+                        {asset.category === 'meme' && !chainTag && (
+                          <span className="rounded bg-amber-500/15 px-1 py-0.5 text-[9px] font-semibold text-amber-300">
+                            MEME
+                          </span>
+                        )}
+                      </div>
+                      <div className="truncate text-[11px] text-text-3">
+                        {asset.name}
+                        {asset.liquidityFormatted ? ` · Liq ${asset.liquidityFormatted}` : ` · Vol ${asset.volume24h}`}
+                      </div>
+                    </div>
                   </div>
 
-                  <Sparkline data={asset.sparkline} up={up} width={78} height={28} />
+                  <Sparkline data={asset.sparkline} up={up} width={62} height={24} />
 
-                  <div className="min-w-[92px] text-right">
-                    <div className="font-mono text-sm font-medium tabular-nums text-white">
+                  <div className="min-w-[84px] text-right shrink-0">
+                    <div className="font-mono text-xs font-semibold tabular-nums text-white">
                       ${formatPrice(asset.price)}
                     </div>
                     <div
-                      className={`flex items-center justify-end gap-0.5 font-mono text-xs tabular-nums ${
+                      className={`flex items-center justify-end gap-0.5 font-mono text-[11px] tabular-nums ${
                         up ? 'text-up' : 'text-down'
                       }`}
                     >
-                      {up ? <ArrowUpRight size={12} /> : <ArrowDownRight size={12} />}
+                      {up ? <ArrowUpRight size={11} /> : <ArrowDownRight size={11} />}
                       {up ? '+' : ''}
                       {asset.change24h.toFixed(2)}%
                     </div>
@@ -189,13 +533,14 @@ export function CryptoView({
                 </button>
 
                 <button
+                  type="button"
                   onClick={() => onToggleStar(asset.id)}
                   aria-label={`Favoritar ${asset.symbol}`}
-                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition ${
+                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition ${
                     asset.starred ? 'text-white' : 'text-text-3 hover:text-text-2'
                   }`}
                 >
-                  <Star size={16} fill={asset.starred ? 'currentColor' : 'none'} />
+                  <Star size={15} fill={asset.starred ? 'currentColor' : 'none'} />
                 </button>
               </div>
             );
@@ -203,65 +548,228 @@ export function CryptoView({
         )}
       </div>
 
-      {/* Asset Detail Sheet */}
+      {/* Asset Detail & AI Probabilities Sheet */}
       <Sheet
         open={Boolean(selected)}
         onClose={() => setSelected(null)}
         title={selected ? `${selected.name} (${selected.symbol})` : ''}
+        maxHeight="92vh"
       >
         {selected && (
-          <div className="space-y-5 p-4 pb-8">
-            <div className="flex items-baseline justify-between">
-              <div className="font-mono text-3xl font-semibold tabular-nums text-white">
-                ${formatPrice(selected.price)}
+          <div className="space-y-4 p-4 pb-8">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="font-mono text-2xl font-bold tabular-nums text-white">
+                  ${formatPrice(selected.price)}
+                </div>
+                <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-text-3">
+                  {selected.chainId && (
+                    <span className="rounded bg-surface-2 px-1.5 py-0.5 font-semibold text-white uppercase hairline">
+                      {selected.chainId}
+                    </span>
+                  )}
+                  {selected.dexId && <span>DEX: {selected.dexId}</span>}
+                  {typeof selected.change1h === 'number' && (
+                    <span className={selected.change1h >= 0 ? 'text-up' : 'text-down'}>
+                      1h: {selected.change1h >= 0 ? '+' : ''}
+                      {selected.change1h.toFixed(2)}%
+                    </span>
+                  )}
+                </div>
               </div>
+
               <div
-                className={`flex items-center gap-1 font-mono text-sm font-medium tabular-nums ${
+                className={`flex items-center gap-1 font-mono text-sm font-semibold tabular-nums ${
                   selected.change24h >= 0 ? 'text-up' : 'text-down'
                 }`}
               >
                 {selected.change24h >= 0 ? <ArrowUpRight size={15} /> : <ArrowDownRight size={15} />}
                 {selected.change24h >= 0 ? '+' : ''}
-                {selected.change24h.toFixed(2)}%
+                {selected.change24h.toFixed(2)}% (24h)
               </div>
             </div>
 
-            <div className="rounded-2xl bg-surface-2 p-4 hairline">
+            <div className="rounded-2xl bg-surface-2 p-3.5 hairline">
               <Sparkline
                 data={selected.sparkline}
                 up={selected.change24h >= 0}
                 width={340}
-                height={110}
+                height={96}
                 className="w-full"
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3 text-xs">
+            {/* Gemini AI Probabilities Card */}
+            <div className="space-y-3 rounded-2xl bg-surface-2 p-3.5 hairline">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                  <Sparkles size={14} className="text-up" />
+                  IA de Probabilidades
+                </div>
+                <button
+                  type="button"
+                  disabled={probLoading}
+                  onClick={() => void handleRunProbabilities(selected)}
+                  className="rounded-lg bg-up px-3 py-1.5 text-[11px] font-bold text-black transition hover:opacity-90 disabled:opacity-45"
+                >
+                  {probLoading
+                    ? 'Calculando…'
+                    : selectedProb
+                      ? 'Recalcular IA'
+                      : 'Calcular Probabilidades'}
+                </button>
+              </div>
+
+              {probError && (
+                <div className="rounded-xl bg-down/15 px-3 py-2 text-[11px] text-down">
+                  {probError}
+                </div>
+              )}
+
+              {selectedProb ? (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between text-[11px] text-text-3">
+                    <span>Horizonte: {selectedProb.horizon}</span>
+                    <span>
+                      Confiança IA: <strong className="text-white">{Math.round(selectedProb.confidencePct)}%</strong> · Risco {selectedProb.riskLevel}
+                    </span>
+                  </div>
+
+                  {/* Probability Bars */}
+                  <div className="space-y-2">
+                    <div>
+                      <div className="mb-1 flex justify-between text-[11px] font-semibold">
+                        <span className="text-up">Probabilidade de Alta</span>
+                        <span className="font-mono text-up">{Math.round(selectedProb.probAltaPct)}%</span>
+                      </div>
+                      <div className="h-2 overflow-hidden rounded-full bg-surface-3">
+                        <div
+                          className="h-full rounded-full bg-up transition-all"
+                          style={{ width: `${Math.min(100, Math.max(0, selectedProb.probAltaPct))}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="mb-1 flex justify-between text-[11px] font-medium">
+                        <span className="text-text-2">Consolidação / Lateral</span>
+                        <span className="font-mono text-text-2">{Math.round(selectedProb.probLateralPct)}%</span>
+                      </div>
+                      <div className="h-2 overflow-hidden rounded-full bg-surface-3">
+                        <div
+                          className="h-full rounded-full bg-white/45 transition-all"
+                          style={{ width: `${Math.min(100, Math.max(0, selectedProb.probLateralPct))}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="mb-1 flex justify-between text-[11px] font-semibold">
+                        <span className="text-down">Probabilidade de Queda</span>
+                        <span className="font-mono text-down">{Math.round(selectedProb.probQuedaPct)}%</span>
+                      </div>
+                      <div className="h-2 overflow-hidden rounded-full bg-surface-3">
+                        <div
+                          className="h-full rounded-full bg-down transition-all"
+                          style={{ width: `${Math.min(100, Math.max(0, selectedProb.probQuedaPct))}%` }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <p className="text-xs leading-relaxed text-text-2">{selectedProb.rationalePtBr}</p>
+
+                  <div className="grid grid-cols-2 gap-2 text-[11px]">
+                    <div className="rounded-xl bg-[#0B0B0D] p-2.5 hairline">
+                      <div className="font-semibold text-up">Cenário de Alta</div>
+                      <div className="mt-1 text-text-2">{selectedProb.bullScenarioPtBr}</div>
+                    </div>
+                    <div className="rounded-xl bg-[#0B0B0D] p-2.5 hairline">
+                      <div className="font-semibold text-down">Cenário de Risco</div>
+                      <div className="mt-1 text-text-2">{selectedProb.bearScenarioPtBr}</div>
+                    </div>
+                  </div>
+
+                  {selectedProb.keySignals?.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {selectedProb.keySignals.map((sig, i) => (
+                        <span
+                          key={`${sig.label}-${i}`}
+                          className={`rounded-md px-2 py-0.5 text-[10px] font-medium hairline ${
+                            sig.impact === 'positivo'
+                              ? 'bg-up/10 text-up'
+                              : sig.impact === 'negativo'
+                                ? 'bg-down/10 text-down'
+                                : 'bg-surface-3 text-text-2'
+                          }`}
+                        >
+                          {sig.label}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <p className="text-[11px] text-text-3">
+                  Toque em &ldquo;Calcular Probabilidades&rdquo; para analisar fluxo on-chain, liquidez e chance estatística de alta ou correção.
+                </p>
+              )}
+            </div>
+
+            {/* Market Metrics */}
+            <div className="grid grid-cols-2 gap-2.5 text-xs">
               <div className="rounded-xl bg-surface-2 p-3 hairline">
-                <div className="text-text-3">Valor de Mercado</div>
+                <div className="text-[11px] text-text-3">
+                  {selected.fdvFormatted ? 'FDV / Cap.' : 'Valor de Mercado'}
+                </div>
                 <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-white">
-                  {selected.marketCap}
+                  {selected.fdvFormatted || selected.marketCap}
                 </div>
               </div>
               <div className="rounded-xl bg-surface-2 p-3 hairline">
-                <div className="text-text-3">Volume 24h</div>
+                <div className="text-[11px] text-text-3">Volume 24h</div>
                 <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-white">
                   {selected.volume24h}
                 </div>
               </div>
-              <div className="rounded-xl bg-surface-2 p-3 hairline">
-                <div className="text-text-3">Máxima 24h</div>
-                <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-white">
-                  ${formatPrice(selected.high24h)}
+              {selected.liquidityFormatted ? (
+                <div className="rounded-xl bg-surface-2 p-3 hairline">
+                  <div className="text-[11px] text-text-3">Liquidez DEX</div>
+                  <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-white">
+                    {selected.liquidityFormatted}
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <div className="rounded-xl bg-surface-2 p-3 hairline">
+                  <div className="text-[11px] text-text-3">Máxima 24h</div>
+                  <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-white">
+                    ${formatPrice(selected.high24h)}
+                  </div>
+                </div>
+              )}
               <div className="rounded-xl bg-surface-2 p-3 hairline">
-                <div className="text-text-3">Mínima 24h</div>
+                <div className="text-[11px] text-text-3">Mínima 24h</div>
                 <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-white">
                   ${formatPrice(selected.low24h)}
                 </div>
               </div>
             </div>
+
+            {totalTxns > 0 && selected.txns24h && (
+              <div className="rounded-xl bg-surface-2 p-3 hairline">
+                <div className="mb-1.5 flex justify-between text-[11px]">
+                  <span className="font-semibold text-up">
+                    Compras 24h: {selected.txns24h.buys.toLocaleString('pt-BR')} ({buysPct}%)
+                  </span>
+                  <span className="font-semibold text-down">
+                    Vendas 24h: {selected.txns24h.sells.toLocaleString('pt-BR')} ({100 - buysPct}%)
+                  </span>
+                </div>
+                <div className="flex h-2 overflow-hidden rounded-full bg-down">
+                  <div className="h-full bg-up" style={{ width: `${buysPct}%` }} />
+                </div>
+              </div>
+            )}
 
             <div className="rounded-xl bg-surface-2 p-3.5 hairline">
               <div className="mb-2 text-xs font-medium text-text-2">Conversor Rápido</div>
@@ -278,10 +786,22 @@ export function CryptoView({
                 </div>
                 <span className="text-xs text-text-3">=</span>
                 <div className="flex-1 rounded-lg bg-surface-3 px-3 py-2 text-right font-mono text-sm tabular-nums text-white">
-                  {(Number(usdAmount || 0) / Math.max(0.0000001, selected.price)).toFixed(4)} {selected.symbol}
+                  {(Number(usdAmount || 0) / Math.max(0.0000000001, selected.price)).toFixed(4)} {selected.symbol}
                 </div>
               </div>
             </div>
+
+            {selected.dexUrl && (
+              <a
+                href={selected.dexUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-full bg-white text-xs font-semibold text-black hover:bg-white/90"
+              >
+                <ExternalLink size={14} />
+                Abrir par completo na DexScreener
+              </a>
+            )}
           </div>
         )}
       </Sheet>

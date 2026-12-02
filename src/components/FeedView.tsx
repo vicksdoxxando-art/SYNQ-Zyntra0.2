@@ -15,6 +15,7 @@ import {
   Plus,
   Search,
   Share2,
+  ShieldAlert,
   Trash2,
   Users,
   Video,
@@ -23,6 +24,8 @@ import {
   X,
 } from 'lucide-react';
 import {
+  buildNewUser,
+  canAccessFounderDashboard,
   getBrandName,
   isFounderUser,
   VIDEO_NICHES,
@@ -63,6 +66,7 @@ interface FeedViewProps {
   onOpenNotifications: () => void;
   onViewStories: (stories: StoryItem[], startIdx: number, title?: string) => void;
   onOpenReel: (reelId: string) => void;
+  onAccountsChanged?: () => void;
 }
 
 export function FeedView({
@@ -84,12 +88,14 @@ export function FeedView({
   onOpenNotifications,
   onViewStories,
   onOpenReel,
+  onAccountsChanged,
 }: FeedViewProps) {
   const [mode, setMode] = useState<'feed' | 'explore'>('feed');
   const [searchQuery, setSearchQuery] = useState('');
   const [exploreScope, setExploreScope] = useState<'all' | 'accounts' | 'videos' | 'posts'>('all');
   const [selectedNiche, setSelectedNiche] = useState<string | null>(null);
   const [inspectingAccountId, setInspectingAccountId] = useState<string | null>(null);
+  const [inspectingFallbackAccount, setInspectingFallbackAccount] = useState<AuthUser | null>(null);
   const [remoteAccounts, setRemoteAccounts] = useState<AuthUser[]>([]);
   const [nicheTracks, setNicheTracks] = useState<MusicTrack[]>([]);
   const [nicheTracksLoading, setNicheTracksLoading] = useState(false);
@@ -236,8 +242,29 @@ export function FeedView({
     }
   };
 
+  const accountMap = new Map(accounts.map((a) => [a.id, a]));
+  const mergedAccountsMap = new Map<string, AuthUser>();
+  for (const a of accounts) mergedAccountsMap.set(a.id, a);
+  for (const r of remoteAccounts) {
+    if (!mergedAccountsMap.has(r.id)) mergedAccountsMap.set(r.id, r);
+  }
+  const mergedAccounts = Array.from(mergedAccountsMap.values());
+  const founderCanSeeRestricted = canAccessFounderDashboard(user);
+
   const myStories = stories.filter((s) => s.authorId === user.id);
-  const otherStories = stories.filter((s) => s.authorId !== user.id);
+  const otherStories = stories.filter((s) => {
+    if (s.authorId === user.id) return false;
+    const author = accountMap.get(s.authorId) ?? mergedAccountsMap.get(s.authorId);
+    if ((author?.suspended || author?.banned) && !founderCanSeeRestricted) return false;
+    if (
+      author?.settings?.privateAccount &&
+      !user.followingList.includes(s.authorId) &&
+      !isFounderUser(user)
+    ) {
+      return false;
+    }
+    return true;
+  });
 
   const peerStoryGroups = Array.from(
     otherStories.reduce((map, s) => {
@@ -248,10 +275,12 @@ export function FeedView({
     }, new Map<string, StoryItem[]>())
   );
 
-  const accountMap = new Map(accounts.map((a) => [a.id, a]));
   const mutedWords = (user.settings?.mutedKeywords ?? []).map((w) => w.toLowerCase()).filter(Boolean);
   const visiblePosts = posts.filter((p) => {
-    const author = accountMap.get(p.authorId);
+    const author = accountMap.get(p.authorId) ?? mergedAccountsMap.get(p.authorId);
+    if ((author?.suspended || author?.banned) && !founderCanSeeRestricted) {
+      return false;
+    }
     if (
       author?.settings?.privateAccount &&
       p.authorId !== user.id &&
@@ -267,13 +296,6 @@ export function FeedView({
     return true;
   });
 
-  const mergedAccountsMap = new Map<string, AuthUser>();
-  for (const a of accounts) mergedAccountsMap.set(a.id, a);
-  for (const r of remoteAccounts) {
-    if (!mergedAccountsMap.has(r.id)) mergedAccountsMap.set(r.id, r);
-  }
-  const mergedAccounts = Array.from(mergedAccountsMap.values());
-
   const matchingAccounts = searchExploreAccounts(mergedAccounts, searchQuery, user.id);
   const scopeFilteredPosts = visiblePosts.filter((p) => {
     if (exploreScope === 'videos') return p.kind === 'reel' || p.media?.kind === 'video';
@@ -285,7 +307,28 @@ export function FeedView({
     searchQuery,
     selectedNiche
   );
-  const inspectingAccount = mergedAccounts.find((a) => a.id === inspectingAccountId) ?? null;
+  const inspectingAccount =
+    mergedAccounts.find((a) => a.id === inspectingAccountId) ??
+    (inspectingFallbackAccount?.id === inspectingAccountId ? inspectingFallbackAccount : null);
+
+  const openPostAuthorProfile = (post: Post, foundAuthor?: AuthUser) => {
+    if (foundAuthor) {
+      setInspectingFallbackAccount(null);
+      setInspectingAccountId(foundAuthor.id);
+      return;
+    }
+    const fallback = buildNewUser({
+      id: post.authorId,
+      name: post.authorName,
+      handle: post.authorHandle,
+      isOfficial: post.isOfficial,
+    });
+    fallback.avatar = post.authorAvatar;
+    fallback.verified = Boolean(post.authorVerified);
+    fallback.badgeTier = post.authorBadgeTier ?? (post.authorVerified ? 'blue' : 'none');
+    setInspectingFallbackAccount(fallback);
+    setInspectingAccountId(fallback.id);
+  };
 
   return (
     <div className="pb-24">
@@ -821,7 +864,7 @@ export function FeedView({
                 const isMe = post.authorId === user.id;
                 const isLiked = post.likedByIds.includes(user.id);
                 const isSaved = post.savedByIds.includes(user.id);
-                const canDelete = isMe || user.role === 'owner';
+                const canDelete = isMe || canAccessFounderDashboard(user);
                 const isAudioPlaying = playingPostId === post.id;
                 const shouldBlur = Boolean(
                   user.settings?.blurSensitiveMedia &&
@@ -830,7 +873,7 @@ export function FeedView({
                     !revealedPostIds.includes(post.id)
                 );
 
-                const postAuthor = accountMap.get(post.authorId);
+                const postAuthor = accountMap.get(post.authorId) ?? mergedAccountsMap.get(post.authorId);
                 const authorName = postAuthor?.name || post.authorName;
                 const authorHandle = postAuthor?.handle || post.authorHandle;
                 const authorAvatar = postAuthor?.avatar ?? post.authorAvatar;
@@ -844,13 +887,11 @@ export function FeedView({
                       <div
                         role="button"
                         tabIndex={0}
-                        onClick={() => {
-                          if (postAuthor) setInspectingAccountId(postAuthor.id);
-                        }}
+                        onClick={() => openPostAuthorProfile(post, postAuthor)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
                             e.preventDefault();
-                            if (postAuthor) setInspectingAccountId(postAuthor.id);
+                            openPostAuthorProfile(post, postAuthor);
                           }
                         }}
                         className="flex min-w-0 cursor-pointer items-center gap-3 text-left transition hover:opacity-90"
@@ -896,6 +937,20 @@ export function FeedView({
                       </div>
 
                       <div className="relative flex items-center gap-2">
+                        {!isMe && (
+                          <button
+                            type="button"
+                            onClick={() => onToggleFollow(post.authorId)}
+                            className={`rounded-full px-3 py-1 text-[11px] font-semibold transition whitespace-nowrap shrink-0 ${
+                              user.followingList.includes(post.authorId)
+                                ? 'bg-surface-2 text-text-2 hairline hover:text-white'
+                                : 'bg-white text-black hover:bg-white/90'
+                            }`}
+                          >
+                            {user.followingList.includes(post.authorId) ? 'Seguindo' : 'Seguir'}
+                          </button>
+                        )}
+
                         {post.kind === 'reel' && (
                           <button
                             onClick={() => {
@@ -919,7 +974,20 @@ export function FeedView({
                         </button>
 
                         {openMenuId === post.id && (
-                          <div className="absolute right-0 top-9 z-30 w-44 overflow-hidden rounded-xl bg-surface-2 shadow-2xl hairline">
+                          <div className="absolute right-0 top-9 z-30 w-48 overflow-hidden rounded-xl bg-surface-2 shadow-2xl hairline">
+                            {founderCanSeeRestricted && !isMe && !authorIsOfficial && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenMenuId(null);
+                                  openPostAuthorProfile(post, postAuthor);
+                                }}
+                                className="flex w-full items-center gap-2 px-3.5 py-2.5 text-left text-xs font-medium text-up hover:bg-white/5"
+                              >
+                                <ShieldAlert size={13} />
+                                Ferramentas do Fundador
+                              </button>
+                            )}
                             {canDelete && (
                               <button
                                 type="button"
@@ -1110,7 +1178,10 @@ export function FeedView({
 
       <UserProfileSheet
         open={Boolean(inspectingAccount)}
-        onClose={() => setInspectingAccountId(null)}
+        onClose={() => {
+          setInspectingAccountId(null);
+          setInspectingFallbackAccount(null);
+        }}
         account={inspectingAccount}
         currentUser={user}
         accounts={mergedAccounts}
@@ -1119,7 +1190,11 @@ export function FeedView({
         onStartDirectChat={onStartDirectChat}
         onOpenPhotoPost={onOpenPhotoPost}
         onOpenReel={onOpenReel}
-        onSelectAccount={(acct) => setInspectingAccountId(acct.id)}
+        onSelectAccount={(acct) => {
+          setInspectingFallbackAccount(null);
+          setInspectingAccountId(acct.id);
+        }}
+        onModerationChanged={onAccountsChanged}
       />
     </div>
   );

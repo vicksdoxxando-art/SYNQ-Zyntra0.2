@@ -4,6 +4,8 @@ import {
   hashSecret,
 } from '@/utils/security';
 import {
+  clearChatDeletedOverride,
+  cloudAcknowledgeWarning,
   cloudAddComment,
   cloudAddHighlight,
   cloudAddStory,
@@ -13,6 +15,7 @@ import {
   cloudCreatePost,
   cloudCreateRequest,
   cloudDeleteChat,
+  cloudDeleteComment,
   cloudDeleteHighlight,
   cloudDeleteNote,
   cloudDeleteOwnAccount,
@@ -34,6 +37,7 @@ import {
   cloudUpsertNote,
   cloudUpvoteRequest,
   cloudViewStory,
+  makeDmChatId,
 } from '@/services/cloudSync';
 
 export type MediaKind = 'image' | 'gif' | 'video';
@@ -165,7 +169,7 @@ export interface AuthUser {
   badges: ProfileBadge[];
   followersList: string[];
   followingList: string[];
-  role: 'owner' | 'user';
+  role: 'owner' | 'moderator' | 'user';
   badgeTier: VerificationTier;
   verified?: boolean;
   isFounder?: boolean;
@@ -174,6 +178,9 @@ export interface AuthUser {
   isGhost?: boolean;
   suspended?: boolean;
   suspendedReason?: string;
+  banned?: boolean;
+  warningMessage?: string;
+  warningAt?: number;
   lastSessionIp?: string;
   settings?: UserSettings;
   security?: UserSecurity;
@@ -284,12 +291,28 @@ export interface CryptoAsset {
   name: string;
   price: number;
   change24h: number;
+  change1h?: number;
+  change5m?: number;
   marketCap: string;
   volume24h: string;
   high24h: number;
   low24h: number;
   sparkline: number[];
   starred?: boolean;
+  category?: 'major' | 'meme';
+  source?: 'coingecko' | 'coincap' | 'dexscreener';
+  chainId?: string;
+  dexId?: string;
+  pairAddress?: string;
+  tokenAddress?: string;
+  dexUrl?: string;
+  logoUrl?: string;
+  liquidityUsd?: number;
+  liquidityFormatted?: string;
+  fdvUsd?: number;
+  fdvFormatted?: string;
+  txns24h?: { buys: number; sells: number };
+  pairCreatedAt?: number;
 }
 
 export type ReportTargetType = 'story' | 'post' | 'reel' | 'chat' | 'profile';
@@ -657,6 +680,7 @@ export function hydrateFromCloudPayload(payload: {
         avatar: remote.avatar ?? local?.avatar,
         banner: remote.banner ?? local?.banner,
         bio: remote.bio || local?.bio || '',
+        isGhost: Boolean(remote.isGhost || local?.isGhost || isGhostUser(remote)),
         followersList: dedupeIds([...(remote.followersList || []), ...(local?.followersList || [])]),
         followingList:
           Array.isArray(remote.followingList)
@@ -712,7 +736,7 @@ export function hydrateFromCloudPayload(payload: {
     writeJson(STORAGE_KEYS.STORIES, enrichedStories);
   }
   if (Array.isArray(payload.highlights)) writeJson(STORAGE_KEYS.HIGHLIGHTS, payload.highlights);
-  if (Array.isArray(payload.chats) && payload.chats.length > 0) writeJson(STORAGE_KEYS.CHATS, payload.chats);
+  if (Array.isArray(payload.chats)) writeJson(STORAGE_KEYS.CHATS, payload.chats);
   if (Array.isArray(payload.chatNotes)) writeJson(STORAGE_KEYS.CHAT_NOTES, payload.chatNotes);
   if (Array.isArray(payload.reports)) writeJson(STORAGE_KEYS.REPORTS, payload.reports);
   if (Array.isArray(payload.requests)) writeJson(STORAGE_KEYS.REQUESTS, payload.requests);
@@ -808,6 +832,14 @@ export function canAccessFounderDashboard(user: AuthUser | null | undefined): bo
   return false;
 }
 
+export function canModerateCinema(user: AuthUser | null | undefined): boolean {
+  if (!user) return false;
+  if (isFounderUser(user) || user.role === 'owner' || user.role === 'moderator' || Boolean(user.isOfficial)) {
+    return true;
+  }
+  return canAccessFounderDashboard(user);
+}
+
 export function resolveBadgeTier(user: Pick<AuthUser, 'badgeTier' | 'verified' | 'email' | 'isOfficial' | 'isFounder' | 'id'>): VerificationTier {
   if (user.isFounder || isFounderEmail(user.email) || (user.isOfficial && isOfficialAccountId(user.id))) {
     return 'platinum';
@@ -819,10 +851,30 @@ export function resolveBadgeTier(user: Pick<AuthUser, 'badgeTier' | 'verified' |
   return 'none';
 }
 
+export function isGhostUser(user: Partial<AuthUser> | null | undefined): boolean {
+  if (!user || user.isOfficial || user.isFounder) return false;
+  if (user.isGhost) return true;
+  if (typeof user.id === 'string' && user.id.startsWith('ghost-')) return true;
+  if (typeof user.handle === 'string' && user.handle.toLowerCase().startsWith('@ghost_')) return true;
+  return false;
+}
+
+export function isAnimatedMediaDataUrl(url: string | undefined): boolean {
+  if (!url) return false;
+  const clean = url.trim().toLowerCase();
+  return (
+    clean.startsWith('data:image/gif') ||
+    clean.startsWith('data:video/') ||
+    /\.gif(\?|#|$)/i.test(clean)
+  );
+}
+
 function enforceRoleInvariant(a: AuthUser): AuthUser {
   const founder = Boolean(a.isFounder) || isFounderEmail(a.email);
   const isOfficial = Boolean(a.isOfficial && isOfficialAccountId(a.id));
-  const strictRole: 'owner' | 'user' = founder || isOfficial ? 'owner' : 'user';
+  const ghost = !founder && !isOfficial && isGhostUser(a);
+  const strictRole: 'owner' | 'moderator' | 'user' =
+    founder || isOfficial ? 'owner' : a.role === 'moderator' ? 'moderator' : 'user';
   const tier = resolveBadgeTier({ ...a, isFounder: founder, isOfficial });
   return {
     ...a,
@@ -830,6 +882,9 @@ function enforceRoleInvariant(a: AuthUser): AuthUser {
       isOfficial && (!a.avatar || a.avatar.includes('album_starboy'))
         ? OFFICIAL_AVATAR
         : a.avatar,
+    banner: ghost && isAnimatedMediaDataUrl(a.banner) ? undefined : a.banner,
+    bioSong: ghost ? undefined : a.bioSong,
+    isGhost: ghost,
     role: strictRole,
     isFounder: founder,
     badgeTier: tier,
@@ -840,8 +895,11 @@ function enforceRoleInvariant(a: AuthUser): AuthUser {
         : []
       : undefined,
     // Founder and official accounts are unbannable
-    suspended: founder || isOfficial ? false : Boolean(a.suspended),
+    suspended: founder || isOfficial ? false : Boolean(a.suspended || a.banned),
+    banned: founder || isOfficial ? false : Boolean(a.banned),
     suspendedReason: founder || isOfficial ? undefined : a.suspendedReason,
+    warningMessage: founder || isOfficial ? undefined : a.warningMessage,
+    warningAt: founder || isOfficial ? undefined : a.warningAt,
     connections: Array.isArray(a.connections)
       ? a.connections
       : DEFAULT_CONNECTIONS.map((c) => ({ ...c })),
@@ -1236,17 +1294,30 @@ export function createAccountFromAdmin(
 export function setUserBadgeTier(
   callerUserId: string,
   targetUserId: string,
-  tier: VerificationTier
+  tier: VerificationTier,
+  options?: {
+    targetSnapshot?: AuthUser;
+    onCloudResult?: (res: { ok: boolean; error?: string }) => void;
+  }
 ): AuthUser[] {
   const accounts = getAccounts();
-  const caller = accounts.find((a) => a.id === callerUserId);
-  if (!canAccessFounderDashboard(caller)) return accounts;
+  const caller = accounts.find((a) => a.id === callerUserId) ?? getCurrentUser();
+  if (!canAccessFounderDashboard(caller)) {
+    options?.onCloudResult?.({ ok: false, error: 'Acesso restrito ao Fundador.' });
+    return accounts;
+  }
 
   // Platinum is strictly reserved for the Founder and @synq.official
   const safeTier: VerificationTier =
     tier === 'platinum' ? 'gold' : tier;
 
-  const next = accounts.map((a) => {
+  const hasTarget = accounts.some((a) => a.id === targetUserId);
+  const baseAccounts =
+    !hasTarget && options?.targetSnapshot && !isFounderUser(options.targetSnapshot) && !options.targetSnapshot.isOfficial
+      ? [...accounts, enforceRoleInvariant(options.targetSnapshot)]
+      : accounts;
+
+  const next = baseAccounts.map((a) => {
     if (a.id !== targetUserId) return a;
     if (isFounderUser(a) || a.isOfficial) return a;
     return enforceRoleInvariant({
@@ -1256,7 +1327,9 @@ export function setUserBadgeTier(
     });
   });
   saveAccounts(next);
-  void cloudAdminAction('set_badge', { targetUserId, tier: safeTier });
+  void cloudAdminAction('set_badge', { targetUserId, tier: safeTier }).then((res) => {
+    options?.onCloudResult?.(res);
+  });
 
   const target = next.find((a) => a.id === targetUserId);
   if (target) {
@@ -1294,6 +1367,43 @@ export function setUserBadgeTier(
   return next;
 }
 
+export function setUserRole(
+  callerUserId: string,
+  targetUserId: string,
+  role: 'user' | 'moderator',
+  options?: {
+    targetSnapshot?: AuthUser;
+    onCloudResult?: (res: { ok: boolean; error?: string }) => void;
+  }
+): AuthUser[] {
+  const accounts = getAccounts();
+  const caller = accounts.find((a) => a.id === callerUserId) ?? getCurrentUser();
+  if (!canAccessFounderDashboard(caller)) {
+    options?.onCloudResult?.({ ok: false, error: 'Acesso restrito ao Fundador.' });
+    return accounts;
+  }
+
+  const hasTarget = accounts.some((a) => a.id === targetUserId);
+  const baseAccounts =
+    !hasTarget && options?.targetSnapshot && !isFounderUser(options.targetSnapshot) && !options.targetSnapshot.isOfficial
+      ? [...accounts, enforceRoleInvariant(options.targetSnapshot)]
+      : accounts;
+
+  const next = baseAccounts.map((a) => {
+    if (a.id !== targetUserId) return a;
+    if (isFounderUser(a) || a.isOfficial) return a;
+    return enforceRoleInvariant({
+      ...a,
+      role,
+    });
+  });
+  saveAccounts(next);
+  void cloudAdminAction('set_role', { targetUserId, role }).then((res) => {
+    options?.onCloudResult?.(res);
+  });
+  return next;
+}
+
 export function switchActiveAccount(userId: string, method: 'Account' | 'Official Switch' = 'Account'): AuthUser | null {
   const found = getAccounts().find((a) => a.id === userId) ?? null;
   if (!found || found.isOfficial) return null;
@@ -1318,9 +1428,19 @@ export function updateUser(userId: string, patch: Partial<AuthUser>): AuthUser |
       candidateHandle && !a.isOfficial && candidateHandle.startsWith('@synq.')
         ? a.handle
         : (patch.handle ?? a.handle);
+    const ghost = isGhostUser(a);
+    const safePatch: Partial<AuthUser> = { ...patch };
+    if (ghost) {
+      if ('bioSong' in safePatch) {
+        safePatch.bioSong = undefined;
+      }
+      if (typeof safePatch.banner === 'string' && isAnimatedMediaDataUrl(safePatch.banner)) {
+        safePatch.banner = a.banner && !isAnimatedMediaDataUrl(a.banner) ? a.banner : undefined;
+      }
+    }
     const merged = enforceRoleInvariant({
       ...a,
-      ...patch,
+      ...safePatch,
       handle: safeHandle,
       email: isFounderEmail(a.email) ? a.email : nextEmail,
       role: a.role,
@@ -1333,6 +1453,12 @@ export function updateUser(userId: string, patch: Partial<AuthUser>): AuthUser |
   if (updated) {
     const u = updated as AuthUser;
     const { security: _ignoredSec, ...cloudPatch } = patch;
+    if (isGhostUser(u)) {
+      if ('bioSong' in cloudPatch) delete cloudPatch.bioSong;
+      if (typeof cloudPatch.banner === 'string' && isAnimatedMediaDataUrl(cloudPatch.banner)) {
+        delete cloudPatch.banner;
+      }
+    }
     if (Object.keys(cloudPatch).length > 0) {
       void cloudUpdateProfile(userId, cloudPatch);
     }
@@ -1637,11 +1763,23 @@ export function canSendDirectMessage(
 export function setAccountSuspended(
   userId: string,
   suspended: boolean,
-  reason = 'Violação das diretrizes da comunidade'
+  reason = 'Violação das diretrizes da comunidade',
+  targetSnapshot?: AuthUser
 ): AuthUser[] {
-  const next = getAccounts().map((a) =>
+  const accounts = getAccounts();
+  const hasTarget = accounts.some((a) => a.id === userId);
+  const baseAccounts =
+    !hasTarget && targetSnapshot && !targetSnapshot.isOfficial && !isFounderUser(targetSnapshot)
+      ? [...accounts, enforceRoleInvariant(targetSnapshot)]
+      : accounts;
+  const next = baseAccounts.map((a) =>
     a.id === userId && !a.isOfficial && !isFounderUser(a)
-      ? { ...a, suspended, suspendedReason: suspended ? reason : undefined }
+      ? {
+          ...a,
+          suspended,
+          banned: suspended ? Boolean(a.banned) : false,
+          suspendedReason: suspended ? reason : undefined,
+        }
       : a
   );
   saveAccounts(next);
@@ -1649,10 +1787,98 @@ export function setAccountSuspended(
   return next;
 }
 
+export function banAccountPermanently(
+  callerUserId: string,
+  userId: string,
+  reason = 'Banimento permanente pela administração',
+  targetSnapshot?: AuthUser
+): AuthUser[] {
+  const accounts = getAccounts();
+  const caller = accounts.find((a) => a.id === callerUserId) ?? getCurrentUser();
+  if (!canAccessFounderDashboard(caller)) return accounts;
+
+  const hasTarget = accounts.some((a) => a.id === userId);
+  const baseAccounts =
+    !hasTarget && targetSnapshot && !targetSnapshot.isOfficial && !isFounderUser(targetSnapshot)
+      ? [...accounts, enforceRoleInvariant(targetSnapshot)]
+      : accounts;
+
+  const next = baseAccounts.map((a) =>
+    a.id === userId && !a.isOfficial && !isFounderUser(a)
+      ? {
+          ...a,
+          suspended: true,
+          banned: true,
+          suspendedReason: reason.trim() || 'Conta banida permanentemente pelo Fundador.',
+        }
+      : a
+  );
+  saveAccounts(next);
+  void cloudAdminAction('ban_user', { targetUserId: userId, reason });
+  return next;
+}
+
+export function warnAccount(
+  callerUserId: string,
+  userId: string,
+  message: string,
+  targetSnapshot?: AuthUser
+): AuthUser[] {
+  const accounts = getAccounts();
+  const caller = accounts.find((a) => a.id === callerUserId) ?? getCurrentUser();
+  if (!canAccessFounderDashboard(caller)) return accounts;
+
+  const cleanMsg = message.trim() || 'Aviso oficial da administração SYNQ.';
+  const now = Date.now();
+  const hasTarget = accounts.some((a) => a.id === userId);
+  const baseAccounts =
+    !hasTarget && targetSnapshot && !targetSnapshot.isOfficial && !isFounderUser(targetSnapshot)
+      ? [...accounts, enforceRoleInvariant(targetSnapshot)]
+      : accounts;
+  const target = baseAccounts.find((a) => a.id === userId);
+  const next = baseAccounts.map((a) =>
+    a.id === userId && !a.isOfficial && !isFounderUser(a)
+      ? {
+          ...a,
+          warningMessage: cleanMsg,
+          warningAt: now,
+        }
+      : a
+  );
+  saveAccounts(next);
+  if (target) {
+    addNotification({
+      category: 'system',
+      actorHandle: caller?.handle || OFFICIAL_HANDLE,
+      actorName: 'Administração SYNQ',
+      text: `enviou um aviso para ${target.handle}: "${cleanMsg}"`,
+    });
+  }
+  void cloudAdminAction('warn_user', { targetUserId: userId, reason: cleanMsg });
+  return next;
+}
+
+export function acknowledgeAccountWarning(userId: string): AuthUser | null {
+  let updated: AuthUser | null = null;
+  const next = getAccounts().map((a) => {
+    if (a.id !== userId) return a;
+    updated = { ...a, warningMessage: undefined, warningAt: undefined };
+    return updated;
+  });
+  saveAccounts(next);
+  void cloudAcknowledgeWarning();
+  return updated;
+}
+
 function purgeUserContent(userId: string): void {
   writeJson(
     STORAGE_KEYS.POSTS,
-    getPosts().filter((p) => p.authorId !== userId)
+    getPosts()
+      .filter((p) => p.authorId !== userId)
+      .map((p) => ({
+        ...p,
+        comments: (p.comments || []).filter((c) => c.authorId !== userId),
+      }))
   );
   writeJson(
     STORAGE_KEYS.STORIES,
@@ -1679,21 +1905,22 @@ function purgeUserContent(userId: string): void {
 
 export function deleteAccountPermanently(userId: string): AuthUser[] {
   const currentAccounts = getAccounts();
+  const target = currentAccounts.find((a) => a.id === userId);
+  if (target && (target.isOfficial || isFounderUser(target))) {
+    return currentAccounts;
+  }
   const next = currentAccounts
-    .filter((a) => a.id !== userId || a.isOfficial || isFounderUser(a))
+    .filter((a) => a.id !== userId)
     .map((a) =>
       a.isOfficial
         ? { ...a, authorizedUserIds: (a.authorizedUserIds ?? []).filter((id) => id !== userId) }
         : a
     );
-  const deleted = next.length < currentAccounts.length;
   saveAccounts(next);
-  if (deleted) {
-    purgeUserContent(userId);
-    void cloudAdminAction('delete_user', { targetUserId: userId });
-    if (getCurrentUserId() === userId) {
-      setCurrentUserId(next[0]?.id ?? null);
-    }
+  purgeUserContent(userId);
+  void cloudAdminAction('delete_user', { targetUserId: userId });
+  if (getCurrentUserId() === userId) {
+    setCurrentUserId(next[0]?.id ?? null);
   }
   return next;
 }
@@ -1936,6 +2163,25 @@ export function toggleCommentLike(postId: string, commentId: string, userId: str
   return posts;
 }
 
+export function deleteComment(postId: string, commentId: string, actorId: string): Post[] {
+  const actor = getAccounts().find((a) => a.id === actorId);
+  const canModerate = canModerateCinema(actor);
+  const posts = getPosts().map((p) => {
+    if (p.id !== postId) return p;
+    const target = (p.comments || []).find((c) => c.id === commentId);
+    if (!target) return p;
+    const isAuthor = target.authorId === actorId;
+    if (!isAuthor && !canModerate) return p;
+    return {
+      ...p,
+      comments: (p.comments || []).filter((c) => c.id !== commentId),
+    };
+  });
+  writeJson(STORAGE_KEYS.POSTS, posts);
+  void cloudDeleteComment(postId, commentId);
+  return posts;
+}
+
 // Stories & Highlights (100% empty on fresh install!)
 export function getStories(): StoryItem[] {
   return readJson<StoryItem[]>(STORAGE_KEYS.STORIES, []);
@@ -2104,15 +2350,17 @@ export function createChatThread(input: {
   currentUserId: string;
   peer: AuthUser;
 }): ChatThread {
+  const dmId = makeDmChatId(input.currentUserId, input.peer.id);
+  clearChatDeletedOverride(dmId, input.currentUserId);
   const chats = getChats();
-  const existing = chats.find((c) => !c.isGroup && c.peerId === input.peer.id);
+  const existing = chats.find((c) => !c.isGroup && (c.id === dmId || c.peerId === input.peer.id));
   if (existing) return existing;
 
   const created: ChatThread = {
-    id: `thread-${Date.now()}`,
+    id: dmId,
     isGroup: false,
     ownerId: input.currentUserId,
-    participantIds: [input.currentUserId, input.peer.id],
+    participantIds: [input.currentUserId, input.peer.id].sort(),
     peerId: input.peer.id,
     peerName: input.peer.name,
     peerHandle: input.peer.handle,
@@ -2122,7 +2370,7 @@ export function createChatThread(input: {
     messages: [],
   };
   writeJson(STORAGE_KEYS.CHATS, [...chats, created]);
-  void cloudCreateDm(input.peer.id);
+  void cloudCreateDm(input.peer.id, dmId, created);
   return created;
 }
 
@@ -2133,20 +2381,22 @@ export function createGroupThread(input: {
 }): ChatThread {
   const chats = getChats();
   const title = input.title.trim() || 'Grupo Watch Party';
+  const groupId = `grp-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+  const participants = Array.from(new Set([input.currentUserId, ...input.memberIds]));
   const created: ChatThread = {
-    id: `group-${Date.now()}`,
+    id: groupId,
     isGroup: true,
     ownerId: input.currentUserId,
-    participantIds: [input.currentUserId, ...input.memberIds],
-    peerId: `group-${Date.now()}`,
+    participantIds: participants,
+    peerId: groupId,
     peerName: title,
-    peerHandle: `${input.memberIds.length + 1} membros`,
+    peerHandle: `${participants.length} membros`,
     statusText: 'Sala em Grupo',
     unread: 0,
     messages: [],
   };
   writeJson(STORAGE_KEYS.CHATS, [...chats, created]);
-  void cloudCreateGroup(title, input.memberIds);
+  void cloudCreateGroup(title, input.memberIds, groupId, created);
   return created;
 }
 
@@ -2157,6 +2407,7 @@ export function sendChatMessage(
   text: string,
   media?: PreparedMedia
 ): ChatThread[] {
+  clearChatDeletedOverride(chatId, senderId);
   const msgId = `msg-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
   const chats = getChats().map((c) => {
     if (c.id !== chatId) return c;
@@ -2190,9 +2441,10 @@ export function updateChatDetails(
 }
 
 export function deleteChatThread(chatId: string): ChatThread[] {
+  const userId = getCurrentUserId() ?? undefined;
   const chats = getChats().filter((c) => c.id !== chatId || c.isOfficial);
   writeJson(STORAGE_KEYS.CHATS, chats);
-  void cloudDeleteChat(chatId);
+  void cloudDeleteChat(chatId, userId);
   return chats;
 }
 

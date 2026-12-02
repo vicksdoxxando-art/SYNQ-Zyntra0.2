@@ -29,7 +29,7 @@ export function FollowListSheet({
   onToggleFollow,
   onRemoveFollower,
   onSelectAccount,
-  zIndexClass = 'z-[75]',
+  zIndexClass = 'z-[80]',
 }: FollowListSheetProps) {
   const [tab, setTab] = useState<'followers' | 'following'>(initialTab);
   const [query, setQuery] = useState('');

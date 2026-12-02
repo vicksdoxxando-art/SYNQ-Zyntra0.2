@@ -30,6 +30,7 @@ import { PWAInstallButton } from '@/components/PWAInstallButton';
 
 interface LoginViewProps {
   onSuccess: (user: AuthUser) => void;
+  externalNotice?: string;
 }
 
 type AuthMode = 'login' | 'register' | 'forgot';
@@ -43,7 +44,7 @@ function normalizeHandleInput(raw: string): string {
   return cleaned ? `@${cleaned}` : '';
 }
 
-export function LoginView({ onSuccess }: LoginViewProps) {
+export function LoginView({ onSuccess, externalNotice }: LoginViewProps) {
   const [mode, setMode] = useState<AuthMode>('login');
   const [name, setName] = useState('');
   const [handle, setHandle] = useState('');
@@ -236,6 +237,12 @@ export function LoginView({ onSuccess }: LoginViewProps) {
             : 'Sincronizado na nuvem entre PC, celular e APK em tempo real.'}
         </p>
 
+        {externalNotice && (
+          <div className="mt-4 rounded-2xl bg-down/15 px-4 py-3 text-xs font-medium text-down hairline">
+            {externalNotice}
+          </div>
+        )}
+
         {mode !== 'forgot' ? (
           <div className="mt-5 grid grid-cols-2 rounded-2xl bg-surface-1 p-1 hairline">
             <button
@@ -379,7 +386,7 @@ export function LoginView({ onSuccess }: LoginViewProps) {
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="voce@gmail.com"
+                  placeholder="voce@email.com"
                   autoComplete="email"
                   className="w-full rounded-xl bg-surface-1 px-4 py-3 text-sm text-text hairline outline-none focus:border-white/25"
                 />

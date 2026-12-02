@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { Camera, Check, Link2, Music2, Plus, Smile, Trash2, X } from 'lucide-react';
+import { Camera, Check, Link2, Lock, Music2, Plus, Smile, Trash2, X } from 'lucide-react';
 import {
+  DEFAULT_USER_SETTINGS,
+  isAnimatedMediaDataUrl,
+  isGhostUser,
   prepareFile,
   updateUser,
   type AuthUser,
@@ -30,10 +33,13 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
   const [avatar, setAvatar] = useState(user.avatar);
   const [banner, setBanner] = useState(user.banner);
   const [badges, setBadges] = useState<ProfileBadge[]>(user.badges);
+  const [privateAccount, setPrivateAccount] = useState(Boolean(user.settings?.privateAccount));
   const [badgeLabel, setBadgeLabel] = useState('');
   const [linkError, setLinkError] = useState('');
+  const [bannerError, setBannerError] = useState('');
   const [musicPickerOpen, setMusicPickerOpen] = useState(false);
 
+  const isGhost = isGhostUser(user);
   const avatarRef = useRef<HTMLInputElement>(null);
   const bannerRef = useRef<HTMLInputElement>(null);
   const badgeRef = useRef<HTMLInputElement>(null);
@@ -50,7 +56,9 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
       setAvatar(user.avatar);
       setBanner(user.banner);
       setBadges(user.badges);
+      setPrivateAccount(Boolean(user.settings?.privateAccount));
       setLinkError('');
+      setBannerError('');
     }
   }, [open, user]);
 
@@ -64,7 +72,27 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
   const pickBanner = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const prepared = await prepareFile(file);
+    setBannerError('');
+    const lowerName = file.name.toLowerCase();
+    const isAnimatedFile =
+      file.type === 'image/gif' ||
+      lowerName.endsWith('.gif') ||
+      file.type.startsWith('video/');
+    if (isGhost && isAnimatedFile) {
+      setBannerError(
+        'Banner animado (GIF) é exclusivo para contas cadastradas. Crie uma conta gratuita para usar.'
+      );
+      if (bannerRef.current) bannerRef.current.value = '';
+      return;
+    }
+    const prepared = await prepareFile(file, isGhost ? { stripExif: true } : undefined);
+    if (isGhost && isAnimatedMediaDataUrl(prepared.dataUrl)) {
+      setBannerError(
+        'Banner animado (GIF) é exclusivo para contas cadastradas. Crie uma conta gratuita para usar.'
+      );
+      if (bannerRef.current) bannerRef.current.value = '';
+      return;
+    }
     setBanner(prepared.dataUrl);
   };
 
@@ -116,10 +144,15 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
         text: statusText.trim(),
       },
       link: safeLink,
-      bioSong,
+      bioSong: isGhost ? undefined : bioSong,
       avatar,
-      banner,
+      banner: isGhost && isAnimatedMediaDataUrl(banner) ? user.banner : banner,
       badges,
+      settings: {
+        ...DEFAULT_USER_SETTINGS,
+        ...(user.settings ?? {}),
+        privateAccount,
+      },
     });
     if (next) onSaved(next);
     onClose();
@@ -158,9 +191,21 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
               </div>
             </div>
 
-            <input ref={bannerRef} type="file" accept="image/*" className="hidden" onChange={pickBanner} />
+            <input
+              ref={bannerRef}
+              type="file"
+              accept={isGhost ? 'image/jpeg,image/png' : 'image/*'}
+              className="hidden"
+              onChange={pickBanner}
+            />
             <input ref={avatarRef} type="file" accept="image/*" className="hidden" onChange={pickAvatar} />
           </div>
+          {isGhost && (
+            <p className="-mt-2 text-[11px] text-text-3">
+              Ghost ID: apenas capa estática (banner animado GIF exige conta cadastrada).
+            </p>
+          )}
+          {bannerError && <p className="-mt-2 text-xs text-down">{bannerError}</p>}
 
           <div className="grid grid-cols-2 gap-3">
             <div>
@@ -242,7 +287,7 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
                 <Music2 size={14} />
                 Música da Bio
               </span>
-              {bioSong && (
+              {!isGhost && bioSong && (
                 <button
                   type="button"
                   onClick={() => setBioSong(undefined)}
@@ -253,7 +298,12 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
               )}
             </div>
 
-            {bioSong ? (
+            {isGhost ? (
+              <div className="flex items-center gap-2.5 rounded-xl bg-surface-3 px-3 py-3 text-xs text-text-3">
+                <Lock size={14} className="shrink-0 text-text-3" />
+                <span>Música na Bio indisponível no Ghost ID. Crie uma conta gratuita para usar.</span>
+              </div>
+            ) : bioSong ? (
               <div className="flex items-center justify-between gap-3 rounded-xl bg-surface-3 p-2.5">
                 <div className="flex min-w-0 items-center gap-2.5">
                   <img
@@ -344,6 +394,34 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
             </div>
           </div>
 
+          {/* Private Profile Switch */}
+          <div className="flex items-center justify-between gap-3 rounded-xl bg-surface-2 p-3.5 hairline">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                <Lock size={13} className="text-up" />
+                Perfil Privado
+              </div>
+              <p className="mt-0.5 text-[11px] leading-snug text-text-3">
+                Apenas seus seguidores podem ver suas publicações, reels e stories.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={privateAccount}
+              onClick={() => setPrivateAccount((prev) => !prev)}
+              className={`relative h-6 w-11 shrink-0 rounded-full transition ${
+                privateAccount ? 'bg-up' : 'bg-surface-3'
+              }`}
+            >
+              <span
+                className={`absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-white transition-transform ${
+                  privateAccount ? 'translate-x-5' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={save}
@@ -356,7 +434,7 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
       </Sheet>
 
       <MusicPickerSheet
-        open={musicPickerOpen}
+        open={musicPickerOpen && !isGhost}
         onClose={() => setMusicPickerOpen(false)}
         onSelect={(track) => setBioSong(track)}
         title="Selecionar música da bio"

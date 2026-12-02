@@ -14,7 +14,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import type { AuthUser, Post } from '@/store';
+import { canAccessFounderDashboard, type AuthUser, type Post } from '@/store';
 import { Avatar } from '@/components/Avatar';
 import { VerifiedBadge } from '@/components/VerifiedBadge';
 import { formatCount } from '@/utils/format';
@@ -27,10 +27,12 @@ interface ReelsViewProps {
   initialReelId?: string | null;
   onToggleLike: (postId: string) => void;
   onToggleSave: (postId: string) => void;
+  onToggleFollow: (targetUserId: string) => void;
   onOpenComments: (post: Post) => void;
   onOpenComposer: () => void;
   onDeletePost: (postId: string) => void;
   onReport: (target: ReportTarget) => void;
+  onInspectAuthor?: (post: Post) => void;
 }
 
 interface ReelCardProps {
@@ -41,9 +43,11 @@ interface ReelCardProps {
   onToggleMute: () => void;
   onToggleLike: () => void;
   onToggleSave: () => void;
+  onToggleFollow: () => void;
   onOpenComments: () => void;
   onDelete: () => void;
   onReport: () => void;
+  onInspectAuthor?: () => void;
 }
 
 function ReelCard({
@@ -54,9 +58,11 @@ function ReelCard({
   onToggleMute,
   onToggleLike,
   onToggleSave,
+  onToggleFollow,
   onOpenComments,
   onDelete,
   onReport,
+  onInspectAuthor,
 }: ReelCardProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const musicAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -110,7 +116,7 @@ function ReelCard({
   const media = reel.media;
   const isLiked = reel.likedByIds.includes(user.id);
   const isSaved = reel.savedByIds.includes(user.id);
-  const canDelete = reel.authorId === user.id || user.role === 'owner';
+  const canDelete = reel.authorId === user.id || canAccessFounderDashboard(user);
 
   return (
     <div className="relative h-full w-full snap-start overflow-hidden bg-black">
@@ -180,21 +186,48 @@ function ReelCard({
 
       <div className="absolute inset-x-0 bottom-4 z-20 flex items-end justify-between gap-3 px-4">
         <div className="min-w-0 flex-1 space-y-2 pb-1">
-          <div className="flex items-center gap-2.5">
-            <Avatar name={reel.authorName} src={reel.authorAvatar} size={38} ring />
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <span className="truncate text-sm font-semibold text-white">{reel.authorName}</span>
-                <VerifiedBadge
-                  tier={reel.authorBadgeTier}
-                  verified={reel.authorVerified}
-                  isOfficial={reel.isOfficial}
-                  size={14}
-                  holderHandle={reel.authorHandle}
-                />
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={() => onInspectAuthor?.()}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onInspectAuthor?.();
+                }
+              }}
+              className="flex min-w-0 cursor-pointer items-center gap-2.5 text-left transition hover:opacity-90"
+            >
+              <Avatar name={reel.authorName} src={reel.authorAvatar} size={38} ring />
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="truncate text-sm font-semibold text-white">{reel.authorName}</span>
+                  <VerifiedBadge
+                    tier={reel.authorBadgeTier}
+                    verified={reel.authorVerified}
+                    isOfficial={reel.isOfficial}
+                    size={14}
+                    holderHandle={reel.authorHandle}
+                  />
+                </div>
+                <div className="truncate text-xs text-white/75">{reel.authorHandle}</div>
               </div>
-              <div className="truncate text-xs text-white/75">{reel.authorHandle}</div>
             </div>
+
+            {reel.authorId !== user.id && (
+              <button
+                type="button"
+                onClick={onToggleFollow}
+                className={`rounded-full px-3 py-1 text-[11px] font-semibold backdrop-blur-sm transition whitespace-nowrap shrink-0 ${
+                  user.followingList.includes(reel.authorId)
+                    ? 'bg-black/45 text-white/90 ring-1 ring-white/25 hover:bg-black/65'
+                    : 'bg-white text-black hover:bg-white/90'
+                }`}
+              >
+                {user.followingList.includes(reel.authorId) ? 'Seguindo' : 'Seguir'}
+              </button>
+            )}
           </div>
 
           {reel.caption && (
@@ -299,10 +332,12 @@ export function ReelsView({
   initialReelId,
   onToggleLike,
   onToggleSave,
+  onToggleFollow,
   onOpenComments,
   onOpenComposer,
   onDeletePost,
   onReport,
+  onInspectAuthor,
 }: ReelsViewProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -370,8 +405,10 @@ export function ReelsView({
                 onToggleMute={() => setMuted((m) => !m)}
                 onToggleLike={() => onToggleLike(reel.id)}
                 onToggleSave={() => onToggleSave(reel.id)}
+                onToggleFollow={() => onToggleFollow(reel.authorId)}
                 onOpenComments={() => onOpenComments(reel)}
                 onDelete={() => onDeletePost(reel.id)}
+                onInspectAuthor={() => onInspectAuthor?.(reel)}
                 onReport={() =>
                   onReport({
                     targetType: 'reel',

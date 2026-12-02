@@ -5,6 +5,7 @@ import {
   Ban,
   Check,
   CheckCircle2,
+  Clock,
   Download,
   Film,
   Flag,
@@ -17,6 +18,7 @@ import {
   Users,
 } from 'lucide-react';
 import {
+  banAccountPermanently,
   banSentinelaActors,
   canAccessFounderDashboard,
   createAccountFromAdmin,
@@ -35,9 +37,10 @@ import {
   setAccountSuspended,
   setBrandName,
   setUserBadgeTier,
-  switchActiveAccount,
+  setUserRole,
   switchToOfficialAccount,
   updateCommunityRequestStatus,
+  warnAccount,
   type AuthUser,
   type CommunityRequest,
   type ReportEntry,
@@ -83,6 +86,12 @@ export function OwnerPanelSheet({
   const [officialError, setOfficialError] = useState('');
   const [grantPickByOfficial, setGrantPickByOfficial] = useState<Record<string, string>>({});
   const [exportedAlertId, setExportedAlertId] = useState<string | null>(null);
+  const [adminNotice, setAdminNotice] = useState<{ text: string; isError?: boolean } | null>(null);
+  const [modDraft, setModDraft] = useState<{
+    targetId: string;
+    mode: 'warn' | 'suspend' | 'ban' | 'delete';
+    reason: string;
+  } | null>(null);
 
   // Strict Founder Lock
   if (!canAccessFounderDashboard(currentUser)) return null;
@@ -364,6 +373,21 @@ export function OwnerPanelSheet({
               </div>
             </form>
 
+            {adminNotice && (
+              <div
+                className={`flex items-center gap-1.5 rounded-xl px-3 py-2 text-[11px] font-medium ${
+                  adminNotice.isError ? 'bg-down/15 text-down' : 'bg-up/10 text-up'
+                }`}
+              >
+                {adminNotice.isError ? (
+                  <AlertTriangle size={13} className="shrink-0" />
+                ) : (
+                  <Check size={13} className="shrink-0" />
+                )}
+                <span>{adminNotice.text}</span>
+              </div>
+            )}
+
             {thirdPartyAccounts.length === 0 ? (
               <p className="py-8 text-center text-xs text-text-3">Nenhuma conta registrada ainda.</p>
             ) : (
@@ -394,28 +418,17 @@ export function OwnerPanelSheet({
                             </div>
                             <div className="truncate text-xs text-text-3">
                               {acct.handle} · {acct.isGhost ? 'ID Fantasma' : acct.role.toUpperCase()}
-                              {acct.suspended ? ' · Suspensa' : ''}
+                              {acct.banned ? ' · Banida' : acct.suspended ? ' · Suspensa' : ''}
+                              {acct.warningMessage ? ' · Aviso ativo' : ''}
                             </div>
                           </div>
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const switched = switchActiveAccount(acct.id, 'Account');
-                            if (switched) {
-                              onSwitchedAccount(switched);
-                              onRefresh();
-                            }
-                          }}
-                          className={`rounded-full px-3 py-1 text-[11px] font-semibold whitespace-nowrap shrink-0 ${
-                            isCurrent
-                              ? 'bg-up/15 text-up'
-                              : 'bg-surface-3 text-white hover:bg-white hover:text-black'
-                          }`}
-                        >
-                          {isCurrent ? 'Ativa' : 'Alternar'}
-                        </button>
+                        {isCurrent && (
+                          <span className="rounded-full bg-up/15 px-3 py-1 text-[11px] font-semibold text-up whitespace-nowrap shrink-0">
+                            Sua Conta
+                          </span>
+                        )}
                       </div>
 
                       {isFounderAccount ? (
@@ -424,58 +437,249 @@ export function OwnerPanelSheet({
                           <span>Platina · Protegida</span>
                         </div>
                       ) : (
-                        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 pt-2.5 hairline-t">
-                          <label className="flex items-center gap-1.5 text-[11px] text-text-2">
-                            <span>Selo:</span>
-                            <select
-                              value={acct.badgeTier === 'platinum' ? 'gold' : acct.badgeTier}
-                              onChange={(e) => {
-                                setUserBadgeTier(
-                                  currentUser.id,
-                                  acct.id,
-                                  e.target.value as VerificationTier
-                                );
-                                onRefresh();
-                              }}
-                              aria-label={`Nível de selo verificado para ${acct.handle}`}
-                              className="rounded-lg bg-surface-3 px-2 py-1 text-[11px] font-medium text-white outline-none hairline"
-                            >
-                              <option value="none">Nenhum</option>
-                              <option value="blue">Azul - Padrão</option>
-                              <option value="monochrome">Preto e Branco - Influenciador</option>
-                              <option value="gold">Ouro - Amigo/Parceiro</option>
-                            </select>
-                          </label>
+                        <div className="mt-3 space-y-2.5 pt-2.5 hairline-t">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <label className="flex items-center gap-1.5 text-[11px] text-text-2">
+                                <span>Selo:</span>
+                                <select
+                                  value={acct.badgeTier === 'platinum' ? 'gold' : acct.badgeTier}
+                                  onChange={(e) => {
+                                    const nextTier = e.target.value as VerificationTier;
+                                    setAdminNotice({ text: `Salvando selo de ${acct.handle}...` });
+                                    setUserBadgeTier(currentUser.id, acct.id, nextTier, {
+                                      targetSnapshot: acct,
+                                      onCloudResult: (res) => {
+                                        if (!res.ok) {
+                                          setAdminNotice({
+                                            text:
+                                              res.error ||
+                                              'Selo não salvo na nuvem. Execute supabase/schema.sql no Supabase.',
+                                            isError: true,
+                                          });
+                                        } else {
+                                          setAdminNotice({
+                                            text: `Selo de ${acct.handle} atualizado e visível para todos.`,
+                                            isError: false,
+                                          });
+                                          onRefresh();
+                                        }
+                                      },
+                                    });
+                                    onRefresh();
+                                  }}
+                                  aria-label={`Nível de selo verificado para ${acct.handle}`}
+                                  className="rounded-lg bg-surface-3 px-2 py-1 text-[11px] font-medium text-white outline-none hairline"
+                                >
+                                  <option value="none">Nenhum</option>
+                                  <option value="blue">Azul - Padrão</option>
+                                  <option value="monochrome">Preto e Branco - Influenciador</option>
+                                  <option value="gold">Ouro - Amigo/Parceiro</option>
+                                </select>
+                              </label>
 
-                          {!isCurrent && (
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setAccountSuspended(acct.id, !acct.suspended);
-                                  onRefresh();
-                                }}
-                                className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium transition ${
-                                  acct.suspended
-                                    ? 'bg-up/15 text-up hover:bg-up/25'
-                                    : 'bg-surface-3 text-text-2 hover:text-white'
-                                }`}
-                              >
-                                {acct.suspended ? <UserCheck size={12} /> : <Ban size={12} />}
-                                {acct.suspended ? 'Desbanir' : 'Suspender / Banir'}
-                              </button>
+                              <label className="flex items-center gap-1.5 text-[11px] text-text-2">
+                                <span>Cargo:</span>
+                                <select
+                                  value={acct.role === 'moderator' ? 'moderator' : 'user'}
+                                  onChange={(e) => {
+                                    const nextRole =
+                                      e.target.value === 'moderator' ? 'moderator' : 'user';
+                                    setAdminNotice({ text: `Salvando cargo de ${acct.handle}...` });
+                                    setUserRole(currentUser.id, acct.id, nextRole, {
+                                      targetSnapshot: acct,
+                                      onCloudResult: (res) => {
+                                        if (!res.ok) {
+                                          setAdminNotice({
+                                            text:
+                                              res.error ||
+                                              'Cargo não salvo na nuvem. Execute supabase/schema.sql no Supabase.',
+                                            isError: true,
+                                          });
+                                        } else {
+                                          setAdminNotice({
+                                            text: `Cargo de ${acct.handle} atualizado e sincronizado.`,
+                                            isError: false,
+                                          });
+                                          onRefresh();
+                                        }
+                                      },
+                                    });
+                                    onRefresh();
+                                  }}
+                                  aria-label={`Cargo de moderação para ${acct.handle}`}
+                                  className="rounded-lg bg-surface-3 px-2 py-1 text-[11px] font-medium text-white outline-none hairline"
+                                >
+                                  <option value="user">Usuário</option>
+                                  <option value="moderator">Moderador / Dev</option>
+                                </select>
+                              </label>
+                            </div>
 
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  deleteAccountPermanently(acct.id);
-                                  onRefresh();
-                                }}
-                                className="flex items-center gap-1 rounded-lg bg-down/15 px-2.5 py-1.5 text-[11px] font-medium text-down hover:bg-down/25"
-                              >
-                                <Trash2 size={12} />
-                                Excluir
-                              </button>
+                            {!isCurrent && (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setModDraft((prev) =>
+                                      prev?.targetId === acct.id && prev.mode === 'warn'
+                                        ? null
+                                        : { targetId: acct.id, mode: 'warn', reason: '' }
+                                    )
+                                  }
+                                  className="flex items-center gap-1 rounded-lg bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-medium text-amber-200 hover:bg-amber-500/25"
+                                >
+                                  <AlertTriangle size={12} />
+                                  Aviso
+                                </button>
+
+                                {acct.suspended && !acct.banned ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setAccountSuspended(acct.id, false);
+                                      setModDraft(null);
+                                      onRefresh();
+                                    }}
+                                    className="flex items-center gap-1 rounded-lg bg-up/15 px-2.5 py-1.5 text-[11px] font-medium text-up hover:bg-up/25"
+                                  >
+                                    <UserCheck size={12} />
+                                    Reativar
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setModDraft((prev) =>
+                                        prev?.targetId === acct.id && prev.mode === 'suspend'
+                                          ? null
+                                          : { targetId: acct.id, mode: 'suspend', reason: '' }
+                                      )
+                                    }
+                                    className="flex items-center gap-1 rounded-lg bg-surface-3 px-2.5 py-1.5 text-[11px] font-medium text-text-2 hover:text-white"
+                                  >
+                                    <Clock size={12} />
+                                    Suspender
+                                  </button>
+                                )}
+
+                                {acct.banned ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setAccountSuspended(acct.id, false);
+                                      setModDraft(null);
+                                      onRefresh();
+                                    }}
+                                    className="flex items-center gap-1 rounded-lg bg-up/15 px-2.5 py-1.5 text-[11px] font-medium text-up hover:bg-up/25"
+                                  >
+                                    <UserCheck size={12} />
+                                    Desbanir
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setModDraft((prev) =>
+                                        prev?.targetId === acct.id && prev.mode === 'ban'
+                                          ? null
+                                          : { targetId: acct.id, mode: 'ban', reason: '' }
+                                      )
+                                    }
+                                    className="flex items-center gap-1 rounded-lg bg-down/15 px-2.5 py-1.5 text-[11px] font-medium text-down hover:bg-down/25"
+                                  >
+                                    <Ban size={12} />
+                                    Banir
+                                  </button>
+                                )}
+
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setModDraft((prev) =>
+                                      prev?.targetId === acct.id && prev.mode === 'delete'
+                                        ? null
+                                        : { targetId: acct.id, mode: 'delete', reason: '' }
+                                    )
+                                  }
+                                  className="flex items-center gap-1 rounded-lg bg-down/15 px-2.5 py-1.5 text-[11px] font-medium text-down hover:bg-down/25"
+                                >
+                                  <Trash2 size={12} />
+                                  Excluir
+                                </button>
+                              </div>
+                            )}
+                          </div>
+
+                          {!isCurrent && modDraft?.targetId === acct.id && (
+                            <div className="space-y-2 rounded-xl bg-[#0B0B0D] p-2.5 hairline">
+                              {modDraft.mode === 'delete' ? (
+                                <p className="text-[11px] font-medium text-down">
+                                  Confirmar exclusão permanente de {acct.handle}?
+                                </p>
+                              ) : (
+                                <input
+                                  value={modDraft.reason}
+                                  onChange={(e) =>
+                                    setModDraft((prev) =>
+                                      prev ? { ...prev, reason: e.target.value } : null
+                                    )
+                                  }
+                                  placeholder={
+                                    modDraft.mode === 'warn'
+                                      ? 'Mensagem do aviso oficial...'
+                                      : 'Motivo (opcional)'
+                                  }
+                                  className="w-full rounded-lg bg-surface-2 px-3 py-1.5 text-xs text-white outline-none placeholder:text-text-3 hairline"
+                                />
+                              )}
+                              <div className="flex gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setModDraft(null)}
+                                  className="flex-1 rounded-lg bg-surface-2 py-1.5 text-[11px] text-text-2"
+                                >
+                                  Cancelar
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={modDraft.mode === 'warn' && !modDraft.reason.trim()}
+                                  onClick={() => {
+                                    if (modDraft.mode === 'warn') {
+                                      warnAccount(currentUser.id, acct.id, modDraft.reason.trim());
+                                    } else if (modDraft.mode === 'suspend') {
+                                      setAccountSuspended(
+                                        acct.id,
+                                        true,
+                                        modDraft.reason.trim() || 'Violação das diretrizes'
+                                      );
+                                    } else if (modDraft.mode === 'ban') {
+                                      banAccountPermanently(
+                                        currentUser.id,
+                                        acct.id,
+                                        modDraft.reason.trim() || 'Banimento permanente pela administração'
+                                      );
+                                    } else if (modDraft.mode === 'delete') {
+                                      deleteAccountPermanently(acct.id);
+                                    }
+                                    setModDraft(null);
+                                    onRefresh();
+                                  }}
+                                  className={`flex-1 rounded-lg py-1.5 text-[11px] font-bold disabled:opacity-40 ${
+                                    modDraft.mode === 'ban' || modDraft.mode === 'delete'
+                                      ? 'bg-down text-white'
+                                      : 'bg-amber-400 text-black'
+                                  }`}
+                                >
+                                  {modDraft.mode === 'warn'
+                                    ? 'Enviar Aviso'
+                                    : modDraft.mode === 'suspend'
+                                      ? 'Confirmar Suspensão'
+                                      : modDraft.mode === 'ban'
+                                        ? 'Confirmar Banimento'
+                                        : 'Confirmar Exclusão'}
+                                </button>
+                              </div>
                             </div>
                           )}
                         </div>

@@ -1,8 +1,25 @@
-import { useEffect, useState } from 'react';
-import { Ban, Eye, EyeOff, Home, Lock, LogOut, MessageCircle, TrendingUp, User } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Ban,
+  Eye,
+  EyeOff,
+  Home,
+  Lock,
+  LogOut,
+  MessageCircle,
+  Phone,
+  PhoneIncoming,
+  PhoneOff,
+  TrendingUp,
+  User,
+  Video,
+} from 'lucide-react';
 import {
   DEFAULT_CONNECTIONS,
   EMPTY_SPOTIFY_ACTIVITY,
+  acknowledgeAccountWarning,
+  buildNewUser,
   canAccessFounderDashboard,
   createChatThread,
   deletePost,
@@ -23,6 +40,8 @@ import {
   getSentinelaAlerts,
   getStarredCryptoIds,
   getStories,
+  isFounderUser,
+  isGhostUser,
   isOfficialAccountId,
   markChatRead,
   returnFromOfficialAccount,
@@ -51,10 +70,12 @@ import {
 } from '@/store';
 import { supabase } from '@/lib/supabase';
 import {
+  CloudAuthError,
   bootstrapFromCloud,
   cloudLogout,
   cloudUpdatePassword,
   connectCloudSocket,
+  onAccountDeletedByAdmin,
   restoreCloudSession,
 } from '@/services/cloudSync';
 import {
@@ -78,6 +99,8 @@ import { PhotoPostModal } from '@/components/PhotoPostModal';
 import { ReportModal, type ReportTarget } from '@/components/ReportModal';
 import { WatchPartyModal } from '@/components/WatchPartyModal';
 import { CallOverlay, type ActiveCallSession } from '@/components/CallOverlay';
+import { Avatar } from '@/components/Avatar';
+import { sendCallSignal, subscribeCallInbox } from '@/services/callSignaling';
 import { NotificationsSheet } from '@/components/NotificationsSheet';
 import { AppLockScreen } from '@/components/AppLockScreen';
 import { UserProfileSheet } from '@/components/UserProfileSheet';
@@ -143,12 +166,46 @@ export default function App() {
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
   const [activeCall, setActiveCall] = useState<ActiveCallSession | null>(null);
+  const activeCallIdRef = useRef<string | null>(null);
+  activeCallIdRef.current = activeCall?.callId ?? null;
+  const [incomingCall, setIncomingCall] = useState<{
+    callId: string;
+    fromId: string;
+    fromName: string;
+    fromAvatar?: string;
+    video: boolean;
+    chatId?: string;
+  } | null>(null);
   const [targetReelId, setTargetReelId] = useState<string | null>(null);
   const [inspectingCommentAuthorState, setInspectingCommentAuthorState] = useState<AuthUser | null>(null);
+  const [accountDeletedNotice, setAccountDeletedNotice] = useState<string>('');
+  const [navVisible, setNavVisible] = useState<boolean>(true);
+  const navTimerRef = useRef<number | null>(null);
   const [appLocked, setAppLocked] = useState<boolean>(() => {
     const initial = getCurrentUser();
     return Boolean(initial?.settings?.appLockEnabled && initial.security?.pinHash);
   });
+
+  const scheduleNavHide = (delayMs = 3000) => {
+    if (navTimerRef.current !== null) {
+      window.clearTimeout(navTimerRef.current);
+    }
+    navTimerRef.current = window.setTimeout(() => {
+      setNavVisible(false);
+    }, delayMs);
+  };
+
+  const revealNav = () => {
+    setNavVisible(true);
+    scheduleNavHide(3400);
+  };
+
+  useEffect(() => {
+    scheduleNavHide(2600);
+    return () => {
+      if (navTimerRef.current !== null) window.clearTimeout(navTimerRef.current);
+    };
+  }, []);
 
   const [recoveryOpen, setRecoveryOpen] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -168,6 +225,7 @@ export default function App() {
     roomId: string;
     title: string;
     initialVideoUrl?: string;
+    isPublicRoom?: boolean;
   }>({ open: false, roomId: 'cinema', title: 'Watch Party' });
 
   const [storyViewer, setStoryViewer] = useState<{
@@ -198,19 +256,42 @@ export default function App() {
     let syncTimer: number | null = null;
 
     const syncNow = async () => {
-      const sessionUser = await restoreCloudSession();
-      await bootstrapFromCloud();
-      if (!active) return;
-      if (sessionUser) {
-        const currentId = getCurrentUserId();
-        const preserveSwitched = Boolean(
-          getReturnOwnerId() && currentId && isOfficialAccountId(currentId)
-        );
-        upsertSyncedAccount(sessionUser, { setAsCurrent: !preserveSwitched });
+      try {
+        const sessionUser = await restoreCloudSession();
+        await bootstrapFromCloud();
+        if (!active) return;
+        if (sessionUser) {
+          const currentId = getCurrentUserId();
+          const preserveSwitched = Boolean(
+            getReturnOwnerId() && currentId && isOfficialAccountId(currentId)
+          );
+          upsertSyncedAccount(sessionUser, { setAsCurrent: !preserveSwitched });
+        }
+        refreshAll();
+      } catch (err) {
+        if (err instanceof CloudAuthError && err.code === 'ACCOUNT_DELETED') {
+          if (!active) return;
+          setCurrentUserId(null);
+          setUser(null);
+          setAccountDeletedNotice(err.message || 'Sua conta foi excluída permanentemente pela administração.');
+          refreshAll();
+        }
       }
-      refreshAll();
     };
     void syncNow();
+
+    const unsubDeleted = onAccountDeletedByAdmin((reason) => {
+      if (!active) return;
+      setOwnerPanelOpen(false);
+      setCommentPostId(null);
+      setPhotoPostId(null);
+      setInspectingCommentAuthorState(null);
+      setAppLocked(false);
+      setCurrentUserId(null);
+      setUser(null);
+      setAccountDeletedNotice(reason || 'Sua conta foi excluída permanentemente pela administração.');
+      refreshAll();
+    });
 
     const authSub = supabase?.auth.onAuthStateChange((event) => {
       if (!active) return;
@@ -233,13 +314,128 @@ export default function App() {
       }, 250);
     });
 
+    let lastFocusSyncAt = 0;
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastFocusSyncAt < 4000) return;
+      lastFocusSyncAt = now;
+      void bootstrapFromCloud().then(() => {
+        if (active) refreshAll();
+      });
+    };
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
     return () => {
       active = false;
       if (syncTimer !== null) window.clearTimeout(syncTimer);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      unsubDeleted();
       authSub?.data.subscription.unsubscribe();
       disconnect();
     };
   }, []);
+
+  // Global listener for incoming WebRTC voice / video calls
+  useEffect(() => {
+    if (!user?.id || user.suspended || user.banned) return;
+
+    const unsub = subscribeCallInbox(user.id, (sig) => {
+      if (sig.fromId === user.id) return;
+
+      if (sig.type === 'call:invite') {
+        const currentCallId = activeCallIdRef.current;
+        if (currentCallId && currentCallId !== sig.callId) {
+          void sendCallSignal(
+            { callId: sig.callId, inboxUserId: sig.fromId },
+            {
+              type: 'call:reject',
+              callId: sig.callId,
+              fromId: user.id,
+              toId: sig.fromId,
+              reason: 'busy',
+            }
+          );
+          return;
+        }
+        if (currentCallId === sig.callId) return;
+
+        setIncomingCall((prev) => {
+          if (prev?.callId === sig.callId) return prev;
+          return {
+            callId: sig.callId,
+            fromId: sig.fromId,
+            fromName: sig.fromName || 'Usuário',
+            fromAvatar: sig.fromAvatar,
+            video: Boolean(sig.video),
+            chatId: sig.chatId,
+          };
+        });
+
+        void sendCallSignal(
+          { callId: sig.callId },
+          {
+            type: 'call:ringing',
+            callId: sig.callId,
+            fromId: user.id,
+            toId: sig.fromId,
+          }
+        );
+      } else if (sig.type === 'call:end') {
+        setIncomingCall((prev) => (prev && prev.callId === sig.callId ? null : prev));
+      }
+    });
+
+    return () => {
+      unsub();
+    };
+  }, [user?.id, user?.suspended, user?.banned]);
+
+  // Subtle Web Audio chime while an incoming call modal is ringing
+  useEffect(() => {
+    if (!incomingCall || user?.settings?.soundEffects === false) return;
+    if (typeof window === 'undefined') return;
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+
+    let ctx: AudioContext | null = null;
+    try {
+      ctx = new AudioCtx();
+    } catch {
+      return;
+    }
+
+    const playChime = () => {
+      if (!ctx) return;
+      try {
+        if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined);
+        const now = ctx.currentTime;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(523.25, now);
+        osc.frequency.setValueAtTime(659.25, now + 0.14);
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.exponentialRampToValueAtTime(0.06, now + 0.04);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.45);
+      } catch {
+        // ignore audio policy failures before user interaction
+      }
+    };
+
+    playChime();
+    const interval = window.setInterval(playChime, 2400);
+    return () => {
+      window.clearInterval(interval);
+      if (ctx) void ctx.close().catch(() => undefined);
+    };
+  }, [incomingCall?.callId, user?.settings?.soundEffects]);
 
   const fetchLiveCrypto = async () => {
     setCryptoLoading(true);
@@ -476,7 +672,9 @@ export default function App() {
     return (
       <div className="min-h-dvh bg-[#0B0B0D]">
         <LoginView
+          externalNotice={accountDeletedNotice}
           onSuccess={(u) => {
+            setAccountDeletedNotice('');
             setUser(u);
             setAppLocked(Boolean(u.settings?.appLockEnabled && u.security?.pinHash));
             refreshAll();
@@ -518,15 +716,21 @@ export default function App() {
   ) : null;
 
   // Suspended / Banned Account Screen (Zero admin triggers exposed here)
-  if (user.suspended) {
+  if (user.suspended || user.banned) {
+    const isBanned = Boolean(user.banned);
     return (
       <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col items-center justify-center bg-[#0B0B0D] px-6 text-center text-text">
         <div className="flex h-16 w-16 items-center justify-center rounded-full bg-down/15 text-down">
           <Ban size={28} />
         </div>
-        <h1 className="mt-4 text-xl font-bold text-white">Conta Suspensa</h1>
+        <h1 className="mt-4 text-xl font-bold text-white">
+          {isBanned ? 'Conta Banida Permanentemente' : 'Conta Suspensa'}
+        </h1>
         <p className="mt-2 text-sm text-text-2">
-          {user.handle} foi suspensa pela administração do {getBrandName()}.
+          {user.handle}{' '}
+          {isBanned
+            ? `foi banida da plataforma ${getBrandName()}.`
+            : `foi suspensa temporariamente pela administração do ${getBrandName()}.`}
         </p>
         {user.suspendedReason && (
           <p className="mt-2 rounded-xl bg-surface-1 px-4 py-2 text-xs text-text-3 hairline">
@@ -547,7 +751,22 @@ export default function App() {
     );
   }
 
-  const reels = posts.filter((p) => p.kind === 'reel' || p.media?.kind === 'video');
+  const accountLookup = new Map(accounts.map((a) => [a.id, a]));
+  const founderSeeAll = canAccessFounderDashboard(user);
+  const reels = posts.filter((p) => {
+    if (p.kind !== 'reel' && p.media?.kind !== 'video') return false;
+    const author = accountLookup.get(p.authorId);
+    if ((author?.suspended || author?.banned) && !founderSeeAll) return false;
+    if (
+      author?.settings?.privateAccount &&
+      p.authorId !== user.id &&
+      !user.followingList.includes(p.authorId) &&
+      !isFounderUser(user)
+    ) {
+      return false;
+    }
+    return true;
+  });
   const commentPost = posts.find((p) => p.id === commentPostId) ?? null;
   const photoPost = posts.find((p) => p.id === photoPostId) ?? null;
   const inspectingCommentAuthor = inspectingCommentAuthorState
@@ -597,7 +816,12 @@ export default function App() {
   return (
     <div className="min-h-dvh bg-[#070709] text-text">
       <div className="relative mx-auto min-h-dvh w-full max-w-md bg-[#0B0B0D] sm:border-x sm:border-white/[0.06]">
-        <main className="min-h-dvh">
+        <main
+          className="min-h-dvh"
+          onPointerDown={() => {
+            if (navVisible) setNavVisible(false);
+          }}
+        >
           {tab === 'feed' && (
             <FeedView
               user={user}
@@ -629,6 +853,7 @@ export default function App() {
                 setStoryViewer({ open: true, items, index, title, highlightId: null })
               }
               onOpenReel={handleOpenReel}
+              onAccountsChanged={refreshAll}
             />
           )}
 
@@ -639,6 +864,7 @@ export default function App() {
               initialReelId={targetReelId}
               onToggleLike={handleToggleLike}
               onToggleSave={handleToggleSave}
+              onToggleFollow={handleToggleFollow}
               onOpenComments={(p) => setCommentPostId(p.id)}
               onOpenComposer={() => {
                 setComposerKind('reel');
@@ -646,6 +872,23 @@ export default function App() {
               }}
               onDeletePost={handleDeletePost}
               onReport={(target) => setReportTarget(target)}
+              onInspectAuthor={(post) => {
+                const found = accounts.find((a) => a.id === post.authorId);
+                if (found) {
+                  setInspectingCommentAuthorState(found);
+                  return;
+                }
+                const fallback = buildNewUser({
+                  id: post.authorId,
+                  name: post.authorName,
+                  handle: post.authorHandle,
+                  isOfficial: post.isOfficial,
+                });
+                fallback.avatar = post.authorAvatar;
+                fallback.verified = Boolean(post.authorVerified);
+                fallback.badgeTier = post.authorBadgeTier ?? (post.authorVerified ? 'blue' : 'none');
+                setInspectingCommentAuthorState(fallback);
+              }}
             />
           )}
 
@@ -659,12 +902,17 @@ export default function App() {
               onSendMessage={handleSendChat}
               onMarkRead={handleMarkChatRead}
               onStartCall={(call) => setActiveCall(call)}
-              onOpenWatchParty={(roomId, title, initialVideoUrl) =>
-                setWatchParty({ open: true, roomId, title, initialVideoUrl })
-              }
+              onOpenWatchParty={(roomId, title, initialVideoUrl, isPublicRoom) => {
+                if (isGhostUser(user)) return;
+                setWatchParty({ open: true, roomId, title, initialVideoUrl, isPublicRoom });
+              }}
               onChatsChanged={refreshAll}
               onRequestsChanged={refreshAll}
               onReport={(target) => setReportTarget(target)}
+              onInspectAccount={(acct) => setInspectingCommentAuthorState(acct)}
+              onThreadActiveChange={(active) => {
+                if (active) setNavVisible(false);
+              }}
               initialChatId={activeChatId}
             />
           )}
@@ -691,7 +939,10 @@ export default function App() {
               onEditProfile={() => setEditProfileOpen(true)}
               onOpenOwnerPanel={() => setOwnerPanelOpen(true)}
               onOpenConnections={() => setConnectionsOpen(true)}
-              onOpenBioMusicPicker={() => setBioMusicPickerOpen(true)}
+              onOpenBioMusicPicker={() => {
+                if (isGhostUser(user)) return;
+                setBioMusicPickerOpen(true);
+              }}
               onReturnPersonalOwner={() => {
                 const owner = returnFromOfficialAccount();
                 if (owner) {
@@ -730,27 +981,53 @@ export default function App() {
           )}
         </main>
 
-        {/* Fixed Bottom Navigation Bar */}
+        {/* Auto-hiding Digital Bottom Navigation Bar */}
+        {!navVisible && (
+          <button
+            type="button"
+            onClick={revealNav}
+            aria-label="Mostrar abas de navegação"
+            className="fixed bottom-0 left-1/2 z-40 flex h-5 w-full max-w-md -translate-x-1/2 items-center justify-center bg-gradient-to-t from-[#0B0B0D]/85 to-transparent transition"
+          >
+            <span className="flex items-center gap-1.5">
+              <span className="h-1 w-16 rounded-full bg-white/40 transition-all hover:w-20 hover:bg-white/75" />
+              {unreadTotal > 0 && <span className="h-1.5 w-1.5 rounded-full bg-up" />}
+            </span>
+          </button>
+        )}
+
         <nav
           aria-label="Navegação principal"
-          className="fixed bottom-0 left-1/2 z-40 grid h-16 w-full max-w-md -translate-x-1/2 grid-cols-5 items-center bg-[#0B0B0D]/95 px-2 backdrop-blur-lg hairline-t"
+          onMouseEnter={() => scheduleNavHide(4000)}
+          onTouchStart={() => scheduleNavHide(4000)}
+          className={`fixed bottom-0 left-1/2 z-40 grid h-14 w-full max-w-md -translate-x-1/2 grid-cols-5 items-center bg-[#0B0B0D]/95 px-2 backdrop-blur-lg hairline-t transition-all duration-200 ease-out ${
+            navVisible
+              ? 'translate-y-0 opacity-100'
+              : 'pointer-events-none translate-y-full opacity-0'
+          }`}
         >
           <button
-            onClick={() => setTab('feed')}
-            className={`flex min-h-[44px] flex-col items-center justify-center gap-1 transition whitespace-nowrap shrink-0 ${
+            type="button"
+            onClick={() => {
+              setTab('feed');
+              scheduleNavHide(650);
+            }}
+            className={`flex min-h-[42px] flex-col items-center justify-center gap-0.5 transition whitespace-nowrap shrink-0 ${
               tab === 'feed' ? 'text-white' : 'text-text-3 hover:text-text-2'
             }`}
           >
-            <Home size={20} strokeWidth={tab === 'feed' ? 2.2 : 1.75} />
+            <Home size={19} strokeWidth={tab === 'feed' ? 2.2 : 1.75} />
             <span className="text-[10px] font-medium">Feed</span>
           </button>
 
           <button
+            type="button"
             onClick={() => {
               setTargetReelId(null);
               setTab('reels');
+              scheduleNavHide(650);
             }}
-            className={`flex min-h-[44px] flex-col items-center justify-center gap-1 transition whitespace-nowrap shrink-0 ${
+            className={`flex min-h-[42px] flex-col items-center justify-center gap-0.5 transition whitespace-nowrap shrink-0 ${
               tab === 'reels' ? 'text-white' : 'text-text-3 hover:text-text-2'
             }`}
           >
@@ -759,13 +1036,17 @@ export default function App() {
           </button>
 
           <button
-            onClick={() => setTab('chat')}
-            className={`relative flex min-h-[44px] flex-col items-center justify-center gap-1 transition whitespace-nowrap shrink-0 ${
+            type="button"
+            onClick={() => {
+              setTab('chat');
+              scheduleNavHide(650);
+            }}
+            className={`relative flex min-h-[42px] flex-col items-center justify-center gap-0.5 transition whitespace-nowrap shrink-0 ${
               tab === 'chat' ? 'text-white' : 'text-text-3 hover:text-text-2'
             }`}
           >
             <div className="relative">
-              <MessageCircle size={20} strokeWidth={tab === 'chat' ? 2.2 : 1.75} />
+              <MessageCircle size={19} strokeWidth={tab === 'chat' ? 2.2 : 1.75} />
               {unreadTotal > 0 && (
                 <span className="absolute -right-2 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-white px-1 text-[9px] font-bold text-black tabular-nums">
                   {unreadTotal}
@@ -776,22 +1057,30 @@ export default function App() {
           </button>
 
           <button
-            onClick={() => setTab('crypto')}
-            className={`flex min-h-[44px] flex-col items-center justify-center gap-1 transition whitespace-nowrap shrink-0 ${
+            type="button"
+            onClick={() => {
+              setTab('crypto');
+              scheduleNavHide(650);
+            }}
+            className={`flex min-h-[42px] flex-col items-center justify-center gap-0.5 transition whitespace-nowrap shrink-0 ${
               tab === 'crypto' ? 'text-white' : 'text-text-3 hover:text-text-2'
             }`}
           >
-            <TrendingUp size={20} strokeWidth={tab === 'crypto' ? 2.2 : 1.75} />
+            <TrendingUp size={19} strokeWidth={tab === 'crypto' ? 2.2 : 1.75} />
             <span className="text-[10px] font-medium">Cripto</span>
           </button>
 
           <button
-            onClick={() => setTab('profile')}
-            className={`flex min-h-[44px] flex-col items-center justify-center gap-1 transition whitespace-nowrap shrink-0 ${
+            type="button"
+            onClick={() => {
+              setTab('profile');
+              scheduleNavHide(650);
+            }}
+            className={`flex min-h-[42px] flex-col items-center justify-center gap-0.5 transition whitespace-nowrap shrink-0 ${
               tab === 'profile' ? 'text-white' : 'text-text-3 hover:text-text-2'
             }`}
           >
-            <User size={20} strokeWidth={tab === 'profile' ? 2.2 : 1.75} />
+            <User size={19} strokeWidth={tab === 'profile' ? 2.2 : 1.75} />
             <span className="text-[10px] font-medium">Perfil</span>
           </button>
         </nav>
@@ -815,9 +1104,27 @@ export default function App() {
           onClose={() => setPhotoPostId(null)}
           onToggleLike={handleToggleLike}
           onToggleSave={handleToggleSave}
+          onToggleFollow={handleToggleFollow}
           onOpenComments={(p) => setCommentPostId(p.id)}
           onDeletePost={handleDeletePost}
           onReport={(target) => setReportTarget(target)}
+          onInspectAuthor={(post) => {
+            const found = accounts.find((a) => a.id === post.authorId);
+            if (found) {
+              setInspectingCommentAuthorState(found);
+              return;
+            }
+            const fallback = buildNewUser({
+              id: post.authorId,
+              name: post.authorName,
+              handle: post.authorHandle,
+              isOfficial: post.isOfficial,
+            });
+            fallback.avatar = post.authorAvatar;
+            fallback.verified = Boolean(post.authorVerified);
+            fallback.badgeTier = post.authorBadgeTier ?? (post.authorVerified ? 'blue' : 'none');
+            setInspectingCommentAuthorState(fallback);
+          }}
         />
 
         <CommentSheet
@@ -842,6 +1149,7 @@ export default function App() {
             setInspectingCommentAuthorState(null);
             setCommentPostId(null);
             setPhotoPostId(null);
+            setStoryViewer((s) => ({ ...s, open: false }));
             const thread = createChatThread({ currentUserId: user.id, peer });
             refreshAll();
             setActiveChatId(thread.id);
@@ -850,16 +1158,19 @@ export default function App() {
           onOpenPhotoPost={(p) => {
             setInspectingCommentAuthorState(null);
             setCommentPostId(null);
+            setStoryViewer((s) => ({ ...s, open: false }));
             setPhotoPostId(p.id);
           }}
           onOpenReel={(id) => {
             setInspectingCommentAuthorState(null);
             setCommentPostId(null);
             setPhotoPostId(null);
+            setStoryViewer((s) => ({ ...s, open: false }));
             handleOpenReel(id);
           }}
           onSelectAccount={(acct) => setInspectingCommentAuthorState(acct)}
-          zIndexClass="z-[70]"
+          onModerationChanged={refreshAll}
+          zIndexClass="z-[75]"
         />
 
         <EditProfileSheet
@@ -877,10 +1188,11 @@ export default function App() {
         />
 
         <MusicPickerSheet
-          open={bioMusicPickerOpen}
+          open={bioMusicPickerOpen && !isGhostUser(user)}
           onClose={() => setBioMusicPickerOpen(false)}
           title="Música da Bio (Pesquisar músicas)"
           onSelect={(track) => {
+            if (isGhostUser(user)) return;
             updateUser(user.id, { bioSong: track });
             refreshAll();
           }}
@@ -918,6 +1230,22 @@ export default function App() {
             refreshAll();
           }}
           onReport={(target) => setReportTarget(target)}
+          onInspectAuthor={(story) => {
+            const found = accounts.find((a) => a.id === story.authorId);
+            if (found) {
+              setInspectingCommentAuthorState(found);
+              return;
+            }
+            const fallback = buildNewUser({
+              id: story.authorId,
+              name: story.authorName,
+              handle: story.authorHandle,
+            });
+            fallback.avatar = story.authorAvatar;
+            fallback.verified = Boolean(story.authorVerified);
+            fallback.badgeTier = story.authorBadgeTier ?? (story.authorVerified ? 'blue' : 'none');
+            setInspectingCommentAuthorState(fallback);
+          }}
         />
 
         <QrShareModal
@@ -942,25 +1270,127 @@ export default function App() {
         />
 
         <WatchPartyModal
-          open={watchParty.open}
+          open={watchParty.open && !isGhostUser(user)}
           roomId={watchParty.roomId}
           roomTitle={watchParty.title}
           initialVideoUrl={watchParty.initialVideoUrl}
+          isPublicRoom={watchParty.isPublicRoom}
           user={user}
-          participants={accounts
-            .filter((a) => !a.suspended && !a.isOfficial)
-            .slice(0, 4)
-            .map((a) => ({
-              id: a.id,
-              name: a.name,
-              handle: a.handle,
-              avatar: a.avatar,
-            }))}
+          participants={(() => {
+            const roomChat = chats.find((c) => c.id === watchParty.roomId);
+            if (roomChat && roomChat.participantIds.length > 0) {
+              return roomChat.participantIds
+                .map((pid) => accounts.find((a) => a.id === pid))
+                .filter((a): a is AuthUser => Boolean(a && !a.suspended))
+                .map((a) => ({
+                  id: a.id,
+                  name: a.name,
+                  handle: a.handle,
+                  avatar: a.avatar,
+                }));
+            }
+            return accounts
+              .filter((a) => !a.suspended && !a.isOfficial)
+              .slice(0, 6)
+              .map((a) => ({
+                id: a.id,
+                name: a.name,
+                handle: a.handle,
+                avatar: a.avatar,
+              }));
+          })()}
           onSentinelaTriggered={refreshAll}
           onClose={() => setWatchParty((w) => ({ ...w, open: false }))}
         />
 
         <CallOverlay call={activeCall} onEnd={() => setActiveCall(null)} />
+
+        {incomingCall && !activeCall && (
+          <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/80 px-5 backdrop-blur-md">
+            <div className="w-full max-w-sm rounded-3xl bg-[#131317] p-6 text-center shadow-2xl hairline">
+              <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-full ring-2 ring-up/50">
+                <Avatar name={incomingCall.fromName} src={incomingCall.fromAvatar} size={76} />
+              </div>
+              <div className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-up/15 px-3 py-1 text-[11px] font-semibold text-up">
+                <PhoneIncoming size={12} />
+                {incomingCall.video ? 'Chamada de Vídeo Recebida' : 'Chamada de Voz Recebida'}
+              </div>
+              <h3 className="mt-2.5 text-lg font-bold text-white">{incomingCall.fromName}</h3>
+              <p className="mt-1 text-xs text-text-3">Conectando em tempo real…</p>
+
+              <div className="mt-6 flex items-center justify-center gap-4">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const pending = incomingCall;
+                    setIncomingCall(null);
+                    void sendCallSignal(
+                      { callId: pending.callId, inboxUserId: pending.fromId },
+                      {
+                        type: 'call:reject',
+                        callId: pending.callId,
+                        fromId: user.id,
+                        toId: pending.fromId,
+                      }
+                    );
+                  }}
+                  className="flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-full bg-down px-4 text-sm font-semibold text-white transition active:scale-95"
+                >
+                  <PhoneOff size={18} />
+                  Recusar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const pending = incomingCall;
+                    setIncomingCall(null);
+                    setActiveCall({
+                      callId: pending.callId,
+                      currentUserId: user.id,
+                      currentUserName: user.name,
+                      currentUserAvatar: user.avatar,
+                      peerId: pending.fromId,
+                      peerName: pending.fromName,
+                      peerAvatar: pending.fromAvatar,
+                      video: pending.video,
+                      direction: 'incoming',
+                      chatId: pending.chatId,
+                    });
+                  }}
+                  className="flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-full bg-up px-4 text-sm font-semibold text-black transition active:scale-95"
+                >
+                  {incomingCall.video ? <Video size={18} /> : <Phone size={18} />}
+                  Atender
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {user.warningMessage && (
+          <div className="fixed inset-0 z-[85] flex items-center justify-center bg-black/80 px-5 backdrop-blur-md">
+            <div className="w-full max-w-sm rounded-3xl bg-[#131317] p-6 text-center shadow-2xl hairline">
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-amber-500/15 text-amber-300">
+                <AlertTriangle size={26} />
+              </div>
+              <h3 className="mt-4 text-lg font-bold text-white">Aviso da Administração</h3>
+              <p className="mt-2 rounded-2xl bg-surface-1 px-4 py-3 text-sm leading-relaxed text-text-2 hairline">
+                {user.warningMessage}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  const updated = acknowledgeAccountWarning(user.id);
+                  if (updated) setUser(updated);
+                  refreshAll();
+                }}
+                className="mt-5 flex min-h-[44px] w-full items-center justify-center rounded-full bg-white text-sm font-semibold text-black transition active:scale-[0.98]"
+              >
+                Entendi e Ciente
+              </button>
+            </div>
+          </div>
+        )}
 
         {ownerPanelEl}
         {recoveryModalEl}

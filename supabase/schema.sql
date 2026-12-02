@@ -18,6 +18,11 @@ create table if not exists public.profiles (
   is_founder boolean not null default false,
   badge_tier text not null default 'none',
   role text not null default 'user',
+  suspended boolean not null default false,
+  suspended_reason text,
+  banned boolean not null default false,
+  warning_message text,
+  warning_at timestamptz,
   followers_list jsonb not null default '[]'::jsonb,
   following_list jsonb not null default '[]'::jsonb,
   connections jsonb not null default '[]'::jsonb,
@@ -28,6 +33,11 @@ create table if not exists public.profiles (
   created_at timestamptz not null default now()
 );
 
+alter table public.profiles add column if not exists suspended boolean not null default false;
+alter table public.profiles add column if not exists suspended_reason text;
+alter table public.profiles add column if not exists banned boolean not null default false;
+alter table public.profiles add column if not exists warning_message text;
+alter table public.profiles add column if not exists warning_at timestamptz;
 alter table public.profiles add column if not exists connections jsonb not null default '[]'::jsonb;
 alter table public.profiles add column if not exists spotify_activity jsonb;
 alter table public.profiles add column if not exists status_bubble jsonb;
@@ -36,7 +46,30 @@ alter table public.profiles add column if not exists bio_song jsonb;
 create index if not exists idx_profiles_username on public.profiles (lower(username));
 create index if not exists idx_profiles_email on public.profiles (lower(email));
 
--- Regra Fixa do Fundador: Trigger embutido no banco de dados
+-- Registro de contas banidas ou excluídas permanentemente (impede recriação automática ao atualizar página)
+create table if not exists public.account_bans (
+  id uuid primary key,
+  email text,
+  action_type text not null default 'banned' check (action_type in ('banned', 'deleted')),
+  reason text,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_account_bans_email on public.account_bans (lower(email));
+
+alter table public.account_bans enable row level security;
+
+drop policy if exists "Bloqueio visível ao próprio usuário ou Fundador" on public.account_bans;
+create policy "Bloqueio visível ao próprio usuário ou Fundador"
+on public.account_bans for select
+using (
+  auth.uid() = id
+  or exists (
+    select 1 from public.profiles p where p.id = auth.uid() and p.is_founder = true
+  )
+);
+
+-- Regra Fixa do Fundador + Proteção de Campos de Moderação
 create or replace function public.enforce_founder_profile()
 returns trigger
 language plpgsql
@@ -45,6 +78,16 @@ set search_path = public
 as $$
 declare
   founder_mail constant text := 'vandalizmu@gmail.com';
+  jwt_email text := lower(trim(coalesce(auth.jwt() ->> 'email', '')));
+  bypass_mod boolean :=
+    coalesce(current_setting('app.bypass_moderation', true), '') = 'on'
+    or coalesce(auth.role(), '') = 'service_role'
+    or jwt_email = founder_mail
+    or exists (
+      select 1 from public.profiles fp
+      where fp.id = auth.uid()
+        and (fp.is_founder = true or lower(trim(coalesce(fp.email, ''))) = founder_mail)
+    );
 begin
   if tg_op = 'DELETE' then
     if lower(trim(coalesce(old.email, ''))) = founder_mail or old.is_founder = true then
@@ -59,6 +102,9 @@ begin
     new.is_verified := true;
     new.badge_tier := 'platinum';
     new.role := 'owner';
+    new.suspended := false;
+    new.banned := false;
+    new.suspended_reason := null;
     return new;
   end if;
 
@@ -68,13 +114,28 @@ begin
     new.is_verified := true;
     new.badge_tier := 'platinum';
     new.role := 'owner';
+    new.suspended := false;
+    new.banned := false;
+    new.suspended_reason := null;
   else
     new.is_founder := false;
     if new.badge_tier = 'platinum' and new.role <> 'official' then
       new.badge_tier := 'gold';
     end if;
-    if new.role = 'owner' then
+    if new.role not in ('user', 'moderator', 'official') then
       new.role := 'user';
+    end if;
+
+    -- Usuários comuns não podem auto-remover suspensão/banimento ou alterar próprios selos/cargos via REST
+    if tg_op = 'UPDATE' and not bypass_mod then
+      new.suspended := old.suspended;
+      new.banned := old.banned;
+      new.suspended_reason := old.suspended_reason;
+      new.warning_message := old.warning_message;
+      new.warning_at := old.warning_at;
+      new.role := old.role;
+      new.badge_tier := old.badge_tier;
+      new.is_verified := old.is_verified;
     end if;
   end if;
 
@@ -105,11 +166,25 @@ declare
   short_id text;
   is_founder_acc boolean;
   is_anon boolean;
+  prior_ban record;
 begin
   clean_email := nullif(lower(trim(coalesce(new.email, ''))), '');
   short_id := left(replace(new.id::text, '-', ''), 6);
   is_anon := coalesce(new.is_anonymous, false) or clean_email is null;
   is_founder_acc := coalesce(clean_email, '') = 'vandalizmu@gmail.com';
+
+  if not is_founder_acc then
+    select action_type, reason
+      into prior_ban
+    from public.account_bans b
+    where b.id = new.id
+       or (clean_email is not null and lower(b.email) = clean_email)
+    limit 1;
+
+    if prior_ban.action_type = 'deleted' then
+      raise exception 'Esta conta ou e-mail foi excluída permanentemente pela administração.';
+    end if;
+  end if;
 
   raw_handle := coalesce(
     nullif(trim(new.raw_user_meta_data->>'username'), ''),
@@ -129,7 +204,8 @@ begin
   end if;
 
   insert into public.profiles (
-    id, email, username, display_name, avatar_url, bio, is_verified, is_founder, badge_tier, role
+    id, email, username, display_name, avatar_url, bio, is_verified, is_founder, badge_tier, role,
+    suspended, banned, suspended_reason
   )
   values (
     new.id,
@@ -144,7 +220,10 @@ begin
     is_founder_acc,
     is_founder_acc,
     case when is_founder_acc then 'platinum' else 'none' end,
-    case when is_founder_acc then 'owner' else 'user' end
+    case when is_founder_acc then 'owner' else 'user' end,
+    (not is_founder_acc and prior_ban.action_type = 'banned'),
+    (not is_founder_acc and prior_ban.action_type = 'banned'),
+    case when (not is_founder_acc and prior_ban.action_type = 'banned') then coalesce(prior_ban.reason, 'Conta banida permanentemente.') else null end
   )
   on conflict (id) do update
     set email = coalesce(excluded.email, public.profiles.email),
@@ -184,6 +263,26 @@ with check (
   )
 );
 
+drop policy if exists "Fundador atualiza perfis" on public.profiles;
+create policy "Fundador atualiza perfis"
+on public.profiles for update
+using (
+  lower(trim(coalesce(auth.jwt() ->> 'email', ''))) = 'vandalizmu@gmail.com'
+  or exists (
+    select 1 from public.profiles fp
+    where fp.id = auth.uid()
+      and (fp.is_founder = true or lower(trim(coalesce(fp.email, ''))) = 'vandalizmu@gmail.com')
+  )
+)
+with check (
+  lower(trim(coalesce(auth.jwt() ->> 'email', ''))) = 'vandalizmu@gmail.com'
+  or exists (
+    select 1 from public.profiles fp
+    where fp.id = auth.uid()
+      and (fp.is_founder = true or lower(trim(coalesce(fp.email, ''))) = 'vandalizmu@gmail.com')
+  )
+);
+
 drop policy if exists "Bloqueia exclusão da conta Fundador" on public.profiles;
 create policy "Bloqueia exclusão da conta Fundador"
 on public.profiles for delete
@@ -192,6 +291,229 @@ using (
   and lower(coalesce(email, '')) <> 'vandalizmu@gmail.com'
   and is_founder = false
 );
+
+-- RPCs administrativos exclusivos do Fundador (selos, cargos, avisos, suspensão, banimento e exclusão)
+create or replace function public.admin_set_badge_tier(target_user_id uuid, new_tier text)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  caller_is_founder boolean;
+  safe_tier text;
+begin
+  select (
+    lower(trim(coalesce(auth.jwt() ->> 'email', ''))) = 'vandalizmu@gmail.com'
+    or exists (
+      select 1 from public.profiles p
+      where p.id = auth.uid()
+        and (p.is_founder = true or lower(trim(coalesce(p.email, ''))) = 'vandalizmu@gmail.com')
+    )
+  ) into caller_is_founder;
+
+  if not coalesce(caller_is_founder, false) then
+    raise exception 'Acesso restrito ao Fundador.';
+  end if;
+
+  safe_tier := case
+    when new_tier in ('none', 'blue', 'monochrome', 'gold') then new_tier
+    when new_tier = 'platinum' then 'gold'
+    else 'none'
+  end;
+
+  perform set_config('app.bypass_moderation', 'on', true);
+
+  update public.profiles
+  set badge_tier = safe_tier,
+      is_verified = (safe_tier <> 'none')
+  where id = target_user_id
+    and coalesce(is_founder, false) = false;
+end;
+$$;
+
+grant execute on function public.admin_set_badge_tier(uuid, text) to authenticated;
+
+create or replace function public.admin_set_user_role(target_user_id uuid, new_role text)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  caller_is_founder boolean;
+  safe_role text;
+begin
+  select (
+    lower(trim(coalesce(auth.jwt() ->> 'email', ''))) = 'vandalizmu@gmail.com'
+    or exists (
+      select 1 from public.profiles p
+      where p.id = auth.uid()
+        and (p.is_founder = true or lower(trim(coalesce(p.email, ''))) = 'vandalizmu@gmail.com')
+    )
+  ) into caller_is_founder;
+
+  if not coalesce(caller_is_founder, false) then
+    raise exception 'Acesso restrito ao Fundador.';
+  end if;
+
+  safe_role := case
+    when new_role in ('user', 'moderator') then new_role
+    else 'user'
+  end;
+
+  perform set_config('app.bypass_moderation', 'on', true);
+
+  update public.profiles
+  set role = safe_role
+  where id = target_user_id
+    and coalesce(is_founder, false) = false;
+end;
+$$;
+
+grant execute on function public.admin_set_user_role(uuid, text) to authenticated;
+
+create or replace function public.admin_moderate_user(
+  target_user_id uuid,
+  action_type text,
+  reason text default ''
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  caller_is_founder boolean;
+  target_email text;
+  target_founder boolean;
+  clean_reason text;
+begin
+  select (
+    lower(trim(coalesce(auth.jwt() ->> 'email', ''))) = 'vandalizmu@gmail.com'
+    or exists (
+      select 1 from public.profiles p
+      where p.id = auth.uid()
+        and (p.is_founder = true or lower(trim(coalesce(p.email, ''))) = 'vandalizmu@gmail.com')
+    )
+  ) into caller_is_founder;
+
+  if not coalesce(caller_is_founder, false) then
+    raise exception 'Acesso restrito ao Fundador.';
+  end if;
+
+  select p.email, coalesce(p.is_founder, false)
+    into target_email, target_founder
+  from public.profiles p
+  where p.id = target_user_id;
+
+  if target_founder or lower(trim(coalesce(target_email, ''))) = 'vandalizmu@gmail.com' then
+    raise exception 'A conta Fundador é protegida.';
+  end if;
+
+  clean_reason := nullif(trim(coalesce(reason, '')), '');
+  perform set_config('app.bypass_moderation', 'on', true);
+
+  if action_type = 'suspend' then
+    update public.profiles
+    set suspended = true,
+        banned = false,
+        suspended_reason = coalesce(clean_reason, 'Conta suspensa pela administração.')
+    where id = target_user_id and is_founder = false;
+
+  elsif action_type = 'ban' then
+    update public.profiles
+    set suspended = true,
+        banned = true,
+        suspended_reason = coalesce(clean_reason, 'Conta banida permanentemente pelo Fundador.')
+    where id = target_user_id and is_founder = false;
+
+    insert into public.account_bans (id, email, action_type, reason)
+    values (
+      target_user_id,
+      target_email,
+      'banned',
+      coalesce(clean_reason, 'Conta banida permanentemente pelo Fundador.')
+    )
+    on conflict (id) do update
+      set email = coalesce(excluded.email, public.account_bans.email),
+          action_type = 'banned',
+          reason = excluded.reason,
+          created_at = now();
+
+  elsif action_type in ('unsuspend', 'unban') then
+    update public.profiles
+    set suspended = false,
+        banned = false,
+        suspended_reason = null
+    where id = target_user_id and is_founder = false;
+
+    delete from public.account_bans where id = target_user_id;
+
+  elsif action_type = 'warn' then
+    update public.profiles
+    set warning_message = coalesce(clean_reason, 'Aviso oficial da administração SYNQ.'),
+        warning_at = now()
+    where id = target_user_id and is_founder = false;
+
+  elsif action_type = 'delete' then
+    insert into public.account_bans (id, email, action_type, reason)
+    values (
+      target_user_id,
+      target_email,
+      'deleted',
+      coalesce(clean_reason, 'Conta excluída permanentemente pelo Fundador.')
+    )
+    on conflict (id) do update
+      set email = coalesce(excluded.email, public.account_bans.email),
+          action_type = 'deleted',
+          reason = excluded.reason,
+          created_at = now();
+
+    delete from public.comments where author_id = target_user_id;
+    delete from public.likes where user_id = target_user_id;
+    delete from public.follows where follower_id = target_user_id or following_id = target_user_id;
+    delete from public.stories where author_id = target_user_id;
+    delete from public.chat_notes where user_id = target_user_id;
+    delete from public.posts where author_id = target_user_id;
+    delete from public.chat_messages where sender_id = target_user_id;
+    delete from public.chats
+    where is_group = false
+      and is_official = false
+      and participant_ids ? target_user_id::text;
+
+    delete from public.profiles where id = target_user_id and is_founder = false;
+
+    begin
+      delete from auth.users where id = target_user_id;
+    exception
+      when others then null;
+    end;
+  else
+    raise exception 'Ação de moderação desconhecida: %', action_type;
+  end if;
+end;
+$$;
+
+create or replace function public.acknowledge_my_warning()
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  perform set_config('app.bypass_moderation', 'on', true);
+  update public.profiles
+  set warning_message = null,
+      warning_at = null
+  where id = auth.uid();
+end;
+$$;
+
+grant execute on function public.admin_set_badge_tier(uuid, text) to authenticated;
+grant execute on function public.admin_set_user_role(uuid, text) to authenticated;
+grant execute on function public.admin_moderate_user(uuid, text, text) to authenticated;
+grant execute on function public.acknowledge_my_warning() to authenticated;
 
 -- 2. Tabelas POSTS, LIKES e COMMENTS
 create table if not exists public.posts (
@@ -406,10 +728,39 @@ drop policy if exists "Usuários criam chats" on public.chats;
 create policy "Usuários criam chats" on public.chats for insert with check (auth.uid() is not null);
 drop policy if exists "Participantes atualizam chats" on public.chats;
 create policy "Participantes atualizam chats" on public.chats for update using (auth.uid() is not null);
+drop policy if exists "Participantes apagam chats" on public.chats;
+create policy "Participantes apagam chats" on public.chats
+  for delete using (
+    not is_official
+    and auth.uid() is not null
+    and (
+      owner_id = auth.uid()
+      or (participant_ids @> jsonb_build_array(auth.uid()::text))
+      or exists (select 1 from public.profiles p where p.id = auth.uid() and p.is_founder = true)
+    )
+  );
 drop policy if exists "Mensagens visíveis" on public.chat_messages;
 create policy "Mensagens visíveis" on public.chat_messages for select using (true);
 drop policy if exists "Usuário envia mensagem" on public.chat_messages;
 create policy "Usuário envia mensagem" on public.chat_messages for insert with check (auth.uid() = sender_id);
+drop policy if exists "Participantes apagam mensagens" on public.chat_messages;
+create policy "Participantes apagam mensagens" on public.chat_messages
+  for delete using (
+    auth.uid() is not null
+    and (
+      sender_id = auth.uid()
+      or exists (
+        select 1 from public.chats c
+        where c.id = chat_id
+          and not c.is_official
+          and (
+            c.owner_id = auth.uid()
+            or (c.participant_ids @> jsonb_build_array(auth.uid()::text))
+          )
+      )
+      or exists (select 1 from public.profiles p where p.id = auth.uid() and p.is_founder = true)
+    )
+  );
 drop policy if exists "Watch Party visível" on public.watch_party_rooms;
 create policy "Watch Party visível" on public.watch_party_rooms for select using (true);
 drop policy if exists "Participantes atualizam Watch Party" on public.watch_party_rooms;
@@ -422,6 +773,7 @@ declare
 begin
   foreach tbl in array array[
     'profiles',
+    'account_bans',
     'follows',
     'posts',
     'likes',

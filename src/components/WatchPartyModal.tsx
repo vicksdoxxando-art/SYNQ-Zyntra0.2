@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Film,
   Link2,
+  Lock,
   Maximize2,
   Mic,
   MicOff,
@@ -16,9 +17,11 @@ import {
   X,
 } from 'lucide-react';
 import {
+  canModerateCinema,
   getAccounts,
   getSessionIp,
   getWatchParty,
+  isGhostUser,
   saveWatchParty,
   scanWatchPartyContent,
   triggerSentinelaShutdown,
@@ -36,6 +39,7 @@ interface WatchPartyModalProps {
   roomId: string;
   roomTitle: string;
   initialVideoUrl?: string;
+  isPublicRoom?: boolean;
   user: AuthUser;
   participants: { id: string; name: string; handle?: string; avatar?: string; sessionIp?: string }[];
   onSentinelaTriggered?: () => void;
@@ -73,11 +77,22 @@ function isSafeMediaUrl(url: string): boolean {
   );
 }
 
+function mergePartyMessages(
+  prevMsgs: WatchPartyState['messages'],
+  nextMsgs: WatchPartyState['messages']
+): WatchPartyState['messages'] {
+  const map = new Map<string, WatchPartyState['messages'][number]>();
+  for (const m of prevMsgs || []) map.set(m.id, m);
+  for (const m of nextMsgs || []) map.set(m.id, m);
+  return Array.from(map.values()).sort((a, b) => a.createdAt - b.createdAt);
+}
+
 export function WatchPartyModal({
   open,
   roomId,
   roomTitle,
   initialVideoUrl,
+  isPublicRoom,
   user,
   participants,
   onSentinelaTriggered,
@@ -90,11 +105,23 @@ export function WatchPartyModal({
   const [micOn, setMicOn] = useState(true);
   const [duration, setDuration] = useState(0);
   const [currentTime, setCurrentTime] = useState(0);
+  const [permissionNotice, setPermissionNotice] = useState('');
 
   const videoRef = useRef<HTMLVideoElement>(null);
+  const ytIframeRef = useRef<HTMLIFrameElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const screenRef = useRef<HTMLDivElement>(null);
   const suppressRemoteSyncRef = useRef(false);
+  const partyRef = useRef<WatchPartyState>(party);
+  partyRef.current = party;
+
+  // Público: apenas Fundador, Devs e Moderadores podem alterar o link e controles de reprodução.
+  // Privado (DM ou Grupo): qualquer participante da conversa privada pode alterar.
+  const isPublicCinema =
+    isPublicRoom ??
+    (roomId === 'cinema' || roomId === 'thread-official' || roomId.startsWith('synq-'));
+  const isDevOrMod = canModerateCinema(user);
+  const canControlMedia = !isPublicCinema || isDevOrMod;
 
   const buildForensicParticipants = (): SentinelaParticipant[] => {
     const accounts = getAccounts();
@@ -172,6 +199,7 @@ export function WatchPartyModal({
 
   useEffect(() => {
     if (!open) return;
+    setPermissionNotice('');
     const loaded = getWatchParty(roomId);
     if (!loaded.ownerId) {
       loaded.ownerId = user.id;
@@ -179,7 +207,7 @@ export function WatchPartyModal({
       loaded.ownerHandle = user.handle;
     }
 
-    if (initialVideoUrl && isSafeMediaUrl(initialVideoUrl)) {
+    if (initialVideoUrl && isSafeMediaUrl(initialVideoUrl) && canControlMedia) {
       const scan = scanWatchPartyContent(`${initialVideoUrl} ${roomTitle}`);
       if (!scan.safe) {
         triggerSentinelaShutdown({
@@ -209,8 +237,6 @@ export function WatchPartyModal({
       }
       loaded.videoUrl = initialVideoUrl;
       saveWatchParty(loaded);
-    } else {
-      saveWatchParty(loaded);
     }
 
     setParty(loaded);
@@ -218,21 +244,68 @@ export function WatchPartyModal({
 
     void cloudFetchWatchParty(roomId).then((remote) => {
       if (!remote) return;
-      setParty((prev) => (remote.updatedAt > prev.updatedAt ? remote : prev));
+      setParty((prev) => {
+        if (remote.updatedAt <= prev.updatedAt && prev.videoUrl) return prev;
+        return {
+          ...remote,
+          messages: mergePartyMessages(prev.messages, remote.messages),
+        };
+      });
       if (remote.videoUrl) setUrlInput(remote.videoUrl);
     });
   }, [open, roomId, initialVideoUrl]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || isGhostUser(user)) return;
 
     const applySyncedState = (synced: WatchPartyState) => {
-      setParty(synced);
-      if (synced.videoUrl) setUrlInput(synced.videoUrl);
+      const prev = partyRef.current;
+      if (synced.updatedAt < prev.updatedAt) return;
+
+      const videoChanged = synced.videoUrl !== prev.videoUrl;
+      const merged: WatchPartyState = {
+        ...synced,
+        messages: mergePartyMessages(prev.messages, synced.messages),
+      };
+
+      setParty(merged);
+      try {
+        localStorage.setItem(`synq_v4_watch_party_${roomId}`, JSON.stringify(merged));
+      } catch {
+        // ignore
+      }
+
+      if (videoChanged) {
+        setUrlInput(synced.videoUrl || '');
+        setCurrentTime(synced.currentTime || 0);
+      }
+
+      // YouTube sync via postMessage API
+      if (extractYouTubeId(synced.videoUrl) && ytIframeRef.current?.contentWindow) {
+        try {
+          ytIframeRef.current.contentWindow.postMessage(
+            JSON.stringify({
+              event: 'command',
+              func: synced.playing ? 'playVideo' : 'pauseVideo',
+              args: [],
+            }),
+            '*'
+          );
+        } catch {
+          // ignore
+        }
+      }
+
+      // Direct HTML5 <video> sync
       if (videoRef.current && !synced.roomShutdown) {
         suppressRemoteSyncRef.current = true;
-        if (Math.abs(videoRef.current.currentTime - synced.currentTime) > 1.5) {
-          videoRef.current.currentTime = synced.currentTime;
+        if (Math.abs(videoRef.current.currentTime - synced.currentTime) > 1.2) {
+          try {
+            videoRef.current.currentTime = synced.currentTime;
+            setCurrentTime(synced.currentTime);
+          } catch {
+            // ignore before metadata
+          }
         }
         if (synced.playing && videoRef.current.paused) {
           void videoRef.current.play().catch(() => {});
@@ -241,7 +314,7 @@ export function WatchPartyModal({
         }
         window.setTimeout(() => {
           suppressRemoteSyncRef.current = false;
-        }, 250);
+        }, 300);
       }
     };
 
@@ -267,9 +340,32 @@ export function WatchPartyModal({
 
   if (!open) return null;
 
+  if (isGhostUser(user)) {
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 px-5 backdrop-blur-md">
+        <div className="w-full max-w-sm rounded-3xl bg-[#131317] p-6 text-center shadow-2xl hairline">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-surface-2 text-text-2 hairline">
+            <Lock size={24} />
+          </div>
+          <h3 className="mt-4 text-base font-bold text-white">Cinema bloqueado no Ghost ID</h3>
+          <p className="mt-2 text-xs leading-relaxed text-text-2">
+            Assistir filmes e vídeos juntos no Cinema / Watch Party é exclusivo para contas cadastradas. Crie uma conta gratuita para desbloquear.
+          </p>
+          <button
+            type="button"
+            onClick={onClose}
+            className="mt-5 w-full rounded-full bg-white py-2.5 text-xs font-semibold text-black"
+          >
+            Entendi
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   const updateParty = (patch: Partial<WatchPartyState>) => {
     const next: WatchPartyState = {
-      ...party,
+      ...partyRef.current,
       ...patch,
       updatedAt: Date.now(),
     };
@@ -279,10 +375,32 @@ export function WatchPartyModal({
 
   const togglePlay = () => {
     if (party.roomShutdown) return;
+    if (!canControlMedia) {
+      setPermissionNotice('No Cinema Público, apenas Devs e Moderadores controlam o vídeo.');
+      return;
+    }
     const nextPlaying = !party.playing;
+    if (ytId && ytIframeRef.current?.contentWindow) {
+      try {
+        ytIframeRef.current.contentWindow.postMessage(
+          JSON.stringify({
+            event: 'command',
+            func: nextPlaying ? 'playVideo' : 'pauseVideo',
+            args: [],
+          }),
+          '*'
+        );
+      } catch {
+        // ignore
+      }
+    }
     if (videoRef.current) {
+      suppressRemoteSyncRef.current = true;
       if (nextPlaying) void videoRef.current.play().catch(() => {});
       else videoRef.current.pause();
+      window.setTimeout(() => {
+        suppressRemoteSyncRef.current = false;
+      }, 250);
     }
     updateParty({
       playing: nextPlaying,
@@ -293,6 +411,10 @@ export function WatchPartyModal({
   const applyUrl = (e: React.FormEvent) => {
     e.preventDefault();
     if (party.roomShutdown) return;
+    if (!canControlMedia) {
+      setPermissionNotice('Somente Devs e Moderadores podem alterar o link do Cinema Público.');
+      return;
+    }
     const trimmed = urlInput.trim();
     const scan = scanWatchPartyContent(`${trimmed} ${roomTitle}`);
     if (!scan.safe) {
@@ -305,6 +427,8 @@ export function WatchPartyModal({
     }
 
     if (!isSafeMediaUrl(trimmed)) return;
+    setPermissionNotice('');
+    setCurrentTime(0);
     updateParty({
       videoUrl: trimmed,
       uploaderId: user.id,
@@ -318,6 +442,11 @@ export function WatchPartyModal({
   const onLocalVideo = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || party.roomShutdown) return;
+    if (!canControlMedia) {
+      setPermissionNotice('Somente Devs e Moderadores podem carregar vídeos no Cinema Público.');
+      if (fileRef.current) fileRef.current.value = '';
+      return;
+    }
 
     const scan = scanWatchPartyContent(file.name);
     if (!scan.safe) {
@@ -358,9 +487,9 @@ export function WatchPartyModal({
 
     updateParty({
       messages: [
-        ...party.messages,
+        ...partyRef.current.messages,
         {
-          id: `wp-${Date.now()}`,
+          id: `wp-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
           sender: user.handle,
           text: chatText.trim(),
           createdAt: Date.now(),
@@ -416,10 +545,16 @@ export function WatchPartyModal({
           <div className="flex min-w-0 items-center gap-2">
             <Film size={17} className="shrink-0 text-up" />
             <div className="min-w-0">
-              <div className="truncate text-sm font-bold text-white">Watch Party · {roomTitle}</div>
+              <div className="truncate text-sm font-bold text-white">
+                {isPublicCinema ? 'Cinema Público' : 'Cinema Privado'} · {roomTitle}
+              </div>
               <div className="flex items-center gap-1.5 text-[11px] text-up">
                 <ShieldCheck size={11} className="shrink-0" />
-                <span>IA Sentinela · Monitorado e Seguro</span>
+                <span>
+                  {isPublicCinema
+                    ? 'Sincronizado · Controle restrito a Devs/Mods'
+                    : 'Sala privada · Todos do grupo controlam'}
+                </span>
               </div>
             </div>
           </div>
@@ -433,34 +568,50 @@ export function WatchPartyModal({
           </button>
         </header>
 
-        {/* Tela do Cinema (100% vazia até carregar um link ou vídeo local) */}
+        {/* Tela do Cinema */}
         <div ref={screenRef} className="relative aspect-video w-full bg-black hairline-b">
           {!party.videoUrl ? (
             <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
               <Film size={26} className="text-text-3" />
               <p className="text-xs font-medium text-text-2">Nenhum vídeo carregado ainda</p>
               <p className="text-[11px] text-text-3">
-                Cole um link do YouTube ou vídeo abaixo, ou escolha um vídeo local.
+                {canControlMedia
+                  ? 'Cole um link abaixo ou escolha um vídeo para assistir sincronizado.'
+                  : 'Aguardando um Dev ou Moderador iniciar o filme na sala pública.'}
               </p>
             </div>
           ) : ytId ? (
             <iframe
-              src={`https://www.youtube-nocookie.com/embed/${ytId}?autoplay=${party.playing ? 1 : 0}&rel=0`}
-              title="Reprodutor Watch Party YouTube"
+              key={ytId}
+              ref={ytIframeRef}
+              src={`https://www.youtube-nocookie.com/embed/${ytId}?autoplay=${party.playing ? 1 : 0}&enablejsapi=1&rel=0&playsinline=1`}
+              title="Reprodutor Watch Party"
               allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
               allowFullScreen
               className="h-full w-full border-0"
             />
           ) : (
             <video
+              key={party.videoUrl}
               ref={videoRef}
               src={party.videoUrl}
               playsInline
               muted={muted}
               onTimeUpdate={() => setCurrentTime(videoRef.current?.currentTime ?? 0)}
               onLoadedMetadata={() => {
-                const dur = videoRef.current?.duration ?? 0;
+                const vid = videoRef.current;
+                const dur = vid?.duration ?? 0;
                 setDuration(dur);
+                if (vid && partyRef.current.currentTime > 1) {
+                  try {
+                    vid.currentTime = partyRef.current.currentTime;
+                  } catch {
+                    // ignore
+                  }
+                }
+                if (vid && partyRef.current.playing && vid.paused) {
+                  void vid.play().catch(() => {});
+                }
                 const scan = scanWatchPartyContent(`${party.title} ${party.videoUrl}`);
                 if (!scan.safe) {
                   executeSentinelaKillSwitch({
@@ -471,12 +622,12 @@ export function WatchPartyModal({
                 }
               }}
               onPlay={() => {
-                if (!suppressRemoteSyncRef.current && !party.playing) {
+                if (!suppressRemoteSyncRef.current && canControlMedia && !partyRef.current.playing) {
                   updateParty({ playing: true, currentTime: videoRef.current?.currentTime ?? currentTime });
                 }
               }}
               onPause={() => {
-                if (!suppressRemoteSyncRef.current && party.playing) {
+                if (!suppressRemoteSyncRef.current && canControlMedia && partyRef.current.playing) {
                   updateParty({ playing: false, currentTime: videoRef.current?.currentTime ?? currentTime });
                 }
               }}
@@ -501,48 +652,60 @@ export function WatchPartyModal({
         </div>
 
         {/* Barra de Controle Sincronizada */}
-        {party.videoUrl && !ytId && (
+        {party.videoUrl && (
           <div className="space-y-2 bg-surface-1 px-4 py-2.5 hairline-b">
             <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={togglePlay}
-                aria-label={party.playing ? 'Pausar para todos' : 'Reproduzir para todos'}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white text-black"
-              >
-                {party.playing ? <Pause size={15} /> : <Play size={15} fill="currentColor" className="ml-0.5" />}
-              </button>
+              {canControlMedia && (
+                <button
+                  type="button"
+                  onClick={togglePlay}
+                  aria-label={party.playing ? 'Pausar para todos' : 'Reproduzir para todos'}
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white text-black"
+                >
+                  {party.playing ? <Pause size={15} /> : <Play size={15} fill="currentColor" className="ml-0.5" />}
+                </button>
+              )}
 
-              <div
-                onClick={(e) => {
-                  if (!videoRef.current || !duration) return;
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const pct = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-                  const nextTime = pct * duration;
-                  videoRef.current.currentTime = nextTime;
-                  setCurrentTime(nextTime);
-                  updateParty({ currentTime: nextTime });
-                }}
-                className="h-2 flex-1 cursor-pointer overflow-hidden rounded-full bg-surface-3"
-              >
-                <div
-                  className="h-full bg-up transition-[width] duration-150"
-                  style={{ width: `${duration ? (currentTime / duration) * 100 : 0}%` }}
-                />
-              </div>
+              {!ytId ? (
+                <>
+                  <div
+                    onClick={(e) => {
+                      if (!canControlMedia || !videoRef.current || !duration) return;
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const pct = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+                      const nextTime = pct * duration;
+                      videoRef.current.currentTime = nextTime;
+                      setCurrentTime(nextTime);
+                      updateParty({ currentTime: nextTime });
+                    }}
+                    className={`h-2 flex-1 overflow-hidden rounded-full bg-surface-3 ${
+                      canControlMedia ? 'cursor-pointer' : 'cursor-default'
+                    }`}
+                  >
+                    <div
+                      className="h-full bg-up transition-[width] duration-150"
+                      style={{ width: `${duration ? (currentTime / duration) * 100 : 0}%` }}
+                    />
+                  </div>
 
-              <span className="font-mono text-[11px] tabular-nums text-text-2">
-                {formatDuration(currentTime)} / {formatDuration(duration)}
-              </span>
+                  <span className="font-mono text-[11px] tabular-nums text-text-2">
+                    {formatDuration(currentTime)} / {formatDuration(duration)}
+                  </span>
 
-              <button
-                type="button"
-                onClick={() => setMuted((m) => !m)}
-                aria-label={muted ? 'Ativar áudio do vídeo' : 'Silenciar vídeo'}
-                className="text-text-2 hover:text-white"
-              >
-                {muted ? <VolumeX size={17} /> : <Volume2 size={17} />}
-              </button>
+                  <button
+                    type="button"
+                    onClick={() => setMuted((m) => !m)}
+                    aria-label={muted ? 'Ativar áudio do vídeo' : 'Silenciar vídeo'}
+                    className="text-text-2 hover:text-white"
+                  >
+                    {muted ? <VolumeX size={17} /> : <Volume2 size={17} />}
+                  </button>
+                </>
+              ) : (
+                <span className="flex-1 text-xs text-text-2">
+                  {party.playing ? 'Reproduzindo ao vivo para todos' : 'Pausado para todos'}
+                </span>
+              )}
 
               <button
                 type="button"
@@ -558,34 +721,45 @@ export function WatchPartyModal({
           </div>
         )}
 
-        {/* Carregador de Vídeo / URL */}
+        {/* Carregador de Vídeo / URL (bloqueado para não-moderadores no Cinema Público) */}
         <div className="space-y-2 bg-surface-1/60 px-4 py-2.5 hairline-b">
-          <form onSubmit={applyUrl} className="flex items-center gap-2">
-            <div className="flex flex-1 items-center gap-2 rounded-xl bg-surface-2 px-3 py-2 hairline">
-              <Link2 size={14} className="shrink-0 text-text-3" />
-              <input
-                value={urlInput}
-                onChange={(e) => setUrlInput(e.target.value)}
-                placeholder="Cole a URL do YouTube ou vídeo…"
-                className="w-full bg-transparent text-xs text-white outline-none placeholder:text-text-3"
-              />
+          {canControlMedia ? (
+            <form onSubmit={applyUrl} className="flex items-center gap-2">
+              <div className="flex flex-1 items-center gap-2 rounded-xl bg-surface-2 px-3 py-2 hairline">
+                <Link2 size={14} className="shrink-0 text-text-3" />
+                <input
+                  value={urlInput}
+                  onChange={(e) => setUrlInput(e.target.value)}
+                  placeholder="Cole a URL do vídeo ou transmissão…"
+                  className="w-full bg-transparent text-xs text-white outline-none placeholder:text-text-3"
+                />
+              </div>
+              <button
+                type="submit"
+                className="rounded-xl bg-white px-3 py-2 text-xs font-semibold text-black whitespace-nowrap shrink-0"
+              >
+                Carregar
+              </button>
+              <button
+                type="button"
+                onClick={() => fileRef.current?.click()}
+                title="Carregar arquivo de vídeo local"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-surface-2 text-white hairline hover:bg-surface-3"
+              >
+                <Upload size={14} />
+              </button>
+              <input ref={fileRef} type="file" accept="video/*" className="hidden" onChange={onLocalVideo} />
+            </form>
+          ) : (
+            <div className="flex items-center gap-2 rounded-xl bg-surface-2/70 px-3 py-2 text-[11px] text-text-2 hairline">
+              <Lock size={13} className="shrink-0 text-up" />
+              <span>Cinema Público · Somente Devs e Moderadores podem alterar o filme ou link.</span>
             </div>
-            <button
-              type="submit"
-              className="rounded-xl bg-white px-3 py-2 text-xs font-semibold text-black whitespace-nowrap shrink-0"
-            >
-              Carregar
-            </button>
-            <button
-              type="button"
-              onClick={() => fileRef.current?.click()}
-              title="Carregar arquivo de vídeo local"
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-surface-2 text-white hairline hover:bg-surface-3"
-            >
-              <Upload size={14} />
-            </button>
-            <input ref={fileRef} type="file" accept="video/*" className="hidden" onChange={onLocalVideo} />
-          </form>
+          )}
+
+          {permissionNotice && (
+            <p className="text-[11px] text-down">{permissionNotice}</p>
+          )}
 
           <div className="flex items-center justify-between text-xs">
             <span className="text-text-2">Canal de Voz ({allVoicePeers.length} conectado(s))</span>

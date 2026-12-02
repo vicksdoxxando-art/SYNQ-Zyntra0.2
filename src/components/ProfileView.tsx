@@ -17,6 +17,8 @@ import {
 import {
   getOriginalCallerAccount,
   getReturnOwnerId,
+  isAnimatedMediaDataUrl,
+  isGhostUser,
   type AuthUser,
   type LoginActivityEntry,
   type Post,
@@ -244,11 +246,14 @@ export function ProfileView({
     Math.max(0, (spotifyElapsed / Math.max(1, user.spotifyActivity.durationSec)) * 100)
   );
 
+  const isGhost = isGhostUser(user);
+  const canRenderBanner = Boolean(user.banner && !(isGhost && isAnimatedMediaDataUrl(user.banner)));
+
   return (
     <div className="pb-24">
       {/* Pure 100% Unobstructed Cover Banner (Zero Buttons Floating Over Banner) */}
       <div className="relative h-36 w-full overflow-hidden bg-surface-2">
-        {user.banner ? (
+        {canRenderBanner ? (
           <img
             src={user.banner}
             alt="Profile banner"
@@ -440,7 +445,15 @@ export function ProfileView({
         )}
 
         {/* WIDGET 1: Slim Instagram-Style Bio Song Player right below written bio */}
-        {user.bioSong ? (
+        {isGhost ? (
+          <div className="mt-3.5 flex items-center justify-between rounded-xl bg-surface-1 px-3.5 py-2.5 text-xs text-text-3 hairline">
+            <span className="flex items-center gap-2">
+              <Music2 size={14} className="text-text-3" />
+              Música na Bio indisponível no Ghost ID
+            </span>
+            <Lock size={13} className="shrink-0 text-text-3" />
+          </div>
+        ) : user.bioSong ? (
           <div className="mt-3.5 flex items-center gap-3 rounded-xl bg-surface-1 px-3 py-2 hairline">
             <button
               type="button"
@@ -875,6 +888,7 @@ export function ProfileView({
         onOpenPhotoPost={onOpenPhotoPost}
         onOpenReel={onOpenReel}
         onSelectAccount={(acct) => setInspectingAccountId(acct.id)}
+        onModerationChanged={onSettingsUpdated}
       />
     </div>
   );

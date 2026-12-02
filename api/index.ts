@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { fetchLiveMarkets, runCryptoGeminiAnalysis } from './_cryptoEngine';
 
 const FOUNDER_EMAIL = 'vandalizmu@gmail.com';
 const OFFICIAL_HANDLE = '@synq.official';
@@ -157,13 +158,26 @@ function buildUserFromSupabase(
     badges: founder ? [{ id: 'badge-founder', label: 'Fundador', dataUrl: OWNER_BADGE_SVG }] : [],
     followersList: Array.isArray(profileRow?.followers_list) ? profileRow.followers_list : [],
     followingList: Array.isArray(profileRow?.following_list) ? profileRow.following_list : [],
-    role: founder ? ('owner' as const) : profileRow?.role === 'owner' ? ('owner' as const) : ('user' as const),
+    role: founder
+      ? ('owner' as const)
+      : profileRow?.role === 'moderator'
+        ? ('moderator' as const)
+        : profileRow?.role === 'owner'
+          ? ('owner' as const)
+          : ('user' as const),
     badgeTier,
     verified: badgeTier !== 'none',
     isFounder: founder,
     isOfficial: false,
     isGhost,
-    suspended: false,
+    suspended: founder ? false : Boolean(profileRow?.suspended || profileRow?.banned),
+    banned: founder ? false : Boolean(profileRow?.banned),
+    suspendedReason:
+      founder || !profileRow?.suspended_reason ? undefined : String(profileRow.suspended_reason),
+    warningMessage:
+      founder || !profileRow?.warning_message ? undefined : String(profileRow.warning_message),
+    warningAt:
+      founder || !profileRow?.warning_at ? undefined : Number(profileRow.warning_at),
     settings: (profileRow?.settings as Record<string, unknown>) || {},
     createdAt: profileRow?.created_at
       ? new Date(String(profileRow.created_at)).getTime()
@@ -278,93 +292,32 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
   }
 
   if (pathname === '/api/crypto/markets') {
-    res.setHeader('Cache-Control', 's-maxage=45, stale-while-revalidate=60');
+    res.setHeader('Cache-Control', 's-maxage=30, stale-while-revalidate=60');
+    const mode = urlObj.searchParams.get('mode') || 'all';
+    const q = urlObj.searchParams.get('q') || '';
     try {
-      const cgRes = await fetch(
-        'https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=bitcoin,ethereum,solana,binancecoin,ripple,cardano,avalanche-2,chainlink,polkadot,toncoin&order=market_cap_desc&per_page=12&page=1&sparkline=true&price_change_percentage=24h',
-        { headers: { Accept: 'application/json' } }
-      );
-      if (cgRes.ok) {
-        const rows = (await cgRes.json()) as Array<{
-          id: string;
-          symbol: string;
-          name: string;
-          current_price: number;
-          price_change_percentage_24h?: number | null;
-          market_cap?: number;
-          total_volume?: number;
-          high_24h?: number;
-          low_24h?: number;
-          sparkline_in_7d?: { price?: number[] };
-        }>;
-        if (Array.isArray(rows) && rows.length > 0) {
-          const assets = rows.map((r) => {
-            const rawSpark = r.sparkline_in_7d?.price ?? [];
-            const sliced = rawSpark.length > 24 ? rawSpark.slice(-24) : rawSpark;
-            const price = Number(r.current_price || 0);
-            return {
-              id: r.id,
-              symbol: String(r.symbol || '').toUpperCase(),
-              name: r.name,
-              price,
-              change24h: Number((r.price_change_percentage_24h || 0).toFixed(2)),
-              marketCap: formatCompactUsd(Number(r.market_cap || 0)),
-              volume24h: formatCompactUsd(Number(r.total_volume || 0)),
-              high24h: Number(r.high_24h || price),
-              low24h: Number(r.low_24h || price),
-              sparkline: sliced.length >= 2 ? sliced : [price, price],
-            };
-          });
-          sendJson(res, 200, { assets, updatedAt: Date.now() });
-          return;
-        }
-      }
-    } catch {
-      // Fallback below
+      const payload = await fetchLiveMarkets({ mode, q });
+      sendJson(res, 200, payload);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Serviço de cotações indisponível no momento.';
+      sendJson(res, 503, { error: msg, assets: [] });
     }
+    return;
+  }
 
-    try {
-      const ccRes = await fetch('https://api.coincap.io/v2/assets?limit=10');
-      if (ccRes.ok) {
-        const ccJson = (await ccRes.json()) as {
-          data?: Array<{
-            id: string;
-            symbol: string;
-            name: string;
-            priceUsd: string;
-            changePercent24Hr: string;
-            marketCapUsd: string;
-            volumeUsd24Hr: string;
-          }>;
-        };
-        const rows = ccJson.data ?? [];
-        if (rows.length > 0) {
-          const assets = rows.map((r) => {
-            const price = Number(r.priceUsd || 0);
-            const change = Number(Number(r.changePercent24Hr || 0).toFixed(2));
-            const prevApprox = price / (1 + change / 100 || 1);
-            return {
-              id: r.id,
-              symbol: String(r.symbol || '').toUpperCase(),
-              name: r.name,
-              price,
-              change24h: change,
-              marketCap: formatCompactUsd(Number(r.marketCapUsd || 0)),
-              volume24h: formatCompactUsd(Number(r.volumeUsd24Hr || 0)),
-              high24h: Math.max(price, prevApprox),
-              low24h: Math.min(price, prevApprox),
-              sparkline: [prevApprox, (prevApprox + price) / 2, price],
-            };
-          });
-          sendJson(res, 200, { assets, updatedAt: Date.now() });
-          return;
-        }
-      }
-    } catch {
-      // ignore
+  if (pathname === '/api/crypto/ai-analyze' && method === 'POST') {
+    const body = await readJsonBody(req);
+    const result = await runCryptoGeminiAnalysis(body as {
+      action?: string;
+      category?: string;
+      asset?: never;
+      assets?: never;
+    });
+    if (result.error) {
+      sendJson(res, result.status, { error: result.error });
+      return;
     }
-
-    sendJson(res, 503, { error: 'Serviço de cotações indisponível no momento.', assets: [] });
+    sendJson(res, 200, result.data);
     return;
   }
 
@@ -653,34 +606,46 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
       const filter = q
         ? `&or=(username.ilike.*${encodeURIComponent(q)}*,display_name.ilike.*${encodeURIComponent(q)}*)`
         : '';
-      const publicCols =
-        'id,username,display_name,avatar_url,banner_url,bio,link,is_verified,is_founder,badge_tier,role,followers_list,following_list,connections,spotify_activity,status_bubble,bio_song,created_at';
-      const r = await fetch(`${SUPABASE_URL}/rest/v1/profiles?select=${publicCols}&limit=30${filter}`, {
+      const fullPublicCols =
+        'id,username,display_name,avatar_url,banner_url,bio,link,is_verified,is_founder,badge_tier,role,followers_list,following_list,connections,spotify_activity,status_bubble,bio_song,settings,suspended,banned,suspended_reason,warning_message,warning_at,created_at';
+      const corePublicCols =
+        'id,username,display_name,avatar_url,banner_url,bio,link,is_verified,is_founder,badge_tier,role,followers_list,following_list,connections,spotify_activity,status_bubble,bio_song,settings,created_at';
+      let r = await fetch(`${SUPABASE_URL}/rest/v1/profiles?select=${fullPublicCols}&limit=30${filter}`, {
         headers: { apikey: SUPABASE_KEY },
       });
+      if (!r.ok && r.status === 400) {
+        r = await fetch(`${SUPABASE_URL}/rest/v1/profiles?select=${corePublicCols}&limit=30${filter}`, {
+          headers: { apikey: SUPABASE_KEY },
+        });
+      }
       if (r.ok) {
         const rows = (await r.json()) as Array<Record<string, unknown>>;
-        const profiles = rows.map((row) => ({
-          id: String(row.id),
-          name: String(row.display_name || row.username || 'Usuário'),
-          handle: String(row.username || '@user'),
-          email: '',
-          avatar: row.avatar_url ? String(row.avatar_url) : undefined,
-          banner: row.banner_url ? String(row.banner_url) : '',
-          bio: String(row.bio || ''),
-          statusBubble: (row.status_bubble as Record<string, unknown>) || { emoji: '', text: '' },
-          link: String(row.link || ''),
-          spotifyActivity: (row.spotify_activity as Record<string, unknown>) || EMPTY_SPOTIFY_ACTIVITY,
-          connections: Array.isArray(row.connections) ? row.connections : DEFAULT_CONNECTIONS,
-          badges: [],
-          followersList: Array.isArray(row.followers_list) ? row.followers_list : [],
-          followingList: Array.isArray(row.following_list) ? row.following_list : [],
-          role: row.is_founder ? 'owner' : 'user',
-          isFounder: Boolean(row.is_founder),
-          badgeTier: String(row.badge_tier || 'none'),
-          verified: Boolean(row.is_verified),
-          createdAt: row.created_at ? new Date(String(row.created_at)).getTime() : Date.now(),
-        }));
+        const profiles = rows
+          .filter((row) => row.is_founder || (!row.suspended && !row.banned))
+          .map((row) => ({
+            id: String(row.id),
+            name: String(row.display_name || row.username || 'Usuário'),
+            handle: String(row.username || '@user'),
+            email: '',
+            avatar: row.avatar_url ? String(row.avatar_url) : undefined,
+            banner: row.banner_url ? String(row.banner_url) : '',
+            bio: String(row.bio || ''),
+            statusBubble: (row.status_bubble as Record<string, unknown>) || { emoji: '', text: '' },
+            link: String(row.link || ''),
+            spotifyActivity: (row.spotify_activity as Record<string, unknown>) || EMPTY_SPOTIFY_ACTIVITY,
+            connections: Array.isArray(row.connections) ? row.connections : DEFAULT_CONNECTIONS,
+            badges: [],
+            followersList: Array.isArray(row.followers_list) ? row.followers_list : [],
+            followingList: Array.isArray(row.following_list) ? row.following_list : [],
+            settings: {
+              privateAccount: Boolean((row.settings as Record<string, unknown> | null)?.privateAccount),
+            },
+            role: row.is_founder ? 'owner' : row.role === 'moderator' ? 'moderator' : 'user',
+            isFounder: Boolean(row.is_founder),
+            badgeTier: String(row.badge_tier || 'none'),
+            verified: Boolean(row.is_verified),
+            createdAt: row.created_at ? new Date(String(row.created_at)).getTime() : Date.now(),
+          }));
         sendJson(res, 200, { profiles });
         return;
       }
@@ -703,7 +668,80 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
       sendJson(res, 403, { error: 'Acesso restrito ao Fundador.' });
       return;
     }
-    sendJson(res, 200, { ok: true });
+
+    const body = await readJsonBody(req);
+    const action = String(body.action || '');
+    const payload = (body.payload && typeof body.payload === 'object'
+      ? body.payload
+      : {}) as Record<string, unknown>;
+    const serviceKey =
+      process.env.SUPABASE_SERVICE_ROLE_KEY ||
+      process.env.SUPABASE_SECRET_KEY ||
+      '';
+    const targetId = payload.targetUserId ? String(payload.targetUserId) : '';
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetId);
+
+    if (serviceKey && isUuid) {
+      let patchBody: Record<string, unknown> | null = null;
+      if (action === 'set_badge') {
+        const rawTier = String(payload.tier || 'none');
+        const safeTier =
+          rawTier === 'blue' || rawTier === 'monochrome' || rawTier === 'gold'
+            ? rawTier
+            : rawTier === 'platinum'
+              ? 'gold'
+              : 'none';
+        patchBody = { badge_tier: safeTier, is_verified: safeTier !== 'none' };
+      } else if (action === 'set_role') {
+        patchBody = { role: payload.role === 'moderator' ? 'moderator' : 'user' };
+      } else if (action === 'suspend_user') {
+        const suspended = Boolean(payload.suspended);
+        patchBody = {
+          suspended,
+          banned: false,
+          suspended_reason: suspended
+            ? String(payload.reason || 'Conta suspensa pela administração.')
+            : null,
+        };
+      } else if (action === 'ban_user') {
+        patchBody = {
+          suspended: true,
+          banned: true,
+          suspended_reason: String(payload.reason || 'Conta banida permanentemente pelo Fundador.'),
+        };
+      } else if (action === 'warn_user') {
+        patchBody = {
+          warning_message: String(payload.reason || 'Aviso oficial da administração SYNQ.'),
+          warning_at: new Date().toISOString(),
+        };
+      }
+
+      if (patchBody) {
+        try {
+          const patchRes = await fetch(
+            `${SUPABASE_URL}/rest/v1/profiles?id=eq.${encodeURIComponent(targetId)}&is_founder=eq.false`,
+            {
+              method: 'PATCH',
+              headers: {
+                apikey: serviceKey,
+                Authorization: `Bearer ${serviceKey}`,
+                'Content-Type': 'application/json',
+                Prefer: 'return=representation',
+              },
+              body: JSON.stringify(patchBody),
+            }
+          );
+          if (patchRes.ok) {
+            sendJson(res, 200, { ok: true, persistedCloud: true });
+            return;
+          }
+        } catch {
+          // fall through to skippedCloud
+        }
+      }
+    }
+
+    sendJson(res, 200, { ok: true, skippedCloud: true });
     return;
   }
 
