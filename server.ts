@@ -5,7 +5,7 @@ import path from 'node:path';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
-import { fetchLiveMarkets, runCryptoGeminiAnalysis } from './api/index.ts';
+import { fetchLiveMarkets, runCryptoGeminiAnalysis } from './server/api-handler.ts';
 
 dotenv.config();
 

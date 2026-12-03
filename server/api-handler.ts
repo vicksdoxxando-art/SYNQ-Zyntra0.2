@@ -183,6 +183,13 @@ const searchCache = new Map<
   { updatedAt: number; assets: CryptoAssetPayload[]; sources: string[] }
 >();
 
+const aiBestPickCache = new Map<string, { updatedAt: number; data: unknown }>();
+const aiProbCache = new Map<string, { updatedAt: number; data: unknown }>();
+
+export const config = {
+  maxDuration: 60,
+};
+
 const DEFAULT_CONNECTIONS = [
   { platform: 'spotify', connected: false, username: '', showOnProfile: true },
   { platform: 'steam', connected: false, username: '', showOnProfile: true, currentGame: '', playingNow: false },
@@ -1138,6 +1145,14 @@ export async function runCryptoGeminiAnalysis(body: {
         return qb - qa;
       });
       const compactList = enriched.slice(0, 28).map(compactAssetForPrompt);
+      const cacheKey = `${category}:${compactList
+        .slice(0, 6)
+        .map((c) => `${c.id}:${Math.round(c.change24hPct)}`)
+        .join('|')}`;
+      const cachedPick = aiBestPickCache.get(cacheKey);
+      if (cachedPick && Date.now() - cachedPick.updatedAt < 45_000) {
+        return { status: 200, data: cachedPick.data };
+      }
 
       const response = await generateContentWithRetry(ai, {
         model: 'gemini-4-hydrogen',
@@ -1205,17 +1220,23 @@ export async function runCryptoGeminiAnalysis(body: {
         enriched.find((a) => a.id === parsed.bestAssetId) ||
         enriched.find((a) => a.symbol.toLowerCase() === String(parsed.bestSymbol || '').toLowerCase()) ||
         enriched[0];
+      const resultPayload = {
+        ...parsed,
+        bestAssetId: chosen.id,
+        bestSymbol: chosen.symbol,
+        bestName: chosen.name,
+        score: clamp(Math.round(Number(parsed.score || chosen.quant?.quantScore || 50)), 1, 99),
+        probAltaPct: clamp(Math.round(Number(parsed.probAltaPct || chosen.quant?.probAltaPct || 50)), 5, 95),
+        quantMetrics: chosen.quant,
+      };
+      if (aiBestPickCache.size > 30) {
+        const oldest = aiBestPickCache.keys().next().value;
+        if (oldest) aiBestPickCache.delete(oldest);
+      }
+      aiBestPickCache.set(cacheKey, { updatedAt: Date.now(), data: resultPayload });
       return {
         status: 200,
-        data: {
-          ...parsed,
-          bestAssetId: chosen.id,
-          bestSymbol: chosen.symbol,
-          bestName: chosen.name,
-          score: clamp(Math.round(Number(parsed.score || chosen.quant?.quantScore || 50)), 1, 99),
-          probAltaPct: clamp(Math.round(Number(parsed.probAltaPct || chosen.quant?.probAltaPct || 50)), 5, 95),
-          quantMetrics: chosen.quant,
-        },
+        data: resultPayload,
       };
     }
 
@@ -1226,6 +1247,11 @@ export async function runCryptoGeminiAnalysis(body: {
     }
 
     const quant = computeQuantitativeMetrics(target);
+    const probCacheKey = `${target.id}:${target.price.toPrecision(4)}:${Math.round(target.change24h)}`;
+    const cachedProb = aiProbCache.get(probCacheKey);
+    if (cachedProb && Date.now() - cachedProb.updatedAt < 90_000) {
+      return { status: 200, data: cachedProb.data };
+    }
     const compactTarget = compactAssetForPrompt({ ...target, quant });
     const response = await generateContentWithRetry(ai, {
       model: 'gemini-4-hydrogen',
@@ -1302,17 +1328,23 @@ export async function runCryptoGeminiAnalysis(body: {
       clamp(Number.isFinite(rawConf) ? 0.55 * quant.confidencePct + 0.45 * rawConf : quant.confidencePct, 25, 94)
     );
 
+    const probResult = {
+      ...parsed,
+      symbol: target.symbol,
+      probAltaPct,
+      probLateralPct,
+      probQuedaPct,
+      confidencePct,
+      quantMetrics: quant,
+    };
+    if (aiProbCache.size > 60) {
+      const oldest = aiProbCache.keys().next().value;
+      if (oldest) aiProbCache.delete(oldest);
+    }
+    aiProbCache.set(probCacheKey, { updatedAt: Date.now(), data: probResult });
     return {
       status: 200,
-      data: {
-        ...parsed,
-        symbol: target.symbol,
-        probAltaPct,
-        probLateralPct,
-        probQuedaPct,
-        confidencePct,
-        quantMetrics: quant,
-      },
+      data: probResult,
     };
   } catch (err: unknown) {
     return formatGeminiError(err);
@@ -1499,7 +1531,7 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
         : '');
   const rawPathname = urlObj.pathname.replace(/\/+$/, '') || '/';
   const pathname =
-    /^\/api(?:\/index(?:\.[jt]s)?)?$/i.test(rawPathname) && rawQueryPath
+    /^\/api(?:\/index(?:\.[cm]?[jt]s)?)?$/i.test(rawPathname) && rawQueryPath
       ? `/api/${rawQueryPath.replace(/^\/+/, '').replace(/\/+$/, '')}`
       : rawPathname;
   const method = (req.method || 'GET').toUpperCase();
