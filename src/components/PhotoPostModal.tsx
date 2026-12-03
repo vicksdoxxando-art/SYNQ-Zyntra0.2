@@ -14,7 +14,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type { AuthUser, Post } from '@/store';
+import { canModerateUsers, type AuthUser, type Post } from '@/store';
 import { Avatar } from '@/components/Avatar';
 import { VerifiedBadge } from '@/components/VerifiedBadge';
 import { formatCount, timeAgo } from '@/utils/format';
@@ -69,7 +69,7 @@ export function PhotoPostModal({
 
   const isLiked = post.likedByIds.includes(user.id);
   const isSaved = post.savedByIds.includes(user.id);
-  const canDelete = post.authorId === user.id || user.role === 'owner';
+  const canDelete = post.authorId === user.id || canModerateUsers(user);
 
   const mediaUrl = post.media?.dataUrl || post.media?.posterUrl || '';
 
@@ -93,7 +93,7 @@ export function PhotoPostModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/95">
-      <div className="relative flex h-full w-full max-w-md flex-col bg-[#0B0B0D]">
+      <div className="relative flex h-full w-full max-w-md flex-col bg-[#0B0B0D] md:h-[90dvh] md:max-w-2xl md:overflow-hidden md:rounded-2xl md:border md:border-white/10">
         {/* Header */}
         <div className="flex items-center justify-between px-4 py-3 hairline-b">
           <div

@@ -30,10 +30,10 @@ export function Sheet({
   if (!open) return null;
 
   const content = (
-    <div className={`fixed inset-0 ${zIndexClass} flex flex-col justify-end`}>
+    <div className={`fixed inset-0 ${zIndexClass} flex flex-col justify-end md:items-center md:justify-center md:p-4`}>
       <div className="animate-fade-in absolute inset-0 bg-black/60 backdrop-blur-[2px]" onClick={onClose} />
       <div
-        className="animate-sheet-up relative z-10 mx-auto w-full max-w-md rounded-t-2xl bg-surface-1 hairline"
+        className="animate-sheet-up relative z-10 mx-auto w-full max-w-md rounded-t-2xl bg-surface-1 pb-[env(safe-area-inset-bottom)] hairline md:max-w-xl md:rounded-2xl md:pb-0"
         style={{ maxHeight }}
       >
         <div className="flex items-center justify-between px-4 pt-3 pb-2 hairline-b">

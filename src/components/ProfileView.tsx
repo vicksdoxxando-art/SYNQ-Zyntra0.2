@@ -251,7 +251,7 @@ export function ProfileView({
 
   return (
     <div className="pb-24">
-      {/* Pure 100% Unobstructed Cover Banner (Zero Buttons Floating Over Banner) */}
+      {/* Cover Banner with quick edit trigger in bottom-right corner (avatar remains unobstructed on left) */}
       <div className="relative h-36 w-full overflow-hidden bg-surface-2">
         {canRenderBanner ? (
           <img
@@ -264,6 +264,14 @@ export function ProfileView({
           <div className="h-full w-full bg-gradient-to-br from-surface-2 to-bg" />
         )}
         <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0B0B0D]/75 via-transparent to-transparent" />
+        <button
+          type="button"
+          onClick={onEditProfile}
+          className="absolute bottom-2.5 right-3 z-10 flex items-center gap-1.5 rounded-full bg-black/65 px-2.5 py-1 text-[11px] font-medium text-white/90 backdrop-blur-sm transition hover:bg-black/85"
+        >
+          <Pencil size={11} />
+          Editar capa
+        </button>
       </div>
 
       {/* Avatar cleanly in front of banner (z-20) + Story ring + (+) Story Upload + Status Thought-Bubble */}

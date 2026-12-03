@@ -539,8 +539,8 @@ export function WatchPartyModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/95">
-      <div className="flex h-full w-full max-w-md flex-col bg-[#0B0B0D]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/95 md:p-6">
+      <div className="flex h-full w-full max-w-md flex-col bg-[#0B0B0D] md:h-[90dvh] md:max-w-4xl md:overflow-hidden md:rounded-3xl md:hairline">
         <header className="flex items-center justify-between px-4 py-3 hairline-b">
           <div className="flex min-w-0 items-center gap-2">
             <Film size={17} className="shrink-0 text-up" />
@@ -792,7 +792,7 @@ export function WatchPartyModal({
           )}
         </div>
 
-        <div className="flex items-center gap-2 px-3 py-2.5 hairline-t">
+        <div className="flex items-center gap-2 px-3 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] hairline-t">
           <input
             value={chatText}
             onChange={(e) => setChatText(e.target.value)}

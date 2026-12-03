@@ -5,7 +5,7 @@ import path from 'node:path';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
-import { fetchLiveMarkets, runCryptoGeminiAnalysis } from './api/_cryptoEngine';
+import { fetchLiveMarkets, runCryptoGeminiAnalysis } from './api/index.ts';
 
 dotenv.config();
 
@@ -455,6 +455,11 @@ function isFounderOrOfficialCaller(caller: ServerAccountRecord, accounts: Server
     return accounts.some((a) => isFounderEmail(a.email));
   }
   return false;
+}
+
+function isModeratorOrFounderCaller(caller: ServerAccountRecord, accounts: ServerAccountRecord[]): boolean {
+  if (isFounderOrOfficialCaller(caller, accounts)) return true;
+  return caller.role === 'moderator' && !caller.suspended && !caller.banned;
 }
 
 const wss = new WebSocketServer({ noServer: true });
@@ -1299,7 +1304,7 @@ async function startServer() {
       res.json({ posts: db.posts });
       return;
     }
-    if (target.authorId !== authUser.id && !isFounderEmail(authUser.email) && !authUser.isOfficial) {
+    if (target.authorId !== authUser.id && !isFounderEmail(authUser.email) && authUser.role !== 'moderator' && !authUser.isOfficial) {
       res.status(403).json({ error: 'Sem permissão para excluir este post.' });
       return;
     }
@@ -1348,7 +1353,7 @@ async function startServer() {
     const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
     const storyId = String(req.params.id);
     const target = db.stories.find((s) => s.id === storyId);
-    if (target && target.authorId !== authUser.id && !isFounderEmail(authUser.email)) {
+    if (target && target.authorId !== authUser.id && !isFounderEmail(authUser.email) && authUser.role !== 'moderator' && !authUser.isOfficial) {
       res.status(403).json({ error: 'Sem permissão.' });
       return;
     }
@@ -1681,15 +1686,28 @@ async function startServer() {
     res.json({ alert, sentinelaAlerts: db.sentinelaAlerts });
   });
 
-  // Founder-only protected administrative endpoints
+  // Founder & Moderator protected administrative endpoints
   app.post('/api/admin/action', requireAuth, async (req, res) => {
     const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
-    if (!isFounderOrOfficialCaller(authUser, db.accounts)) {
-      res.status(403).json({ error: 'Acesso restrito ao Fundador.' });
+    const callerIsFounder = isFounderOrOfficialCaller(authUser, db.accounts);
+    if (!callerIsFounder && !isModeratorOrFounderCaller(authUser, db.accounts)) {
+      res.status(403).json({ error: 'Acesso restrito ao Fundador ou Moderadores.' });
       return;
     }
 
     const { action, payload } = req.body as { action: string; payload?: Record<string, unknown> };
+    const founderOnlyActions = new Set([
+      'set_brand',
+      'set_role',
+      'create_user',
+      'create_official',
+      'grant_official',
+      'revoke_official',
+    ]);
+    if (!callerIsFounder && founderOnlyActions.has(action)) {
+      res.status(403).json({ error: 'Esta ação administrativa é exclusiva do Fundador.' });
+      return;
+    }
 
     if (action === 'set_brand' && payload?.brandName) {
       db.brandName = String(payload.brandName).trim().slice(0, 24) || 'SYNQ';
@@ -1703,9 +1721,14 @@ async function startServer() {
       const targetId = String(payload.targetUserId);
       const tier = String(payload.tier || 'none') as ServerAccountRecord['badgeTier'];
       const safeTier = tier === 'platinum' ? 'gold' : tier;
+      const target = db.accounts.find((a) => a.id === targetId);
+      if (target && !callerIsFounder && (target.role === 'owner' || target.role === 'moderator')) {
+        res.status(403).json({ error: 'Moderadores não podem alterar selo de outros moderadores ou do Fundador.' });
+        return;
+      }
       db.accounts = db.accounts.map((a) => {
         if (a.id !== targetId) return a;
-        if (isFounderEmail(a.email) || a.isOfficial) return a; // Founder badge is protected!
+        if (isFounderEmail(a.email) || a.isOfficial) return a;
         return enforceAccountInvariant({ ...a, badgeTier: safeTier, verified: safeTier !== 'none' });
       });
       const updatedTarget = db.accounts.find((a) => a.id === targetId);
@@ -1751,8 +1774,8 @@ async function startServer() {
     if (action === 'suspend_user' && payload?.targetUserId) {
       const targetId = String(payload.targetUserId);
       const target = db.accounts.find((a) => a.id === targetId);
-      if (target && (isFounderEmail(target.email) || target.isOfficial)) {
-        res.status(403).json({ error: 'A conta Fundador não pode ser suspensa.' });
+      if (target && (isFounderEmail(target.email) || target.isOfficial || (!callerIsFounder && target.role === 'moderator'))) {
+        res.status(403).json({ error: 'Conta protegida contra suspensão por este nível de acesso.' });
         return;
       }
       const suspended = Boolean(payload.suspended);
@@ -1776,8 +1799,8 @@ async function startServer() {
     if (action === 'ban_user' && payload?.targetUserId) {
       const targetId = String(payload.targetUserId);
       const target = db.accounts.find((a) => a.id === targetId);
-      if (target && (isFounderEmail(target.email) || target.isOfficial)) {
-        res.status(403).json({ error: 'A conta Fundador não pode ser banida.' });
+      if (target && (isFounderEmail(target.email) || target.isOfficial || (!callerIsFounder && target.role === 'moderator'))) {
+        res.status(403).json({ error: 'Conta protegida contra banimento por este nível de acesso.' });
         return;
       }
       const reason = String(payload.reason || 'Banimento permanente pela administração');
@@ -1800,8 +1823,8 @@ async function startServer() {
     if (action === 'warn_user' && payload?.targetUserId) {
       const targetId = String(payload.targetUserId);
       const target = db.accounts.find((a) => a.id === targetId);
-      if (target && (isFounderEmail(target.email) || target.isOfficial)) {
-        res.status(403).json({ error: 'A conta Fundador não pode receber avisos.' });
+      if (target && (isFounderEmail(target.email) || target.isOfficial || (!callerIsFounder && target.role === 'moderator'))) {
+        res.status(403).json({ error: 'Conta protegida contra avisos por este nível de acesso.' });
         return;
       }
       const message = String(payload.reason || 'Aviso oficial da administração SYNQ.');
@@ -1823,8 +1846,8 @@ async function startServer() {
     if (action === 'delete_user' && payload?.targetUserId) {
       const targetId = String(payload.targetUserId);
       const target = db.accounts.find((a) => a.id === targetId);
-      if (target && (isFounderEmail(target.email) || target.isOfficial)) {
-        res.status(403).json({ error: 'A conta Fundador não pode ser excluída.' });
+      if (target && (isFounderEmail(target.email) || target.isOfficial || (!callerIsFounder && target.role === 'moderator'))) {
+        res.status(403).json({ error: 'Conta protegida contra exclusão por este nível de acesso.' });
         return;
       }
       db.accounts = db.accounts

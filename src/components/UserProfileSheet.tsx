@@ -18,6 +18,8 @@ import {
 import {
   banAccountPermanently,
   canAccessFounderDashboard,
+  canModerateTarget,
+  canModerateUsers,
   canSendDirectMessage,
   deleteAccountPermanently,
   isFounderUser,
@@ -134,11 +136,8 @@ export function UserProfileSheet({
     return Boolean(found && !found.suspended && !found.banned);
   }).length;
 
-  const canModerateTarget =
-    canAccessFounderDashboard(currentUser) &&
-    !isFounderUser(liveAccount) &&
-    !liveAccount.isOfficial &&
-    liveAccount.id !== currentUser.id;
+  const isFounderCaller = canAccessFounderDashboard(currentUser);
+  const canModerateAccount = canModerateTarget(currentUser, liveAccount);
 
   const isFollowing = currentUser.followingList.includes(liveAccount.id);
   const isPrivateHidden = Boolean(
@@ -235,17 +234,17 @@ export function UserProfileSheet({
                 Oficial SYNQ
               </span>
             )}
-            {canModerateTarget && liveAccount.banned && (
+            {canModerateAccount && liveAccount.banned && (
               <span className="rounded bg-down/20 px-1.5 py-0.5 text-[10px] font-semibold text-down">
                 Conta Banida
               </span>
             )}
-            {canModerateTarget && liveAccount.suspended && !liveAccount.banned && (
+            {canModerateAccount && liveAccount.suspended && !liveAccount.banned && (
               <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
                 Conta Suspensa
               </span>
             )}
-            {canModerateTarget && liveAccount.warningMessage && (
+            {canModerateAccount && liveAccount.warningMessage && (
               <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-200">
                 Aviso ativo
               </span>
@@ -478,12 +477,12 @@ export function UserProfileSheet({
             </p>
           )}
 
-          {canModerateTarget && (
+          {canModerateAccount && (
             <div className="mt-4 space-y-3 rounded-2xl bg-surface-2/90 p-3.5 hairline">
               <div className="flex items-center justify-between gap-2">
                 <span className="flex items-center gap-1.5 text-xs font-bold text-white">
                   <ShieldAlert size={14} className="text-up" />
-                  Ferramentas do Fundador
+                  {isFounderCaller ? 'Ferramentas do Fundador' : 'Ferramentas de Moderação'}
                 </span>
                 {liveAccount.suspendedReason && (liveAccount.suspended || liveAccount.banned) && (
                   <span className="max-w-[160px] truncate text-[10px] text-down">
@@ -492,83 +491,85 @@ export function UserProfileSheet({
                 )}
               </div>
 
-              {/* Quick Badge & Role Controls */}
-              <div className="grid grid-cols-2 gap-2">
-                <label className="space-y-1 text-[10px] text-text-3">
-                  <span>Selo</span>
-                  <select
-                    value={liveAccount.badgeTier === 'platinum' ? 'gold' : liveAccount.badgeTier}
-                    onChange={(e) => {
-                      const nextTier = e.target.value as VerificationTier;
-                      setUserBadgeTier(currentUser.id, liveAccount.id, nextTier, {
-                        targetSnapshot: liveAccount,
-                        onCloudResult: (res) => {
-                          if (!res.ok) {
-                            setModFeedback({
-                              text:
-                                res.error ||
-                                'Selo não salvo na nuvem. Execute supabase/schema.sql no Supabase.',
-                              isError: true,
-                            });
-                          } else {
-                            setModFeedback({
-                              text:
-                                nextTier === 'none'
-                                  ? 'Selo removido e sincronizado para todos.'
-                                  : 'Selo atualizado e visível para todos.',
-                              isError: false,
-                            });
-                            onModerationChanged?.();
-                          }
-                        },
-                      });
-                      triggerModFeedback('Salvando selo...');
-                    }}
-                    aria-label={`Selo de ${liveAccount.handle}`}
-                    className="w-full rounded-lg bg-surface-3 px-2.5 py-1.5 text-[11px] font-medium text-white outline-none hairline"
-                  >
-                    <option value="none">Nenhum</option>
-                    <option value="blue">Azul</option>
-                    <option value="monochrome">Monocromático</option>
-                    <option value="gold">Ouro</option>
-                  </select>
-                </label>
+              {/* Quick Badge & Role Controls (Founder Only) */}
+              {isFounderCaller && (
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="space-y-1 text-[10px] text-text-3">
+                    <span>Selo</span>
+                    <select
+                      value={liveAccount.badgeTier === 'platinum' ? 'gold' : liveAccount.badgeTier}
+                      onChange={(e) => {
+                        const nextTier = e.target.value as VerificationTier;
+                        setModFeedback({ text: 'Salvando selo...', isError: false });
+                        setUserBadgeTier(currentUser.id, liveAccount.id, nextTier, {
+                          targetSnapshot: liveAccount,
+                          onCloudResult: (res) => {
+                            if (!res.ok) {
+                              setModFeedback({
+                                text:
+                                  res.error ||
+                                  'Selo não salvo na nuvem. Execute supabase/schema.sql no Supabase.',
+                                isError: true,
+                              });
+                            } else {
+                              setModFeedback({
+                                text:
+                                  nextTier === 'none'
+                                    ? 'Selo removido e sincronizado para todos.'
+                                    : 'Selo atualizado e visível para todos.',
+                                isError: false,
+                              });
+                              onModerationChanged?.();
+                            }
+                          },
+                        });
+                      }}
+                      aria-label={`Selo de ${liveAccount.handle}`}
+                      className="w-full rounded-lg bg-surface-3 px-2.5 py-1.5 text-[11px] font-medium text-white outline-none hairline"
+                    >
+                      <option value="none">Nenhum</option>
+                      <option value="blue">Azul</option>
+                      <option value="monochrome">Monocromático</option>
+                      <option value="gold">Ouro</option>
+                    </select>
+                  </label>
 
-                <label className="space-y-1 text-[10px] text-text-3">
-                  <span>Cargo</span>
-                  <select
-                    value={liveAccount.role === 'moderator' ? 'moderator' : 'user'}
-                    onChange={(e) => {
-                      const nextRole = e.target.value === 'moderator' ? 'moderator' : 'user';
-                      setUserRole(currentUser.id, liveAccount.id, nextRole, {
-                        targetSnapshot: liveAccount,
-                        onCloudResult: (res) => {
-                          if (!res.ok) {
-                            setModFeedback({
-                              text:
-                                res.error ||
-                                'Cargo não salvo na nuvem. Execute supabase/schema.sql no Supabase.',
-                              isError: true,
-                            });
-                          } else {
-                            setModFeedback({
-                              text: 'Cargo atualizado e sincronizado.',
-                              isError: false,
-                            });
-                            onModerationChanged?.();
-                          }
-                        },
-                      });
-                      triggerModFeedback('Salvando cargo...');
-                    }}
-                    aria-label={`Cargo de ${liveAccount.handle}`}
-                    className="w-full rounded-lg bg-surface-3 px-2.5 py-1.5 text-[11px] font-medium text-white outline-none hairline"
-                  >
-                    <option value="user">Usuário</option>
-                    <option value="moderator">Moderador / Dev</option>
-                  </select>
-                </label>
-              </div>
+                  <label className="space-y-1 text-[10px] text-text-3">
+                    <span>Cargo</span>
+                    <select
+                      value={liveAccount.role === 'moderator' ? 'moderator' : 'user'}
+                      onChange={(e) => {
+                        const nextRole = e.target.value === 'moderator' ? 'moderator' : 'user';
+                        setModFeedback({ text: 'Salvando cargo...', isError: false });
+                        setUserRole(currentUser.id, liveAccount.id, nextRole, {
+                          targetSnapshot: liveAccount,
+                          onCloudResult: (res) => {
+                            if (!res.ok) {
+                              setModFeedback({
+                                text:
+                                  res.error ||
+                                  'Cargo não salvo na nuvem. Execute supabase/schema.sql no Supabase.',
+                                isError: true,
+                              });
+                            } else {
+                              setModFeedback({
+                                text: 'Cargo atualizado e sincronizado.',
+                                isError: false,
+                              });
+                              onModerationChanged?.();
+                            }
+                          },
+                        });
+                      }}
+                      aria-label={`Cargo de ${liveAccount.handle}`}
+                      className="w-full rounded-lg bg-surface-3 px-2.5 py-1.5 text-[11px] font-medium text-white outline-none hairline"
+                    >
+                      <option value="user">Usuário</option>
+                      <option value="moderator">Moderador / Dev</option>
+                    </select>
+                  </label>
+                </div>
+              )}
 
               {/* 4 Direct Moderation Actions */}
               <div className="grid grid-cols-2 gap-2">
@@ -593,8 +594,21 @@ export function UserProfileSheet({
                   <button
                     type="button"
                     onClick={() => {
-                      setAccountSuspended(liveAccount.id, false, 'Reativado pela administração', liveAccount);
-                      triggerModFeedback('Suspensão removida. Conta reativada.');
+                      setModMode(null);
+                      setModFeedback({ text: 'Reativando conta...', isError: false });
+                      setAccountSuspended(liveAccount.id, false, 'Reativado pela administração', {
+                        callerUserId: currentUser.id,
+                        targetSnapshot: liveAccount,
+                        onCloudResult: (res) => {
+                          setModFeedback({
+                            text: res.ok
+                              ? 'Suspensão removida. Conta reativada.'
+                              : res.error || 'Erro ao sincronizar reativação.',
+                            isError: !res.ok,
+                          });
+                          onModerationChanged?.();
+                        },
+                      });
                     }}
                     className="flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl bg-up/20 px-2.5 py-1.5 text-[11px] font-semibold text-up hover:bg-up/30"
                   >
@@ -624,8 +638,21 @@ export function UserProfileSheet({
                   <button
                     type="button"
                     onClick={() => {
-                      setAccountSuspended(liveAccount.id, false, 'Desbanido pela administração', liveAccount);
-                      triggerModFeedback('Banimento removido. Conta desbanida.');
+                      setModMode(null);
+                      setModFeedback({ text: 'Removendo banimento...', isError: false });
+                      setAccountSuspended(liveAccount.id, false, 'Desbanido pela administração', {
+                        callerUserId: currentUser.id,
+                        targetSnapshot: liveAccount,
+                        onCloudResult: (res) => {
+                          setModFeedback({
+                            text: res.ok
+                              ? 'Banimento removido. Conta desbanida.'
+                              : res.error || 'Erro ao desbanir na nuvem.',
+                            isError: !res.ok,
+                          });
+                          onModerationChanged?.();
+                        },
+                      });
                     }}
                     className="flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl bg-up/20 px-2.5 py-1.5 text-[11px] font-semibold text-up hover:bg-up/30"
                   >
@@ -701,8 +728,23 @@ export function UserProfileSheet({
                       type="button"
                       disabled={!modReason.trim()}
                       onClick={() => {
-                        warnAccount(currentUser.id, liveAccount.id, modReason.trim(), liveAccount);
-                        triggerModFeedback(`Aviso enviado para ${liveAccount.handle}.`);
+                        const msg = modReason.trim();
+                        setModMode(null);
+                        setModReason('');
+                        setModFeedback({ text: `Enviando aviso para ${liveAccount.handle}...`, isError: false });
+                        warnAccount(currentUser.id, liveAccount.id, msg, {
+                          callerUserId: currentUser.id,
+                          targetSnapshot: liveAccount,
+                          onCloudResult: (res) => {
+                            setModFeedback({
+                              text: res.ok
+                                ? `Aviso enviado para ${liveAccount.handle}.`
+                                : res.error || 'Erro ao enviar aviso na nuvem.',
+                              isError: !res.ok,
+                            });
+                            onModerationChanged?.();
+                          },
+                        });
                       }}
                       className="flex-1 rounded-lg bg-amber-400 py-1.5 text-[11px] font-bold text-black disabled:opacity-40"
                     >
@@ -736,22 +778,50 @@ export function UserProfileSheet({
                     <button
                       type="button"
                       onClick={() => {
-                        if (modMode === 'ban') {
+                        const mode = modMode;
+                        const reasonText = modReason.trim();
+                        setModMode(null);
+                        setModReason('');
+                        if (mode === 'ban') {
+                          setModFeedback({ text: `Banindo ${liveAccount.handle}...`, isError: false });
                           banAccountPermanently(
                             currentUser.id,
                             liveAccount.id,
-                            modReason.trim() || 'Banimento permanente pela administração',
-                            liveAccount
+                            reasonText || 'Banimento permanente pela administração',
+                            {
+                              callerUserId: currentUser.id,
+                              targetSnapshot: liveAccount,
+                              onCloudResult: (res) => {
+                                setModFeedback({
+                                  text: res.ok
+                                    ? `${liveAccount.handle} foi banida.`
+                                    : res.error || 'Erro ao banir na nuvem.',
+                                  isError: !res.ok,
+                                });
+                                onModerationChanged?.();
+                              },
+                            }
                           );
-                          triggerModFeedback(`${liveAccount.handle} foi banida.`);
                         } else {
+                          setModFeedback({ text: `Suspendendo ${liveAccount.handle}...`, isError: false });
                           setAccountSuspended(
                             liveAccount.id,
                             true,
-                            modReason.trim() || 'Violação das diretrizes da comunidade',
-                            liveAccount
+                            reasonText || 'Violação das diretrizes da comunidade',
+                            {
+                              callerUserId: currentUser.id,
+                              targetSnapshot: liveAccount,
+                              onCloudResult: (res) => {
+                                setModFeedback({
+                                  text: res.ok
+                                    ? `${liveAccount.handle} foi suspensa.`
+                                    : res.error || 'Erro ao suspender na nuvem.',
+                                  isError: !res.ok,
+                                });
+                                onModerationChanged?.();
+                              },
+                            }
                           );
-                          triggerModFeedback(`${liveAccount.handle} foi suspensa.`);
                         }
                       }}
                       className={`flex-1 rounded-lg py-1.5 text-[11px] font-bold ${
@@ -780,9 +850,23 @@ export function UserProfileSheet({
                     <button
                       type="button"
                       onClick={() => {
-                        deleteAccountPermanently(liveAccount.id);
-                        onModerationChanged?.();
-                        onClose();
+                        setModFeedback({ text: `Excluindo ${liveAccount.handle}...`, isError: false });
+                        deleteAccountPermanently(liveAccount.id, {
+                          callerUserId: currentUser.id,
+                          targetSnapshot: liveAccount,
+                          onCloudResult: (res) => {
+                            if (!res.ok) {
+                              setModMode(null);
+                              setModFeedback({
+                                text: res.error || 'Não foi possível excluir a conta na nuvem.',
+                                isError: true,
+                              });
+                              return;
+                            }
+                            onModerationChanged?.();
+                            onClose();
+                          },
+                        });
                       }}
                       className="flex-1 rounded-lg bg-down py-1.5 text-[11px] font-bold text-white"
                     >

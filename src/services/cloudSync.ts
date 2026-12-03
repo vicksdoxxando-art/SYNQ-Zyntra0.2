@@ -5,6 +5,7 @@ import {
   EMPTY_SPOTIFY_ACTIVITY,
   hydrateFromCloudPayload,
   isFounderEmail,
+  isFounderUser,
   isGhostUser,
   reconcileFollowSymmetry,
   resolveBadgeTier,
@@ -349,10 +350,20 @@ function mergeSupabaseAndBridgedUser(profileUser: AuthUser, bridged: AuthUser | 
     profileUser.followingList.length > 0
       ? Array.from(new Set(profileUser.followingList))
       : Array.from(new Set(bridged.followingList || []));
+  const resolvedId = UUID_RE.test(profileUser.id) ? profileUser.id : bridged.id;
+  const resolvedEmail = (profileUser.email || bridged.email || '').trim();
+  const resolvedHandle = (profileUser.handle || bridged.handle || '').trim().toLowerCase();
+  const resolvedGhost = Boolean(
+    !isFounderUser(profileUser) &&
+      !profileUser.isOfficial &&
+      (resolvedHandle.startsWith('@ghost_') ||
+        resolvedId.startsWith('ghost-') ||
+        (!resolvedEmail.includes('@') && (profileUser.isGhost || bridged.isGhost || isGhostUser(profileUser))))
+  );
   return {
     ...bridged,
     ...profileUser,
-    id: UUID_RE.test(profileUser.id) ? profileUser.id : bridged.id,
+    id: resolvedId,
     avatar: profileUser.avatar || bridged.avatar,
     banner: profileUser.banner || bridged.banner,
     bio: profileUser.bio || bridged.bio || '',
@@ -366,7 +377,7 @@ function mergeSupabaseAndBridgedUser(profileUser: AuthUser, bridged: AuthUser | 
           ? bridged.connections
           : profileUser.connections,
     badges: profileUser.badges?.length ? profileUser.badges : bridged.badges,
-    isGhost: Boolean(profileUser.isGhost || bridged.isGhost || isGhostUser(profileUser)),
+    isGhost: resolvedGhost,
     role: profileUser.role,
     badgeTier: profileUser.badgeTier,
     verified: profileUser.verified,
@@ -1737,7 +1748,7 @@ export async function cloudUpdateProfile(userId: string, patch: Partial<AuthUser
       if (patch.name !== undefined) dbPatch.display_name = patch.name;
       if (patch.handle !== undefined) dbPatch.username = patch.handle;
       if (patch.avatar !== undefined) dbPatch.avatar_url = patch.avatar;
-      if (patch.banner !== undefined) dbPatch.banner_url = patch.banner;
+      if (patch.banner !== undefined) dbPatch.banner_url = patch.banner === '' ? null : patch.banner;
       if (patch.bio !== undefined) dbPatch.bio = patch.bio;
       if (patch.link !== undefined) dbPatch.link = patch.link;
       if (patch.followersList !== undefined) dbPatch.followers_list = patch.followersList;
@@ -2886,12 +2897,123 @@ export async function cloudAdminAction(
         });
         if (!error) {
           rpcOk = true;
-          await broadcastChatLive('profiles');
         } else {
           lastError = error.message;
         }
       } catch (err) {
         lastError = err instanceof Error ? err.message : String(err);
+      }
+
+      if (!rpcOk) {
+        try {
+          if (rpcAction === 'suspend' || rpcAction === 'unsuspend') {
+            const isSusp = rpcAction === 'suspend';
+            const cleanReason = reason.trim() || 'Conta suspensa pela administração.';
+            const { data: updatedRow, error: directErr } = await supabase
+              .from('profiles')
+              .update({
+                suspended: isSusp,
+                banned: false,
+                suspended_reason: isSusp ? cleanReason : null,
+              })
+              .eq('id', targetId)
+              .select('id,suspended')
+              .maybeSingle();
+            if (!directErr && updatedRow?.id === targetId && updatedRow.suspended === isSusp) {
+              if (!isSusp) {
+                await supabase.from('account_bans').delete().eq('id', targetId);
+              }
+              rpcOk = true;
+              lastError = undefined;
+            } else if (directErr) {
+              lastError = directErr.message;
+            }
+          } else if (rpcAction === 'ban') {
+            const cleanReason = reason.trim() || 'Conta banida permanentemente pela administração.';
+            const { data: updatedRow, error: directErr } = await supabase
+              .from('profiles')
+              .update({
+                suspended: true,
+                banned: true,
+                suspended_reason: cleanReason,
+              })
+              .eq('id', targetId)
+              .select('id,email,banned')
+              .maybeSingle();
+            if (!directErr && updatedRow?.id === targetId && updatedRow.banned === true) {
+              await supabase.from('account_bans').upsert({
+                id: targetId,
+                email: updatedRow.email || null,
+                action_type: 'banned',
+                reason: cleanReason,
+              });
+              rpcOk = true;
+              lastError = undefined;
+            } else if (directErr) {
+              lastError = directErr.message;
+            }
+          } else if (rpcAction === 'warn') {
+            const cleanReason = reason.trim() || 'Aviso oficial da administração SYNQ.';
+            const { data: updatedRow, error: directErr } = await supabase
+              .from('profiles')
+              .update({
+                warning_message: cleanReason,
+                warning_at: new Date().toISOString(),
+              })
+              .eq('id', targetId)
+              .select('id,warning_message')
+              .maybeSingle();
+            if (!directErr && updatedRow?.id === targetId) {
+              rpcOk = true;
+              lastError = undefined;
+            } else if (directErr) {
+              lastError = directErr.message;
+            }
+          } else if (rpcAction === 'delete') {
+            const cleanReason = reason.trim() || 'Conta excluída permanentemente pela administração.';
+            const { data: targetRow } = await supabase
+              .from('profiles')
+              .select('id,email,is_founder')
+              .eq('id', targetId)
+              .maybeSingle();
+            if (!targetRow?.is_founder) {
+              await supabase.from('account_bans').upsert({
+                id: targetId,
+                email: targetRow?.email || null,
+                action_type: 'deleted',
+                reason: cleanReason,
+              });
+              await supabase.from('comments').delete().eq('author_id', targetId);
+              await supabase.from('likes').delete().eq('user_id', targetId);
+              await supabase
+                .from('follows')
+                .delete()
+                .or(`follower_id.eq.${targetId},following_id.eq.${targetId}`);
+              await supabase.from('stories').delete().eq('author_id', targetId);
+              await supabase.from('chat_notes').delete().eq('user_id', targetId);
+              await supabase.from('posts').delete().eq('author_id', targetId);
+              await supabase.from('chat_messages').delete().eq('sender_id', targetId);
+              const { data: deletedRow, error: delErr } = await supabase
+                .from('profiles')
+                .delete()
+                .eq('id', targetId)
+                .select('id')
+                .maybeSingle();
+              if (!delErr && deletedRow?.id === targetId) {
+                rpcOk = true;
+                lastError = undefined;
+              } else if (delErr) {
+                lastError = delErr.message;
+              }
+            }
+          }
+        } catch (err) {
+          lastError = err instanceof Error ? err.message : String(err);
+        }
+      }
+
+      if (rpcOk) {
+        await broadcastChatLive('profiles');
       }
     }
   }

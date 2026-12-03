@@ -7,6 +7,7 @@ import {
   Monitor,
   MonitorOff,
   PhoneOff,
+  RefreshCw,
   Video,
   VideoOff,
   Volume2,
@@ -17,6 +18,7 @@ import { formatDuration } from '@/utils/format';
 import {
   sendCallSignal,
   subscribeCallRoom,
+  waitForCallRoomReady,
   type CallSignalPayload,
 } from '@/services/callSignaling';
 
@@ -46,7 +48,16 @@ const RTC_CONFIG: RTCConfiguration = {
     { urls: 'stun:stun.cloudflare.com:3478' },
     { urls: 'stun:global.stun.twilio.com:3478' },
   ],
+  iceCandidatePoolSize: 4,
 };
+
+function getAudioConstraints(): MediaTrackConstraints {
+  return {
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: true,
+  };
+}
 
 export function CallOverlay({ call, onEnd }: CallOverlayProps) {
   const [callSec, setCallSec] = useState(0);
@@ -54,29 +65,55 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
   const [muted, setMuted] = useState(false);
   const [speaker, setSpeaker] = useState(true);
   const [camOn, setCamOn] = useState(call?.video ?? false);
+  const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [hasLocalVideo, setHasLocalVideo] = useState(false);
   const [hasRemoteVideo, setHasRemoteVideo] = useState(false);
   const [peerScreenSharing, setPeerScreenSharing] = useState(false);
   const [screenSharing, setScreenSharing] = useState(false);
   const [pipMinimized, setPipMinimized] = useState(false);
   const [mediaNotice, setMediaNotice] = useState('');
+  const [audioBlocked, setAudioBlocked] = useState(false);
 
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
   const remoteAudioRef = useRef<HTMLAudioElement>(null);
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
+  const audioSenderRef = useRef<RTCRtpSender | null>(null);
   const videoSenderRef = useRef<RTCRtpSender | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
-  const remoteStreamRef = useRef<MediaStream | null>(null);
+  const remoteVideoStreamRef = useRef<MediaStream | null>(null);
+  const remoteAudioStreamRef = useRef<MediaStream | null>(null);
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
   const activePeerIdRef = useRef<string>('');
   const endedByRemoteRef = useRef(false);
+  const initialSignalingReadyRef = useRef(false);
+  const makingOfferRef = useRef(false);
+  const ignoreOfferRef = useRef(false);
+  const renegotiateRef = useRef<(() => Promise<void>) | null>(null);
   const onEndRef = useRef(onEnd);
   onEndRef.current = onEnd;
 
-  // Timer counts only once connected (or immediately if already connecting)
+  const canScreenShare =
+    typeof navigator !== 'undefined' &&
+    typeof navigator.mediaDevices?.getDisplayMedia === 'function';
+
+  const resumeRemoteAudio = () => {
+    const audEl = remoteAudioRef.current;
+    if (!audEl) return;
+    audEl.muted = !speaker;
+    audEl.volume = 1;
+    void audEl
+      .play()
+      .then(() => {
+        setAudioBlocked(false);
+      })
+      .catch(() => {
+        setAudioBlocked(true);
+      });
+  };
+
   useEffect(() => {
     if (!call) {
       setCallSec(0);
@@ -85,10 +122,15 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
       setHasLocalVideo(false);
       setHasRemoteVideo(false);
       setPeerScreenSharing(false);
+      setAudioBlocked(false);
+      setMediaNotice('');
       setCallStatus('calling');
       return;
     }
     setCamOn(call.video);
+    setFacingMode('user');
+    setAudioBlocked(false);
+    setMediaNotice('');
     setCallStatus(call.direction === 'outgoing' ? 'calling' : 'connecting');
   }, [call?.callId]);
 
@@ -111,30 +153,37 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
     }
   }, [camOn, screenSharing, hasLocalVideo, pipMinimized, callStatus]);
 
-  // Bind remote video & audio streams
+  // Bind remote video & audio streams separately so iOS Safari/mobile audio never conflicts with muted <video>
   useEffect(() => {
     const vidEl = remoteVideoRef.current;
     const audEl = remoteAudioRef.current;
-    const remote = remoteStreamRef.current;
+    const remoteVid = remoteVideoStreamRef.current;
+    const remoteAud = remoteAudioStreamRef.current;
+
     if (vidEl) {
-      if (remote && hasRemoteVideo) {
-        vidEl.srcObject = remote;
+      if (remoteVid && hasRemoteVideo) {
+        vidEl.srcObject = remoteVid;
         void vidEl.play().catch(() => undefined);
       } else {
         vidEl.srcObject = null;
       }
     }
     if (audEl) {
-      if (remote) {
-        audEl.srcObject = remote;
+      if (remoteAud && remoteAud.getAudioTracks().length > 0) {
+        audEl.srcObject = remoteAud;
         audEl.muted = !speaker;
-        void audEl.play().catch(() => undefined);
+        audEl.volume = 1;
+        void audEl
+          .play()
+          .then(() => setAudioBlocked(false))
+          .catch(() => setAudioBlocked(true));
       } else {
         audEl.srcObject = null;
       }
     }
   }, [hasRemoteVideo, speaker, pipMinimized, callStatus]);
 
+  // Sync mute state locally & to remote peer
   useEffect(() => {
     localStreamRef.current?.getAudioTracks().forEach((t) => {
       t.enabled = !muted;
@@ -160,58 +209,86 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
     if (!call) return;
     let active = true;
     endedByRemoteRef.current = false;
+    initialSignalingReadyRef.current = false;
+    makingOfferRef.current = false;
+    ignoreOfferRef.current = false;
     pendingIceRef.current = [];
     activePeerIdRef.current = call.peerId;
-    remoteStreamRef.current = new MediaStream();
+    remoteVideoStreamRef.current = new MediaStream();
+    remoteAudioStreamRef.current = new MediaStream();
 
     let inviteInterval: number | null = null;
     let ringTimeout: number | null = null;
     let peerAccepted = call.direction === 'incoming';
+    const isPolite = call.currentUserId < call.peerId;
 
     const pc = new RTCPeerConnection(RTC_CONFIG);
     pcRef.current = pc;
 
     const audioTransceiver = pc.addTransceiver('audio', { direction: 'sendrecv' });
     const videoTransceiver = pc.addTransceiver('video', { direction: 'sendrecv' });
+    audioSenderRef.current = audioTransceiver.sender;
     videoSenderRef.current = videoTransceiver.sender;
+
+    const attachRemoteStreams = () => {
+      const remoteAud = remoteAudioStreamRef.current;
+      const remoteVid = remoteVideoStreamRef.current;
+      if (remoteVid && remoteVideoRef.current && remoteVid.getVideoTracks().length > 0) {
+        remoteVideoRef.current.srcObject = remoteVid;
+        void remoteVideoRef.current.play().catch(() => undefined);
+      }
+      if (remoteAud && remoteAudioRef.current && remoteAud.getAudioTracks().length > 0) {
+        remoteAudioRef.current.srcObject = remoteAud;
+        remoteAudioRef.current.muted = !speaker;
+        remoteAudioRef.current.volume = 1;
+        void remoteAudioRef.current
+          .play()
+          .then(() => {
+            if (active) setAudioBlocked(false);
+          })
+          .catch(() => {
+            if (active) setAudioBlocked(true);
+          });
+      }
+    };
 
     pc.ontrack = (event) => {
       if (!active) return;
-      const remote = remoteStreamRef.current || new MediaStream();
-      remoteStreamRef.current = remote;
+      const remoteVid = remoteVideoStreamRef.current || new MediaStream();
+      const remoteAud = remoteAudioStreamRef.current || new MediaStream();
+      remoteVideoStreamRef.current = remoteVid;
+      remoteAudioStreamRef.current = remoteAud;
+
       const tracks = event.streams[0]?.getTracks() || [event.track];
       for (const track of tracks) {
-        if (!remote.getTracks().some((t) => t.id === track.id)) {
-          remote.addTrack(track);
-        }
-        if (track.kind === 'video') {
+        if (track.kind === 'audio') {
+          if (!remoteAud.getTracks().some((t) => t.id === track.id)) {
+            remoteAud.addTrack(track);
+          }
+          track.enabled = true;
+        } else if (track.kind === 'video') {
+          if (!remoteVid.getTracks().some((t) => t.id === track.id)) {
+            remoteVid.addTrack(track);
+          }
           setHasRemoteVideo(track.readyState === 'live' && !track.muted);
           track.onunmute = () => {
             if (active) setHasRemoteVideo(true);
           };
           track.onmute = () => {
             if (active) {
-              const anyLive = remote.getVideoTracks().some((t) => t.readyState === 'live' && !t.muted);
+              const anyLive = remoteVid.getVideoTracks().some((t) => t.readyState === 'live' && !t.muted);
               if (!anyLive) setHasRemoteVideo(false);
             }
           };
           track.onended = () => {
             if (active) {
-              const anyLive = remote.getVideoTracks().some((t) => t.readyState === 'live');
+              const anyLive = remoteVid.getVideoTracks().some((t) => t.readyState === 'live');
               setHasRemoteVideo(anyLive);
             }
           };
         }
       }
-      if (remoteVideoRef.current && remote.getVideoTracks().length > 0) {
-        remoteVideoRef.current.srcObject = remote;
-        void remoteVideoRef.current.play().catch(() => undefined);
-      }
-      if (remoteAudioRef.current) {
-        remoteAudioRef.current.srcObject = remote;
-        remoteAudioRef.current.muted = !speaker;
-        void remoteAudioRef.current.play().catch(() => undefined);
-      }
+      attachRemoteStreams();
     };
 
     pc.onicecandidate = (event) => {
@@ -229,13 +306,29 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
       );
     };
 
+    pc.oniceconnectionstatechange = () => {
+      if (!active) return;
+      if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'disconnected') {
+        try {
+          pc.restartIce();
+        } catch {
+          // ignore
+        }
+      }
+    };
+
     pc.onconnectionstatechange = () => {
       if (!active) return;
       if (pc.connectionState === 'connected') {
         setCallStatus('connected');
         setMediaNotice('');
       } else if (pc.connectionState === 'failed') {
-        setMediaNotice('Falha de rede na conexão WebRTC');
+        setMediaNotice('Reconectando rede WebRTC…');
+        try {
+          pc.restartIce();
+        } catch {
+          // ignore
+        }
       }
     };
 
@@ -246,29 +339,45 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
           try {
             await pc.addIceCandidate(new RTCIceCandidate(nextCand));
           } catch {
-            // ignore bad candidate
+            // ignore
           }
         }
       }
     };
 
     const sendOffer = async (targetPeerId: string) => {
+      if (makingOfferRef.current) return;
+      makingOfferRef.current = true;
       try {
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
-        await sendCallSignal(
-          { callId: call.callId },
-          {
-            type: 'call:offer',
-            callId: call.callId,
-            fromId: call.currentUserId,
-            toId: targetPeerId,
-            sdp: offer,
-          }
-        );
+        await pc.setLocalDescription();
+        if (pc.localDescription) {
+          await sendCallSignal(
+            { callId: call.callId },
+            {
+              type: 'call:offer',
+              callId: call.callId,
+              fromId: call.currentUserId,
+              toId: targetPeerId,
+              sdp: pc.localDescription.toJSON(),
+            }
+          );
+        }
       } catch {
         // ignore
+      } finally {
+        makingOfferRef.current = false;
       }
+    };
+
+    renegotiateRef.current = async () => {
+      if (!active || !initialSignalingReadyRef.current) return;
+      const targetPeer = activePeerIdRef.current || call.peerId;
+      await sendOffer(targetPeer);
+    };
+
+    pc.onnegotiationneeded = () => {
+      if (!active || !initialSignalingReadyRef.current) return;
+      void renegotiateRef.current?.();
     };
 
     const handleSignal = async (signal: CallSignalPayload) => {
@@ -289,24 +398,34 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
         }
         setCallStatus('connecting');
         setMediaNotice('Conectando áudio e vídeo…');
+        initialSignalingReadyRef.current = true;
         await sendOffer(signal.fromId);
       } else if (signal.type === 'call:offer' && signal.sdp) {
         activePeerIdRef.current = signal.fromId;
+        const offerCollision = makingOfferRef.current || pc.signalingState !== 'stable';
+        ignoreOfferRef.current = !isPolite && offerCollision;
+        if (ignoreOfferRef.current) return;
+
         try {
+          if (offerCollision) {
+            await pc.setLocalDescription({ type: 'rollback' });
+          }
           await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
           await flushPendingIce();
-          const answer = await pc.createAnswer();
-          await pc.setLocalDescription(answer);
-          await sendCallSignal(
-            { callId: call.callId },
-            {
-              type: 'call:answer',
-              callId: call.callId,
-              fromId: call.currentUserId,
-              toId: signal.fromId,
-              sdp: answer,
-            }
-          );
+          await pc.setLocalDescription();
+          if (pc.localDescription) {
+            await sendCallSignal(
+              { callId: call.callId },
+              {
+                type: 'call:answer',
+                callId: call.callId,
+                fromId: call.currentUserId,
+                toId: signal.fromId,
+                sdp: pc.localDescription.toJSON(),
+              }
+            );
+          }
+          initialSignalingReadyRef.current = true;
           setCallStatus('connected');
           setMediaNotice('');
         } catch {
@@ -314,14 +433,18 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
         }
       } else if (signal.type === 'call:answer' && signal.sdp) {
         try {
-          await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
-          await flushPendingIce();
+          if (pc.signalingState !== 'stable') {
+            await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+            await flushPendingIce();
+          }
+          initialSignalingReadyRef.current = true;
           setCallStatus('connected');
           setMediaNotice('');
         } catch {
           // ignore
         }
       } else if (signal.type === 'call:ice' && signal.candidate) {
+        if (ignoreOfferRef.current) return;
         if (pc.remoteDescription) {
           try {
             await pc.addIceCandidate(new RTCIceCandidate(signal.candidate));
@@ -335,7 +458,7 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
         setPeerScreenSharing(Boolean(signal.screenSharing));
         if (signal.camOn || signal.screenSharing) {
           const liveRemote = Boolean(
-            remoteStreamRef.current?.getVideoTracks().some((t) => t.readyState === 'live')
+            remoteVideoStreamRef.current?.getVideoTracks().some((t) => t.readyState === 'live')
           );
           if (liveRemote) setHasRemoteVideo(true);
         } else {
@@ -366,11 +489,36 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
       void handleSignal(sig);
     });
 
+    const attachLocalTracks = async (stream: MediaStream) => {
+      const aTrack = stream.getAudioTracks()[0] || null;
+      const vTrack = stream.getVideoTracks()[0] || null;
+      if (aTrack) {
+        aTrack.enabled = !muted;
+        await audioTransceiver.sender.replaceTrack(aTrack).catch(() => {});
+        try {
+          (audioTransceiver.sender as RTCRtpSender & { setStreams?: (...streams: MediaStream[]) => void }).setStreams?.(stream);
+        } catch {
+          // unsupported in Safari
+        }
+      }
+      if (vTrack) {
+        await videoTransceiver.sender.replaceTrack(vTrack).catch(() => {});
+        try {
+          (videoTransceiver.sender as RTCRtpSender & { setStreams?: (...streams: MediaStream[]) => void }).setStreams?.(stream);
+        } catch {
+          // unsupported in Safari
+        }
+        setHasLocalVideo(true);
+      } else {
+        setHasLocalVideo(false);
+      }
+    };
+
     const setupMediaAndSignaling = async () => {
       try {
         if (navigator.mediaDevices?.getUserMedia) {
           const stream = await navigator.mediaDevices.getUserMedia({
-            audio: true,
+            audio: getAudioConstraints(),
             video: call.video ? { facingMode: 'user' } : false,
           });
           if (!active) {
@@ -378,34 +526,24 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
             return;
           }
           localStreamRef.current = stream;
-          const aTrack = stream.getAudioTracks()[0] || null;
-          const vTrack = stream.getVideoTracks()[0] || null;
-          if (aTrack) {
-            aTrack.enabled = !muted;
-            await audioTransceiver.sender.replaceTrack(aTrack).catch(() => {});
-          }
-          if (vTrack) {
-            await videoTransceiver.sender.replaceTrack(vTrack).catch(() => {});
-            setHasLocalVideo(true);
-          } else {
-            setHasLocalVideo(false);
-          }
+          await attachLocalTracks(stream);
           setMediaNotice('');
         } else {
           setMediaNotice('Modo apenas escuta (microfone/câmera indisponíveis)');
         }
       } catch {
-        // Fallback: try audio-only if camera permission failed
         if (call.video && navigator.mediaDevices?.getUserMedia) {
           try {
-            const audioOnly = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+            const audioOnly = await navigator.mediaDevices.getUserMedia({
+              audio: getAudioConstraints(),
+              video: false,
+            });
             if (!active) {
               audioOnly.getTracks().forEach((t) => t.stop());
               return;
             }
             localStreamRef.current = audioOnly;
-            const aTrack = audioOnly.getAudioTracks()[0] || null;
-            if (aTrack) await audioTransceiver.sender.replaceTrack(aTrack).catch(() => {});
+            await attachLocalTracks(audioOnly);
             setCamOn(false);
             setHasLocalVideo(false);
             setMediaNotice('Chamada de voz ativa (câmera sem permissão)');
@@ -421,6 +559,10 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
         }
       }
 
+      if (!active) return;
+
+      // Ensure Realtime room subscription is joined before exchanging invite/accept/SDP
+      await waitForCallRoomReady(call.callId);
       if (!active) return;
 
       if (call.direction === 'outgoing') {
@@ -461,7 +603,7 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
         }, 35_000);
       } else {
         await sendCallSignal(
-          { callId: call.callId },
+          { inboxUserId: call.peerId, callId: call.callId },
           {
             type: 'call:accept',
             callId: call.callId,
@@ -477,6 +619,8 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
 
     return () => {
       active = false;
+      initialSignalingReadyRef.current = false;
+      renegotiateRef.current = null;
       if (inviteInterval) window.clearInterval(inviteInterval);
       if (ringTimeout) window.clearTimeout(ringTimeout);
       if (!endedByRemoteRef.current) {
@@ -498,12 +642,14 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
       void unsubRoom();
       pc.close();
       pcRef.current = null;
+      audioSenderRef.current = null;
       videoSenderRef.current = null;
       localStreamRef.current?.getTracks().forEach((t) => t.stop());
       localStreamRef.current = null;
       screenStreamRef.current?.getTracks().forEach((t) => t.stop());
       screenStreamRef.current = null;
-      remoteStreamRef.current = null;
+      remoteVideoStreamRef.current = null;
+      remoteAudioStreamRef.current = null;
       setHasLocalVideo(false);
       setHasRemoteVideo(false);
     };
@@ -525,13 +671,30 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
     );
   };
 
+  const replaceVideoTrackAndRenegotiate = async (track: MediaStreamTrack | null, stream?: MediaStream) => {
+    const sender = videoSenderRef.current;
+    if (!sender) return;
+    await sender.replaceTrack(track).catch(() => {});
+    if (track && stream) {
+      try {
+        (sender as RTCRtpSender & { setStreams?: (...streams: MediaStream[]) => void }).setStreams?.(stream);
+      } catch {
+        // unsupported in Safari
+      }
+    }
+    if (track) {
+      await renegotiateRef.current?.();
+    }
+  };
+
   const handleToggleCamera = async () => {
+    resumeRemoteAudio();
     if (camOn) {
       localStreamRef.current?.getVideoTracks().forEach((t) => {
         t.enabled = false;
       });
       if (!screenSharing) {
-        await videoSenderRef.current?.replaceTrack(null).catch(() => {});
+        await replaceVideoTrackAndRenegotiate(null);
         setHasLocalVideo(false);
       }
       setCamOn(false);
@@ -541,12 +704,12 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
 
     const existingTracks =
       localStreamRef.current?.getVideoTracks().filter((t) => t.readyState === 'live') ?? [];
-    if (existingTracks.length > 0) {
+    if (existingTracks.length > 0 && localStreamRef.current) {
       existingTracks.forEach((t) => {
         t.enabled = true;
       });
       if (!screenSharing) {
-        await videoSenderRef.current?.replaceTrack(existingTracks[0]).catch(() => {});
+        await replaceVideoTrackAndRenegotiate(existingTracks[0], localStreamRef.current);
       }
       setCamOn(true);
       setHasLocalVideo(true);
@@ -561,7 +724,7 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
         return;
       }
       const camStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user' },
+        video: { facingMode },
         audio: false,
       });
       const vidTrack = camStream.getVideoTracks()[0];
@@ -575,7 +738,7 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
         localStreamRef.current.addTrack(vidTrack);
       }
       if (!screenSharing) {
-        await videoSenderRef.current?.replaceTrack(vidTrack).catch(() => {});
+        await replaceVideoTrackAndRenegotiate(vidTrack, localStreamRef.current);
       }
       setCamOn(true);
       setHasLocalVideo(true);
@@ -588,7 +751,40 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
     }
   };
 
+  const handleFlipCamera = async () => {
+    if (!camOn || screenSharing || !navigator.mediaDevices?.getUserMedia) return;
+    const nextFacing = facingMode === 'user' ? 'environment' : 'user';
+    try {
+      const nextStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: nextFacing },
+        audio: false,
+      });
+      const nextTrack = nextStream.getVideoTracks()[0];
+      if (!nextTrack) return;
+
+      const oldTracks = localStreamRef.current?.getVideoTracks() ?? [];
+      oldTracks.forEach((t) => {
+        t.stop();
+        localStreamRef.current?.removeTrack(t);
+      });
+      if (!localStreamRef.current) {
+        localStreamRef.current = new MediaStream([nextTrack]);
+      } else {
+        localStreamRef.current.addTrack(nextTrack);
+      }
+      await replaceVideoTrackAndRenegotiate(nextTrack, localStreamRef.current);
+      setFacingMode(nextFacing);
+      setHasLocalVideo(true);
+      if (localVideoRef.current) {
+        localVideoRef.current.srcObject = localStreamRef.current;
+      }
+    } catch {
+      setMediaNotice('Não foi possível alternar a câmera neste aparelho');
+    }
+  };
+
   const toggleScreenShare = async () => {
+    resumeRemoteAudio();
     if (screenSharing) {
       screenStreamRef.current?.getTracks().forEach((t) => t.stop());
       screenStreamRef.current = null;
@@ -598,18 +794,19 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
           ? localStreamRef.current?.getVideoTracks().find((t) => t.readyState === 'live' && t.enabled) ||
             null
           : null;
-      await videoSenderRef.current?.replaceTrack(camTrack).catch(() => {});
+      await replaceVideoTrackAndRenegotiate(camTrack, localStreamRef.current || undefined);
       setHasLocalVideo(Boolean(camTrack));
       setMediaNotice('');
       notifyMediaState(camOn, false);
       return;
     }
 
+    if (!canScreenShare) {
+      setMediaNotice('Compartilhar tela não é suportado pelo navegador deste celular/iOS');
+      return;
+    }
+
     try {
-      if (!navigator.mediaDevices?.getDisplayMedia) {
-        setMediaNotice('Compartilhamento de tela indisponível neste aparelho');
-        return;
-      }
       const displayStream = await navigator.mediaDevices.getDisplayMedia({
         video: true,
         audio: false,
@@ -618,7 +815,7 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
       if (!displayTrack) return;
 
       screenStreamRef.current = displayStream;
-      await videoSenderRef.current?.replaceTrack(displayTrack).catch(() => {});
+      await replaceVideoTrackAndRenegotiate(displayTrack, displayStream);
       setScreenSharing(true);
       setHasLocalVideo(true);
       setMediaNotice('Compartilhando sua tela ao vivo');
@@ -632,13 +829,18 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
             ? localStreamRef.current?.getVideoTracks().find((t) => t.readyState === 'live' && t.enabled) ||
               null
             : null;
-        void videoSenderRef.current?.replaceTrack(camTrack).catch(() => {});
+        void replaceVideoTrackAndRenegotiate(camTrack, localStreamRef.current || undefined);
         setHasLocalVideo(Boolean(camTrack));
         setMediaNotice('');
         notifyMediaState(camOn, false);
       });
-    } catch {
-      setMediaNotice('Compartilhamento de tela cancelado');
+    } catch (err) {
+      const name = err instanceof DOMException ? err.name : '';
+      if (name === 'NotSupportedError') {
+        setMediaNotice('Compartilhamento de tela indisponível neste navegador');
+      } else {
+        setMediaNotice('Compartilhamento de tela cancelado');
+      }
     }
   };
 
@@ -654,8 +856,21 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
           ? 'Encerrada'
           : formatDuration(callSec);
 
-  // Hidden audio element so remote voice plays cleanly even if remote camera is off
-  const audioEl = <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />;
+  // sr-only (instead of display:none) so iOS/Android keep audio playback active
+  const audioEl = (
+    <audio
+      ref={remoteAudioRef}
+      autoPlay
+      playsInline
+      onCanPlay={() => {
+        if (remoteAudioRef.current) {
+          remoteAudioRef.current.muted = !speaker;
+          void remoteAudioRef.current.play().then(() => setAudioBlocked(false)).catch(() => {});
+        }
+      }}
+      className="sr-only"
+    />
+  );
 
   if (pipMinimized) {
     return (
@@ -682,7 +897,10 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
             <div className="flex items-center gap-1">
               <button
                 type="button"
-                onClick={() => setPipMinimized(false)}
+                onClick={() => {
+                  resumeRemoteAudio();
+                  setPipMinimized(false);
+                }}
                 aria-label="Expandir chamada"
                 className="flex h-6 w-6 items-center justify-center rounded-full bg-white/15 text-white"
               >
@@ -704,134 +922,189 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
   }
 
   return (
-    <div className="fixed inset-0 z-50 mx-auto flex w-full max-w-md flex-col justify-between bg-[#0B0B0D]/95 px-5 py-8 backdrop-blur-xl">
-      {audioEl}
-      <div className="flex items-start justify-between">
-        <div>
-          <p className="text-xs font-medium text-up">
-            {peerScreenSharing
-              ? `${call.peerName} está compartilhando tela`
-              : screenSharing
-                ? 'Compartilhamento de Tela Ativo'
-                : hasRemoteVideo || showLocalPip
-                  ? 'Chamada de Vídeo Ao Vivo'
-                  : 'Chamada de Voz Ao Vivo'}
-          </p>
-          <h2 className="mt-1 text-xl font-bold text-white">{call.peerName}</h2>
-          <p className="mt-0.5 font-mono text-xs tabular-nums text-text-2">{statusLabel}</p>
+    <div
+      onClick={resumeRemoteAudio}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xl"
+    >
+      <div className="flex h-full w-full max-w-md flex-col justify-between bg-[#0B0B0D]/95 px-5 pt-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] md:h-[90dvh] md:max-w-3xl md:rounded-3xl md:border md:border-white/10 md:px-8 md:py-7">
+        {audioEl}
+        <div className="flex items-start justify-between">
+          <div>
+            <p className="text-xs font-medium text-up">
+              {peerScreenSharing
+                ? `${call.peerName} está compartilhando tela`
+                : screenSharing
+                  ? 'Compartilhamento de Tela Ativo'
+                  : hasRemoteVideo || showLocalPip
+                    ? 'Chamada de Vídeo Ao Vivo'
+                    : 'Chamada de Voz Ao Vivo'}
+            </p>
+            <h2 className="mt-1 text-xl font-bold text-white">{call.peerName}</h2>
+            <p className="mt-0.5 font-mono text-xs tabular-nums text-text-2">{statusLabel}</p>
+          </div>
+
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setPipMinimized(true);
+            }}
+            aria-label="Minimizar chamada"
+            className="flex h-10 items-center gap-1.5 rounded-full bg-surface-2 px-3 text-xs font-medium text-white hairline hover:bg-surface-3"
+          >
+            <Minimize2 size={14} />
+            Mini-Player
+          </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setPipMinimized(true)}
-          aria-label="Minimizar chamada"
-          className="flex h-10 items-center gap-1.5 rounded-full bg-surface-2 px-3 text-xs font-medium text-white hairline hover:bg-surface-3"
-        >
-          <Minimize2 size={14} />
-          Mini-Player
-        </button>
-      </div>
-
-      {/* Área Principal: Vídeo / Tela Remota + PiP Local */}
-      <div className="relative my-4 flex flex-1 flex-col items-center justify-center overflow-hidden rounded-3xl bg-[#0F0F13] hairline">
-        {hasRemoteVideo ? (
-          <video
-            ref={remoteVideoRef}
-            autoPlay
-            playsInline
-            muted
-            className="h-full w-full object-contain bg-black"
-          />
-        ) : (
-          <div className="flex flex-col items-center gap-4 p-6 text-center">
-            <Avatar name={call.peerName} src={call.peerAvatar} size={116} ring speaking={callStatus === 'connected'} />
-            <span className="rounded-full bg-white/[0.06] px-3.5 py-1 text-xs font-medium text-text-2 hairline">
-              {callStatus === 'calling'
-                ? `Chamando ${call.peerName}…`
-                : callStatus === 'connecting'
-                  ? 'Estabelecendo conexão…'
-                  : 'Câmera do contato desligada'}
-            </span>
-          </div>
-        )}
-
-        {/* Mini-visualização da sua câmera ou tela compartilhada */}
-        {showLocalPip && (
-          <div className="absolute right-3 top-3 h-36 w-24 overflow-hidden rounded-2xl border border-white/20 bg-black shadow-xl">
+        {/* Área Principal: Vídeo / Tela Remota + PiP Local */}
+        <div className="relative my-4 flex flex-1 flex-col items-center justify-center overflow-hidden rounded-3xl bg-[#0F0F13] hairline">
+          {hasRemoteVideo ? (
             <video
-              ref={localVideoRef}
+              ref={remoteVideoRef}
               autoPlay
               playsInline
               muted
-              className="h-full w-full object-cover"
+              className="h-full w-full object-contain bg-black"
             />
-            <span className="absolute bottom-1 left-1 rounded bg-black/70 px-1.5 py-0.5 text-[9px] font-medium text-white">
-              {screenSharing ? 'Sua tela' : 'Você'}
-            </span>
-          </div>
-        )}
+          ) : (
+            <div className="flex flex-col items-center gap-4 p-6 text-center">
+              <Avatar name={call.peerName} src={call.peerAvatar} size={116} ring speaking={callStatus === 'connected'} />
+              <span className="rounded-full bg-white/[0.06] px-3.5 py-1 text-xs font-medium text-text-2 hairline">
+                {callStatus === 'calling'
+                  ? `Chamando ${call.peerName}…`
+                  : callStatus === 'connecting'
+                    ? 'Estabelecendo conexão…'
+                    : 'Câmera do contato desligada'}
+              </span>
+            </div>
+          )}
 
-        {mediaNotice && (
-          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full bg-black/80 px-3 py-1 text-[11px] text-text-2 whitespace-nowrap">
-            {mediaNotice}
-          </div>
-        )}
-      </div>
+          {/* Mini-visualização da sua câmera ou tela compartilhada */}
+          {showLocalPip && (
+            <div className="absolute right-3 top-3 h-36 w-24 overflow-hidden rounded-2xl border border-white/20 bg-black shadow-xl md:h-44 md:w-32">
+              <video
+                ref={localVideoRef}
+                autoPlay
+                playsInline
+                muted
+                className="h-full w-full object-cover"
+              />
+              <span className="absolute bottom-1 left-1 rounded bg-black/70 px-1.5 py-0.5 text-[9px] font-medium text-white">
+                {screenSharing ? 'Sua tela' : 'Você'}
+              </span>
+            </div>
+          )}
 
-      {/* Controles da Chamada */}
-      <div className="flex items-center justify-center gap-3.5">
-        <button
-          type="button"
-          onClick={() => setMuted((m) => !m)}
-          aria-label={muted ? 'Ativar microfone' : 'Silenciar microfone'}
-          className={`flex h-13 w-13 items-center justify-center rounded-full hairline transition ${
-            muted ? 'bg-white text-black' : 'bg-surface-2 text-white'
-          }`}
-        >
-          {muted ? <MicOff size={20} /> : <Mic size={20} />}
-        </button>
+          {audioBlocked && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                resumeRemoteAudio();
+              }}
+              className="absolute top-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 rounded-full bg-up px-4 py-2 text-xs font-bold text-black shadow-xl"
+            >
+              <Volume2 size={14} />
+              Toque para ativar o áudio
+            </button>
+          )}
 
-        <button
-          type="button"
-          onClick={() => void handleToggleCamera()}
-          aria-label={camOn ? 'Desligar câmera' : 'Ligar câmera'}
-          className={`flex h-13 w-13 items-center justify-center rounded-full hairline transition ${
-            !camOn ? 'bg-surface-2 text-text-3' : 'bg-white text-black'
-          }`}
-        >
-          {camOn ? <Video size={20} /> : <VideoOff size={20} />}
-        </button>
+          {mediaNotice && (
+            <div className="absolute bottom-3 left-1/2 max-w-[90%] -translate-x-1/2 truncate rounded-full bg-black/80 px-3.5 py-1 text-[11px] text-text-2">
+              {mediaNotice}
+            </div>
+          )}
+        </div>
 
-        <button
-          type="button"
-          onClick={() => void toggleScreenShare()}
-          aria-label={screenSharing ? 'Parar compartilhamento' : 'Compartilhar tela'}
-          className={`flex h-13 w-13 items-center justify-center rounded-full hairline transition ${
-            screenSharing ? 'bg-up text-black' : 'bg-surface-2 text-white'
-          }`}
-        >
-          {screenSharing ? <MonitorOff size={20} /> : <Monitor size={20} />}
-        </button>
+        {/* Controles da Chamada */}
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              resumeRemoteAudio();
+              setMuted((m) => !m);
+            }}
+            aria-label={muted ? 'Ativar microfone' : 'Silenciar microfone'}
+            className={`flex h-12 w-12 items-center justify-center rounded-full hairline transition md:h-13 md:w-13 ${
+              muted ? 'bg-white text-black' : 'bg-surface-2 text-white'
+            }`}
+          >
+            {muted ? <MicOff size={20} /> : <Mic size={20} />}
+          </button>
 
-        <button
-          type="button"
-          onClick={() => setSpeaker((s) => !s)}
-          aria-label="Alternar viva-voz"
-          className={`flex h-13 w-13 items-center justify-center rounded-full hairline transition ${
-            speaker ? 'bg-surface-2 text-white' : 'bg-surface-1 text-text-3'
-          }`}
-        >
-          {speaker ? <Volume2 size={20} /> : <VolumeX size={20} />}
-        </button>
+          <button
+            type="button"
+            onClick={() => void handleToggleCamera()}
+            aria-label={camOn ? 'Desligar câmera' : 'Ligar câmera'}
+            className={`flex h-12 w-12 items-center justify-center rounded-full hairline transition md:h-13 md:w-13 ${
+              !camOn ? 'bg-surface-2 text-text-3' : 'bg-white text-black'
+            }`}
+          >
+            {camOn ? <Video size={20} /> : <VideoOff size={20} />}
+          </button>
 
-        <button
-          type="button"
-          onClick={onEnd}
-          aria-label="Encerrar chamada"
-          className="flex h-13 w-13 items-center justify-center rounded-full bg-down text-white transition active:scale-95"
-        >
-          <PhoneOff size={20} />
-        </button>
+          {camOn && !screenSharing && (
+            <button
+              type="button"
+              onClick={() => void handleFlipCamera()}
+              aria-label="Inverter câmera"
+              title="Inverter câmera frontal/traseira"
+              className="flex h-12 w-12 items-center justify-center rounded-full bg-surface-2 text-white hairline transition hover:bg-surface-3 md:h-13 md:w-13"
+            >
+              <RefreshCw size={18} />
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => void toggleScreenShare()}
+            aria-label={screenSharing ? 'Parar compartilhamento' : 'Compartilhar tela'}
+            title={
+              canScreenShare
+                ? screenSharing
+                  ? 'Parar compartilhamento'
+                  : 'Compartilhar tela'
+                : 'Compartilhar tela indisponível neste aparelho'
+            }
+            className={`flex h-12 w-12 items-center justify-center rounded-full hairline transition md:h-13 md:w-13 ${
+              screenSharing
+                ? 'bg-up text-black'
+                : !canScreenShare
+                  ? 'bg-surface-1 text-text-3 opacity-60'
+                  : 'bg-surface-2 text-white'
+            }`}
+          >
+            {screenSharing ? <MonitorOff size={20} /> : <Monitor size={20} />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              const next = !speaker;
+              setSpeaker(next);
+              if (remoteAudioRef.current) {
+                remoteAudioRef.current.muted = !next;
+                if (next) void remoteAudioRef.current.play().catch(() => setAudioBlocked(true));
+              }
+            }}
+            aria-label="Alternar viva-voz"
+            className={`flex h-12 w-12 items-center justify-center rounded-full hairline transition md:h-13 md:w-13 ${
+              speaker ? 'bg-surface-2 text-white' : 'bg-surface-1 text-text-3'
+            }`}
+          >
+            {speaker ? <Volume2 size={20} /> : <VolumeX size={20} />}
+          </button>
+
+          <button
+            type="button"
+            onClick={onEnd}
+            aria-label="Encerrar chamada"
+            className="flex h-12 w-12 items-center justify-center rounded-full bg-down text-white transition active:scale-95 md:h-13 md:w-13"
+          >
+            <PhoneOff size={20} />
+          </button>
+        </div>
       </div>
     </div>
   );

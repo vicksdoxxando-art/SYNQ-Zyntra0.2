@@ -26,6 +26,8 @@ import {
 import {
   buildNewUser,
   canAccessFounderDashboard,
+  canModerateTarget,
+  canModerateUsers,
   getBrandName,
   isFounderUser,
   VIDEO_NICHES,
@@ -249,7 +251,7 @@ export function FeedView({
     if (!mergedAccountsMap.has(r.id)) mergedAccountsMap.set(r.id, r);
   }
   const mergedAccounts = Array.from(mergedAccountsMap.values());
-  const founderCanSeeRestricted = canAccessFounderDashboard(user);
+  const founderCanSeeRestricted = canModerateUsers(user);
 
   const myStories = stories.filter((s) => s.authorId === user.id);
   const otherStories = stories.filter((s) => {
@@ -864,7 +866,7 @@ export function FeedView({
                 const isMe = post.authorId === user.id;
                 const isLiked = post.likedByIds.includes(user.id);
                 const isSaved = post.savedByIds.includes(user.id);
-                const canDelete = isMe || canAccessFounderDashboard(user);
+                const canDelete = isMe || canModerateUsers(user);
                 const isAudioPlaying = playingPostId === post.id;
                 const shouldBlur = Boolean(
                   user.settings?.blurSensitiveMedia &&
@@ -975,7 +977,16 @@ export function FeedView({
 
                         {openMenuId === post.id && (
                           <div className="absolute right-0 top-9 z-30 w-48 overflow-hidden rounded-xl bg-surface-2 shadow-2xl hairline">
-                            {founderCanSeeRestricted && !isMe && !authorIsOfficial && (
+                            {canModerateTarget(
+                              user,
+                              postAuthor ||
+                                buildNewUser({
+                                  id: post.authorId,
+                                  name: post.authorName,
+                                  handle: post.authorHandle,
+                                  isOfficial: post.isOfficial,
+                                })
+                            ) && (
                               <button
                                 type="button"
                                 onClick={() => {
@@ -985,7 +996,9 @@ export function FeedView({
                                 className="flex w-full items-center gap-2 px-3.5 py-2.5 text-left text-xs font-medium text-up hover:bg-white/5"
                               >
                                 <ShieldAlert size={13} />
-                                Ferramentas do Fundador
+                                {canAccessFounderDashboard(user)
+                                  ? 'Ferramentas do Fundador'
+                                  : 'Moderar conta'}
                               </button>
                             )}
                             {canDelete && (

@@ -22,6 +22,7 @@ import {
 import {
   addHighlight,
   addStory,
+  canModerateUsers,
   deleteHighlight,
   deleteStory,
   markStoryViewed,
@@ -167,7 +168,7 @@ export function StoryViewerModal({
 
   if (!open || !current) return null;
 
-  const canModify = current.authorId === currentUser.id || currentUser.role === 'owner';
+  const canModify = current.authorId === currentUser.id || canModerateUsers(currentUser);
 
   const prev = () => {
     if (index > 0) setIndex((i) => i - 1);
@@ -189,7 +190,7 @@ export function StoryViewerModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/95">
-      <div className="relative flex h-full w-full max-w-md flex-col overflow-hidden bg-[#0B0B0D]">
+      <div className="relative flex h-full w-full max-w-md flex-col overflow-hidden bg-[#0B0B0D] md:h-[90dvh] md:max-w-lg md:rounded-2xl md:border md:border-white/10">
         {/* Top Progress Bars & Controls */}
         <div className="absolute inset-x-0 top-0 z-30 bg-gradient-to-b from-black/85 via-black/40 to-transparent px-3 pt-3 pb-6">
           <div className="mb-3 flex gap-1.5">

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Ban,
+  Bell,
   Eye,
   EyeOff,
   Home,
@@ -11,16 +12,18 @@ import {
   Phone,
   PhoneIncoming,
   PhoneOff,
+  Shield,
   TrendingUp,
   User,
   Video,
 } from 'lucide-react';
 import {
+  APP_LOGO,
   DEFAULT_CONNECTIONS,
   EMPTY_SPOTIFY_ACTIVITY,
   acknowledgeAccountWarning,
   buildNewUser,
-  canAccessFounderDashboard,
+  canModerateUsers,
   createChatThread,
   deletePost,
   getAccounts,
@@ -103,12 +106,19 @@ import { Avatar } from '@/components/Avatar';
 import { sendCallSignal, subscribeCallInbox } from '@/services/callSignaling';
 import { NotificationsSheet } from '@/components/NotificationsSheet';
 import { AppLockScreen } from '@/components/AppLockScreen';
+import { AppIntroOverlay } from '@/components/AppIntroOverlay';
 import { UserProfileSheet } from '@/components/UserProfileSheet';
 import {
   HighlightComposerSheet,
   StoryComposerSheet,
   StoryViewerModal,
 } from '@/components/StoryModals';
+import {
+  playNotificationChime,
+  showDeviceNotification,
+  startIncomingCallRingtone,
+  unlockNotificationAudio,
+} from '@/utils/deviceNotifications';
 
 type TabKey = 'feed' | 'reels' | 'chat' | 'crypto' | 'profile';
 
@@ -147,7 +157,9 @@ export default function App() {
   const [reports, setReports] = useState<ReportEntry[]>(() => getReports());
   const [requests, setRequests] = useState<CommunityRequest[]>(() => getCommunityRequests());
   const [sentinelaAlerts, setSentinelaAlerts] = useState<SentinelaAlert[]>(() => getSentinelaAlerts());
-  const [notifications, setNotifications] = useState<NotificationItem[]>(() => getNotifications());
+  const [notifications, setNotifications] = useState<NotificationItem[]>(() =>
+    getNotifications(getCurrentUserId() ?? undefined)
+  );
   const [loginActivity, setLoginActivity] = useState<LoginActivityEntry[]>(() => getLoginActivity());
 
   const [composerOpen, setComposerOpen] = useState(false);
@@ -185,6 +197,14 @@ export default function App() {
     const initial = getCurrentUser();
     return Boolean(initial?.settings?.appLockEnabled && initial.security?.pinHash);
   });
+  const [introDone, setIntroDone] = useState(false);
+
+  const tabRef = useRef<TabKey>(tab);
+  tabRef.current = tab;
+  const openChatThreadRef = useRef<string | null>(null);
+  const watchedUserIdRef = useRef<string | null>(null);
+  const seenMessageIdsRef = useRef<Set<string> | null>(null);
+  const seenNotifIdsRef = useRef<Set<string> | null>(null);
 
   const scheduleNavHide = (delayMs = 3000) => {
     if (navTimerRef.current !== null) {
@@ -202,8 +222,11 @@ export default function App() {
 
   useEffect(() => {
     scheduleNavHide(2600);
+    const unlockHandler = () => unlockNotificationAudio();
+    window.addEventListener('pointerdown', unlockHandler, { passive: true });
     return () => {
       if (navTimerRef.current !== null) window.clearTimeout(navTimerRef.current);
+      window.removeEventListener('pointerdown', unlockHandler);
     };
   }, []);
 
@@ -247,7 +270,7 @@ export default function App() {
     setReports(getReports());
     setRequests(getCommunityRequests());
     setSentinelaAlerts(getSentinelaAlerts());
-    setNotifications(getNotifications());
+    setNotifications(getNotifications(getCurrentUserId() ?? undefined));
     setLoginActivity(getLoginActivity());
   };
 
@@ -338,6 +361,23 @@ export default function App() {
     };
   }, []);
 
+  // Periodic sync fallback (8s on Chat tab, 18s on other tabs) so messages & notifications arrive in real time even without WS
+  useEffect(() => {
+    if (!user?.id) return;
+    let active = true;
+    const intervalMs = tab === 'chat' ? 8000 : 18000;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      void bootstrapFromCloud().then(() => {
+        if (active) refreshAll();
+      });
+    }, intervalMs);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [user?.id, tab]);
+
   // Global listener for incoming WebRTC voice / video calls
   useEffect(() => {
     if (!user?.id || user.suspended || user.banned) return;
@@ -393,60 +433,149 @@ export default function App() {
     };
   }, [user?.id, user?.suspended, user?.banned]);
 
-  // Subtle Web Audio chime while an incoming call modal is ringing
+  // Ringtone, vibration & device alert while an incoming call modal is ringing
   useEffect(() => {
-    if (!incomingCall || user?.settings?.soundEffects === false) return;
-    if (typeof window === 'undefined') return;
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
+    if (!incomingCall) return;
+    const soundEnabled = user?.settings?.soundEffects !== false;
+    const stopRingtone = startIncomingCallRingtone({ soundEnabled });
 
-    let ctx: AudioContext | null = null;
-    try {
-      ctx = new AudioCtx();
-    } catch {
+    if (user?.settings?.pushNotifications !== false) {
+      void showDeviceNotification({
+        title: incomingCall.video ? 'Chamada de vídeo recebida' : 'Chamada de voz recebida',
+        body: `${incomingCall.fromName} está ligando para você no ${getBrandName()}.`,
+        tag: `call-${incomingCall.callId}`,
+        icon: incomingCall.fromAvatar,
+        requireInteraction: true,
+        onClick: () => {
+          window.focus();
+        },
+      });
+    }
+
+    return () => {
+      stopRingtone();
+    };
+  }, [incomingCall?.callId, user?.settings?.soundEffects, user?.settings?.pushNotifications]);
+
+  // Trigger real device notifications & subtle chime when new DMs or alerts arrive
+  useEffect(() => {
+    if (!user?.id) {
+      watchedUserIdRef.current = null;
+      seenMessageIdsRef.current = null;
+      seenNotifIdsRef.current = null;
       return;
     }
 
-    const playChime = () => {
-      if (!ctx) return;
-      try {
-        if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined);
-        const now = ctx.currentTime;
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(523.25, now);
-        osc.frequency.setValueAtTime(659.25, now + 0.14);
-        gain.gain.setValueAtTime(0.001, now);
-        gain.gain.exponentialRampToValueAtTime(0.06, now + 0.04);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start(now);
-        osc.stop(now + 0.45);
-      } catch {
-        // ignore audio policy failures before user interaction
-      }
-    };
+    if (watchedUserIdRef.current !== user.id) {
+      watchedUserIdRef.current = user.id;
+      seenMessageIdsRef.current = new Set(
+        chats.flatMap((c) => (Array.isArray(c.messages) ? c.messages.map((m) => m.id) : []))
+      );
+      seenNotifIdsRef.current = new Set(notifications.map((n) => n.id));
+      return;
+    }
 
-    playChime();
-    const interval = window.setInterval(playChime, 2400);
-    return () => {
-      window.clearInterval(interval);
-      if (ctx) void ctx.close().catch(() => undefined);
-    };
-  }, [incomingCall?.callId, user?.settings?.soundEffects]);
+    const pushEnabled = user.settings?.pushNotifications !== false;
+    const soundEnabled = user.settings?.soundEffects !== false;
+    const showPreviews = user.settings?.messagePreviews !== false;
+    const now = Date.now();
+
+    if (seenMessageIdsRef.current) {
+      const newlyArrived: Array<{ chat: ChatThread; text: string; senderName: string; hasMedia: boolean }> = [];
+      for (const c of chats) {
+        const msgs = Array.isArray(c.messages) ? c.messages : [];
+        for (const m of msgs) {
+          if (seenMessageIdsRef.current.has(m.id)) continue;
+          seenMessageIdsRef.current.add(m.id);
+          if (m.senderId === user.id || c.muted || c.blocked) continue;
+          if (now - (m.createdAt || 0) > 180_000) continue;
+          newlyArrived.push({
+            chat: c,
+            text: m.text,
+            senderName: c.customNickname || m.senderName || c.peerName,
+            hasMedia: Boolean(m.media),
+          });
+        }
+      }
+
+      if (newlyArrived.length > 0) {
+        const latest = newlyArrived[newlyArrived.length - 1];
+        const viewingSameThread =
+          tabRef.current === 'chat' &&
+          openChatThreadRef.current === latest.chat.id &&
+          document.visibilityState === 'visible';
+
+        if (!viewingSameThread) {
+          if (soundEnabled) playNotificationChime(true);
+          if (pushEnabled) {
+            const body = showPreviews
+              ? latest.text || (latest.hasMedia ? 'Enviou uma mídia ou figurinha' : 'Nova mensagem')
+              : 'Você recebeu uma nova mensagem.';
+            void showDeviceNotification({
+              title: latest.senderName,
+              body,
+              tag: `dm-${latest.chat.id}`,
+              icon: latest.chat.peerAvatar,
+              onClick: () => {
+                setActiveChatId(latest.chat.id);
+                setTab('chat');
+              },
+            });
+          }
+        }
+      }
+    }
+
+    if (seenNotifIdsRef.current) {
+      const freshNotifs: NotificationItem[] = [];
+      for (const n of notifications) {
+        if (seenNotifIdsRef.current.has(n.id)) continue;
+        seenNotifIdsRef.current.add(n.id);
+        if (n.read || n.actorId === user.id) continue;
+        if (now - (n.createdAt || 0) > 180_000) continue;
+        freshNotifs.push(n);
+      }
+      if (freshNotifs.length > 0) {
+        const latest = freshNotifs[0];
+        if (soundEnabled) playNotificationChime(false);
+        if (pushEnabled) {
+          void showDeviceNotification({
+            title: getBrandName(),
+            body: `${latest.actorHandle} ${latest.text}`,
+            tag: `notif-${latest.id}`,
+            onClick: () => setNotificationsOpen(true),
+          });
+        }
+      }
+    }
+  }, [
+    user?.id,
+    user?.settings?.pushNotifications,
+    user?.settings?.soundEffects,
+    user?.settings?.messagePreviews,
+    chats,
+    notifications,
+  ]);
 
   const fetchLiveCrypto = async () => {
     setCryptoLoading(true);
     setCryptoError('');
     try {
       const res = await fetch('/api/crypto/markets');
-      const data = (await res.json()) as {
+      const rawText = await res.text();
+      let data: {
         assets?: CryptoAsset[];
         updatedAt?: number;
         error?: string;
-      };
+      } = {};
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText) as typeof data;
+        } catch {
+          setCryptoError('Resposta inválida do servidor de cotações.');
+          return;
+        }
+      }
       if (!res.ok || !Array.isArray(data.assets) || data.assets.length === 0) {
         setCryptoError(data.error || 'Cotações indisponíveis no momento.');
         return;
@@ -671,6 +800,7 @@ export default function App() {
   if (!user) {
     return (
       <div className="min-h-dvh bg-[#0B0B0D]">
+        {!introDone && <AppIntroOverlay onFinish={() => setIntroDone(true)} />}
         <LoginView
           externalNotice={accountDeletedNotice}
           onSuccess={(u) => {
@@ -698,7 +828,7 @@ export default function App() {
     );
   }
 
-  const ownerPanelEl = canAccessFounderDashboard(user) ? (
+  const ownerPanelEl = canModerateUsers(user) ? (
     <OwnerPanelSheet
       open={ownerPanelOpen}
       onClose={() => setOwnerPanelOpen(false)}
@@ -752,7 +882,7 @@ export default function App() {
   }
 
   const accountLookup = new Map(accounts.map((a) => [a.id, a]));
-  const founderSeeAll = canAccessFounderDashboard(user);
+  const founderSeeAll = canModerateUsers(user);
   const reels = posts.filter((p) => {
     if (p.kind !== 'reel' && p.media?.kind !== 'video') return false;
     const author = accountLookup.get(p.authorId);
@@ -814,8 +944,147 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-dvh bg-[#070709] text-text">
-      <div className="relative mx-auto min-h-dvh w-full max-w-md bg-[#0B0B0D] sm:border-x sm:border-white/[0.06]">
+    <div className="min-h-dvh bg-[#070709] text-text md:flex">
+      {!introDone && (
+        <AppIntroOverlay
+          reducedMotion={Boolean(user?.settings?.reducedMotion)}
+          onFinish={() => setIntroDone(true)}
+        />
+      )}
+      {/* Desktop / Tablet Sidebar Navigation */}
+      <aside
+        aria-label="Navegação lateral"
+        className="hidden md:sticky md:top-0 md:flex md:h-dvh md:w-60 md:shrink-0 md:flex-col md:justify-between md:border-r md:border-white/[0.08] md:bg-[#0B0B0D] md:px-3 md:py-5 lg:w-64"
+      >
+        <div className="space-y-6">
+          <div className="flex items-center gap-2.5 px-2.5">
+            <img
+              src={APP_LOGO}
+              alt={getBrandName()}
+              className="h-8 w-8 rounded-xl bg-black object-cover hairline"
+            />
+            <span className="text-lg font-bold tracking-tight text-white">{getBrandName()}</span>
+          </div>
+
+          <nav className="space-y-1">
+            <button
+              type="button"
+              onClick={() => setTab('feed')}
+              className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
+                tab === 'feed'
+                  ? 'bg-surface-2 text-white hairline'
+                  : 'text-text-2 hover:bg-surface-1 hover:text-white'
+              }`}
+            >
+              <Home size={19} strokeWidth={tab === 'feed' ? 2.2 : 1.75} />
+              <span>Feed</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setTargetReelId(null);
+                setTab('reels');
+              }}
+              className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
+                tab === 'reels'
+                  ? 'bg-surface-2 text-white hairline'
+                  : 'text-text-2 hover:bg-surface-1 hover:text-white'
+              }`}
+            >
+              <MinimalPlayIcon active={tab === 'reels'} />
+              <span>Reels</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setTab('chat')}
+              className={`flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-sm font-medium transition ${
+                tab === 'chat'
+                  ? 'bg-surface-2 text-white hairline'
+                  : 'text-text-2 hover:bg-surface-1 hover:text-white'
+              }`}
+            >
+              <span className="flex items-center gap-3">
+                <MessageCircle size={19} strokeWidth={tab === 'chat' ? 2.2 : 1.75} />
+                <span>Chat</span>
+              </span>
+              {unreadTotal > 0 && (
+                <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-white px-1.5 text-[11px] font-bold text-black tabular-nums">
+                  {unreadTotal}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setTab('crypto')}
+              className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
+                tab === 'crypto'
+                  ? 'bg-surface-2 text-white hairline'
+                  : 'text-text-2 hover:bg-surface-1 hover:text-white'
+              }`}
+            >
+              <TrendingUp size={19} strokeWidth={tab === 'crypto' ? 2.2 : 1.75} />
+              <span>Cripto</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setTab('profile')}
+              className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
+                tab === 'profile'
+                  ? 'bg-surface-2 text-white hairline'
+                  : 'text-text-2 hover:bg-surface-1 hover:text-white'
+              }`}
+            >
+              <User size={19} strokeWidth={tab === 'profile' ? 2.2 : 1.75} />
+              <span>Perfil</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setNotificationsOpen(true)}
+              className="flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-sm font-medium text-text-2 transition hover:bg-surface-1 hover:text-white"
+            >
+              <span className="flex items-center gap-3">
+                <Bell size={19} strokeWidth={1.75} />
+                <span>Notificações</span>
+              </span>
+              {unreadNotifs > 0 && (
+                <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-up/20 px-1.5 text-[11px] font-bold text-up tabular-nums">
+                  {unreadNotifs}
+                </span>
+              )}
+            </button>
+
+            {canModerateUsers(user) && (
+              <button
+                type="button"
+                onClick={() => setOwnerPanelOpen(true)}
+                className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-amber-300 transition hover:bg-surface-1"
+              >
+                <Shield size={19} strokeWidth={1.75} />
+                <span>Moderação</span>
+              </button>
+            )}
+          </nav>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setTab('profile')}
+          className="flex items-center gap-2.5 rounded-xl bg-surface-1 px-2.5 py-2 text-left hairline transition hover:bg-surface-2"
+        >
+          <Avatar name={user.name} src={user.avatar} size={34} />
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-xs font-semibold text-white">{user.name}</div>
+            <div className="truncate text-[11px] text-text-3">{user.handle}</div>
+          </div>
+        </button>
+      </aside>
+
+      <div className="relative mx-auto min-h-dvh w-full max-w-md bg-[#0B0B0D] sm:border-x sm:border-white/[0.06] md:mx-0 md:max-w-none md:min-w-0 md:flex-1 md:border-x-0">
         <main
           className="min-h-dvh"
           onPointerDown={() => {
@@ -823,6 +1092,7 @@ export default function App() {
           }}
         >
           {tab === 'feed' && (
+            <div className="md:mx-auto md:min-h-dvh md:max-w-2xl md:border-x md:border-white/[0.06]">
             <FeedView
               user={user}
               accounts={accounts}
@@ -855,9 +1125,11 @@ export default function App() {
               onOpenReel={handleOpenReel}
               onAccountsChanged={refreshAll}
             />
+            </div>
           )}
 
           {tab === 'reels' && (
+            <div className="md:mx-auto md:min-h-dvh md:max-w-md md:border-x md:border-white/[0.06]">
             <ReelsView
               user={user}
               reels={reels}
@@ -890,6 +1162,7 @@ export default function App() {
                 setInspectingCommentAuthorState(fallback);
               }}
             />
+            </div>
           )}
 
           {tab === 'chat' && (
@@ -910,7 +1183,8 @@ export default function App() {
               onRequestsChanged={refreshAll}
               onReport={(target) => setReportTarget(target)}
               onInspectAccount={(acct) => setInspectingCommentAuthorState(acct)}
-              onThreadActiveChange={(active) => {
+              onThreadActiveChange={(active, chatId) => {
+                openChatThreadRef.current = active ? (chatId ?? null) : null;
                 if (active) setNavVisible(false);
               }}
               initialChatId={activeChatId}
@@ -918,17 +1192,20 @@ export default function App() {
           )}
 
           {tab === 'crypto' && (
-            <CryptoView
-              assets={crypto}
-              loading={cryptoLoading}
-              error={cryptoError}
-              lastUpdated={cryptoUpdatedAt}
-              onRefresh={() => void fetchLiveCrypto()}
-              onToggleStar={handleToggleCryptoStar}
-            />
+            <div className="md:mx-auto md:min-h-dvh md:max-w-5xl">
+              <CryptoView
+                assets={crypto}
+                loading={cryptoLoading}
+                error={cryptoError}
+                lastUpdated={cryptoUpdatedAt}
+                onRefresh={() => void fetchLiveCrypto()}
+                onToggleStar={handleToggleCryptoStar}
+              />
+            </div>
           )}
 
           {tab === 'profile' && (
+            <div className="md:mx-auto md:min-h-dvh md:max-w-2xl md:border-x md:border-white/[0.06]">
             <ProfileView
               user={user}
               accounts={accounts}
@@ -978,16 +1255,17 @@ export default function App() {
               onLockNow={() => setAppLocked(true)}
               onLogout={handleLogout}
             />
+            </div>
           )}
         </main>
 
-        {/* Auto-hiding Digital Bottom Navigation Bar */}
+        {/* Auto-hiding Digital Bottom Navigation Bar (mobile only) */}
         {!navVisible && (
           <button
             type="button"
             onClick={revealNav}
             aria-label="Mostrar abas de navegação"
-            className="fixed bottom-0 left-1/2 z-40 flex h-5 w-full max-w-md -translate-x-1/2 items-center justify-center bg-gradient-to-t from-[#0B0B0D]/85 to-transparent transition"
+            className="fixed bottom-0 left-1/2 z-40 flex h-6 w-full max-w-md -translate-x-1/2 items-center justify-center bg-gradient-to-t from-[#0B0B0D]/85 to-transparent pb-[env(safe-area-inset-bottom)] transition md:hidden"
           >
             <span className="flex items-center gap-1.5">
               <span className="h-1 w-16 rounded-full bg-white/40 transition-all hover:w-20 hover:bg-white/75" />
@@ -1000,7 +1278,7 @@ export default function App() {
           aria-label="Navegação principal"
           onMouseEnter={() => scheduleNavHide(4000)}
           onTouchStart={() => scheduleNavHide(4000)}
-          className={`fixed bottom-0 left-1/2 z-40 grid h-14 w-full max-w-md -translate-x-1/2 grid-cols-5 items-center bg-[#0B0B0D]/95 px-2 backdrop-blur-lg hairline-t transition-all duration-200 ease-out ${
+          className={`fixed bottom-0 left-1/2 z-40 grid h-[calc(3.5rem+env(safe-area-inset-bottom))] w-full max-w-md -translate-x-1/2 grid-cols-5 items-center bg-[#0B0B0D]/95 px-2 pb-[env(safe-area-inset-bottom)] backdrop-blur-lg hairline-t transition-all duration-200 ease-out md:hidden ${
             navVisible
               ? 'translate-y-0 opacity-100'
               : 'pointer-events-none translate-y-full opacity-0'
@@ -1258,6 +1536,7 @@ export default function App() {
           open={notificationsOpen}
           onClose={() => setNotificationsOpen(false)}
           notifications={notifications}
+          currentUserId={user.id}
           onRefresh={refreshAll}
         />
 

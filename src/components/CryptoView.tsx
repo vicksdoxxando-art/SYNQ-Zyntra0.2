@@ -25,6 +25,21 @@ interface CryptoViewProps {
   onToggleStar: (id: string) => void;
 }
 
+interface QuantMetrics {
+  quantScore: number;
+  probAltaPct: number;
+  probLateralPct: number;
+  probQuedaPct: number;
+  confidencePct: number;
+  ev24hPct: number;
+  volatility24hPct: number;
+  liquidityLogScore: number;
+  turnoverRatio: number;
+  buyPressurePct: number;
+  momentumIndex: number;
+  riskReward: number;
+}
+
 interface BestPickAnalysis {
   bestAssetId: string;
   bestSymbol: string;
@@ -36,6 +51,7 @@ interface BestPickAnalysis {
   headlinePtBr: string;
   reasoningPtBr: string;
   criteriaMatched: string[];
+  quantMetrics?: QuantMetrics;
   runnerUps: Array<{
     assetId: string;
     symbol: string;
@@ -57,10 +73,28 @@ interface ProbabilitiesAnalysis {
   bullScenarioPtBr: string;
   bearScenarioPtBr: string;
   rationalePtBr: string;
+  quantMetrics?: QuantMetrics;
   keySignals: Array<{
     label: string;
     impact: string;
   }>;
+}
+
+async function readJsonSafe<T>(
+  res: Response
+): Promise<{ data: (T & { error?: string }) | null; isHtml: boolean }> {
+  try {
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    const raw = await res.text();
+    const trimmed = raw.trim();
+    if (!trimmed) return { data: null, isHtml: ct.includes('text/html') };
+    if (ct.includes('text/html') || /^<!doctype\s+html|^<html[\s>]/i.test(trimmed)) {
+      return { data: null, isHtml: true };
+    }
+    return { data: JSON.parse(trimmed) as T & { error?: string }, isHtml: false };
+  } catch {
+    return { data: null, isHtml: false };
+  }
 }
 
 function formatChainBadge(chainId?: string): string | null {
@@ -104,7 +138,14 @@ export function CryptoView({
   const [probError, setProbError] = useState('');
   const [probMap, setProbMap] = useState<Record<string, ProbabilitiesAnalysis>>({});
 
-  // Live DexScreener + CoinGecko search across thousands of real memecoins & cryptos
+  // Auto-trigger live fetch if user enters DEX tab and no DEX/meme assets have loaded yet
+  useEffect(() => {
+    if (filter === 'memes' && !loading && onRefresh && !assets.some((a) => a.category === 'meme')) {
+      onRefresh();
+    }
+  }, [filter]);
+
+  // Live DexScreener + CoinGecko/Binance search across thousands of real memecoins & cryptos
   useEffect(() => {
     const trimmed = query.trim();
     if (trimmed.length < 2) {
@@ -118,8 +159,8 @@ export function CryptoView({
     const timer = window.setTimeout(async () => {
       try {
         const res = await fetch(`/api/crypto/markets?q=${encodeURIComponent(trimmed)}`);
-        const data = (await res.json()) as { assets?: CryptoAsset[] };
-        if (!cancelled && res.ok && Array.isArray(data.assets)) {
+        const { data } = await readJsonSafe<{ assets?: CryptoAsset[] }>(res);
+        if (!cancelled && res.ok && Array.isArray(data?.assets)) {
           const starredMap = new Map(assets.map((a) => [a.id, Boolean(a.starred)]));
           setRemoteResults(
             data.assets.map((item) => ({
@@ -189,9 +230,14 @@ export function CryptoView({
           assets: candidates,
         }),
       });
-      const data = (await res.json()) as BestPickAnalysis & { error?: string };
-      if (!res.ok) {
-        setAiPickError(data.error || 'Falha ao consultar o Filtro IA.');
+      const { data, isHtml } = await readJsonSafe<BestPickAnalysis>(res);
+      if (!res.ok || !data) {
+        setAiPickError(
+          data?.error ||
+            (isHtml
+              ? 'O servidor /api não respondeu JSON nesta URL (recebeu página HTML). Publique o backend /api ou abra pela URL ativa do servidor.'
+              : `Erro ao consultar o Filtro IA (HTTP ${res.status}).`)
+        );
         return;
       }
       setAiPick(data);
@@ -214,9 +260,14 @@ export function CryptoView({
           asset,
         }),
       });
-      const data = (await res.json()) as ProbabilitiesAnalysis & { error?: string };
-      if (!res.ok) {
-        setProbError(data.error || 'Falha ao calcular probabilidades com IA.');
+      const { data, isHtml } = await readJsonSafe<ProbabilitiesAnalysis>(res);
+      if (!res.ok || !data) {
+        setProbError(
+          data?.error ||
+            (isHtml
+              ? 'O servidor /api não respondeu JSON nesta URL (recebeu página HTML). Publique o backend /api ou abra pela URL ativa do servidor.'
+              : `Falha ao calcular probabilidades com IA (HTTP ${res.status}).`)
+        );
         return;
       }
       setProbMap((prev) => ({ ...prev, [asset.id]: data }));
@@ -388,6 +439,30 @@ export function CryptoView({
 
               <p className="text-[11px] leading-relaxed text-text-2">{aiPick.reasoningPtBr}</p>
 
+              {aiPick.quantMetrics && (
+                <div className="grid grid-cols-3 gap-1.5 rounded-lg bg-surface-1 p-2 text-[10px] hairline sm:grid-cols-4">
+                  <div>
+                    <span className="text-text-3">EV 24h</span>
+                    <div className={`font-mono font-bold ${aiPick.quantMetrics.ev24hPct >= 0 ? 'text-up' : 'text-down'}`}>
+                      {aiPick.quantMetrics.ev24hPct >= 0 ? '+' : ''}
+                      {aiPick.quantMetrics.ev24hPct.toFixed(1)}%
+                    </div>
+                  </div>
+                  <div>
+                    <span className="text-text-3">Fluxo Compra</span>
+                    <div className="font-mono font-bold text-white">{aiPick.quantMetrics.buyPressurePct}%</div>
+                  </div>
+                  <div>
+                    <span className="text-text-3">Volatilidade</span>
+                    <div className="font-mono font-bold text-white">{aiPick.quantMetrics.volatility24hPct}%</div>
+                  </div>
+                  <div className="hidden sm:block">
+                    <span className="text-text-3">Risco / Retorno</span>
+                    <div className="font-mono font-bold text-up">{aiPick.quantMetrics.riskReward}x</div>
+                  </div>
+                </div>
+              )}
+
               {aiPick.criteriaMatched?.length > 0 && (
                 <div className="flex flex-wrap gap-1">
                   {aiPick.criteriaMatched.slice(0, 4).map((crit) => (
@@ -404,7 +479,7 @@ export function CryptoView({
               {aiPick.runnerUps?.length > 0 && (
                 <div className="space-y-1 pt-1 hairline-t">
                   <div className="text-[10px] font-semibold text-text-3">Outras opções no radar</div>
-                  <div className="grid grid-cols-2 gap-1.5">
+                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                     {aiPick.runnerUps.slice(0, 2).map((ru) => (
                       <button
                         key={ru.assetId}
@@ -436,8 +511,8 @@ export function CryptoView({
         </div>
       </div>
 
-      {/* Asset List */}
-      <div className="divide-y divide-white/[0.06]">
+      {/* Asset List — single list on mobile, clean responsive grid on tablet/desktop */}
+      <div>
         {(loading && assets.length === 0) || (searchingRemote && visible.length === 0) ? (
           <p className="py-12 text-center text-xs text-text-2">
             {searchingRemote ? 'Buscando memecoins e pares na DexScreener…' : 'Carregando cotações reais…'}
@@ -462,89 +537,91 @@ export function CryptoView({
               : 'Nenhum token encontrado. Digite pelo menos 2 caracteres para buscar na DexScreener.'}
           </p>
         ) : (
-          visible.map((asset) => {
-            const up = asset.change24h >= 0;
-            const chainTag = formatChainBadge(asset.chainId);
-            return (
-              <div
-                key={asset.id}
-                className="flex items-center justify-between gap-2.5 px-4 py-3 transition hover:bg-surface-1/60"
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    setProbError('');
-                    setSelected(asset);
-                  }}
-                  className="flex min-w-0 flex-1 items-center justify-between gap-2.5 text-left"
+          <div className="divide-y divide-white/[0.06] md:grid md:grid-cols-2 md:gap-2.5 md:divide-y-0 md:px-4 md:pb-4 lg:grid-cols-3">
+            {visible.map((asset) => {
+              const up = asset.change24h >= 0;
+              const chainTag = formatChainBadge(asset.chainId);
+              return (
+                <div
+                  key={asset.id}
+                  className="flex items-center justify-between gap-2.5 px-4 py-3 transition hover:bg-surface-1/60 md:rounded-2xl md:bg-surface-1/40 md:px-3.5 md:hairline"
                 >
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    {asset.logoUrl ? (
-                      <img
-                        src={asset.logoUrl}
-                        alt={asset.symbol}
-                        referrerPolicy="no-referrer"
-                        className="h-8 w-8 shrink-0 rounded-full bg-surface-2 object-cover"
-                      />
-                    ) : (
-                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-surface-2 text-[10px] font-bold text-white">
-                        {asset.symbol.slice(0, 3)}
-                      </div>
-                    )}
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="truncate text-sm font-semibold text-white">
-                          {asset.symbol}
-                        </span>
-                        {chainTag && (
-                          <span className="rounded bg-surface-2 px-1 py-0.5 text-[9px] font-semibold text-text-2 hairline">
-                            {chainTag}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProbError('');
+                      setSelected(asset);
+                    }}
+                    className="flex min-w-0 flex-1 items-center justify-between gap-2.5 text-left"
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      {asset.logoUrl ? (
+                        <img
+                          src={asset.logoUrl}
+                          alt={asset.symbol}
+                          referrerPolicy="no-referrer"
+                          className="h-8 w-8 shrink-0 rounded-full bg-surface-2 object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-surface-2 text-[10px] font-bold text-white">
+                          {asset.symbol.slice(0, 3)}
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-sm font-semibold text-white">
+                            {asset.symbol}
                           </span>
-                        )}
-                        {asset.category === 'meme' && !chainTag && (
-                          <span className="rounded bg-amber-500/15 px-1 py-0.5 text-[9px] font-semibold text-amber-300">
-                            MEME
-                          </span>
-                        )}
+                          {chainTag && (
+                            <span className="rounded bg-surface-2 px-1 py-0.5 text-[9px] font-semibold text-text-2 hairline">
+                              {chainTag}
+                            </span>
+                          )}
+                          {asset.category === 'meme' && !chainTag && (
+                            <span className="rounded bg-amber-500/15 px-1 py-0.5 text-[9px] font-semibold text-amber-300">
+                              MEME
+                            </span>
+                          )}
+                        </div>
+                        <div className="truncate text-[11px] text-text-3">
+                          {asset.name}
+                          {asset.liquidityFormatted ? ` · Liq ${asset.liquidityFormatted}` : ` · Vol ${asset.volume24h}`}
+                        </div>
                       </div>
-                      <div className="truncate text-[11px] text-text-3">
-                        {asset.name}
-                        {asset.liquidityFormatted ? ` · Liq ${asset.liquidityFormatted}` : ` · Vol ${asset.volume24h}`}
+                    </div>
+
+                    <Sparkline data={asset.sparkline} up={up} width={58} height={24} />
+
+                    <div className="min-w-[80px] text-right shrink-0">
+                      <div className="font-mono text-xs font-semibold tabular-nums text-white">
+                        ${formatPrice(asset.price)}
+                      </div>
+                      <div
+                        className={`flex items-center justify-end gap-0.5 font-mono text-[11px] tabular-nums ${
+                          up ? 'text-up' : 'text-down'
+                        }`}
+                      >
+                        {up ? <ArrowUpRight size={11} /> : <ArrowDownRight size={11} />}
+                        {up ? '+' : ''}
+                        {asset.change24h.toFixed(2)}%
                       </div>
                     </div>
-                  </div>
+                  </button>
 
-                  <Sparkline data={asset.sparkline} up={up} width={62} height={24} />
-
-                  <div className="min-w-[84px] text-right shrink-0">
-                    <div className="font-mono text-xs font-semibold tabular-nums text-white">
-                      ${formatPrice(asset.price)}
-                    </div>
-                    <div
-                      className={`flex items-center justify-end gap-0.5 font-mono text-[11px] tabular-nums ${
-                        up ? 'text-up' : 'text-down'
-                      }`}
-                    >
-                      {up ? <ArrowUpRight size={11} /> : <ArrowDownRight size={11} />}
-                      {up ? '+' : ''}
-                      {asset.change24h.toFixed(2)}%
-                    </div>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => onToggleStar(asset.id)}
-                  aria-label={`Favoritar ${asset.symbol}`}
-                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition ${
-                    asset.starred ? 'text-white' : 'text-text-3 hover:text-text-2'
-                  }`}
-                >
-                  <Star size={15} fill={asset.starred ? 'currentColor' : 'none'} />
-                </button>
-              </div>
-            );
-          })
+                  <button
+                    type="button"
+                    onClick={() => onToggleStar(asset.id)}
+                    aria-label={`Favoritar ${asset.symbol}`}
+                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition ${
+                      asset.starred ? 'text-white' : 'text-text-3 hover:text-text-2'
+                    }`}
+                  >
+                    <Star size={15} fill={asset.starred ? 'currentColor' : 'none'} />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
         )}
       </div>
 
@@ -677,9 +754,43 @@ export function CryptoView({
                     </div>
                   </div>
 
+                  {selectedProb.quantMetrics && (
+                    <div className="grid grid-cols-2 gap-2 rounded-xl bg-[#0B0B0D] p-2.5 text-[11px] hairline sm:grid-cols-4">
+                      <div>
+                        <div className="text-[10px] text-text-3">Valor Esperado (EV)</div>
+                        <div
+                          className={`font-mono font-bold ${
+                            selectedProb.quantMetrics.ev24hPct >= 0 ? 'text-up' : 'text-down'
+                          }`}
+                        >
+                          {selectedProb.quantMetrics.ev24hPct >= 0 ? '+' : ''}
+                          {selectedProb.quantMetrics.ev24hPct.toFixed(2)}%
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-text-3">Volatilidade 24h</div>
+                        <div className="font-mono font-bold text-white">
+                          {selectedProb.quantMetrics.volatility24hPct}%
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-text-3">Fluxo Bayesiano</div>
+                        <div className="font-mono font-bold text-white">
+                          {selectedProb.quantMetrics.buyPressurePct}% compra
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-text-3">Risco / Retorno</div>
+                        <div className="font-mono font-bold text-up">
+                          {selectedProb.quantMetrics.riskReward}x · {selectedProb.quantMetrics.quantScore}/100
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
                   <p className="text-xs leading-relaxed text-text-2">{selectedProb.rationalePtBr}</p>
 
-                  <div className="grid grid-cols-2 gap-2 text-[11px]">
+                  <div className="grid grid-cols-1 gap-2 text-[11px] sm:grid-cols-2">
                     <div className="rounded-xl bg-[#0B0B0D] p-2.5 hairline">
                       <div className="font-semibold text-up">Cenário de Alta</div>
                       <div className="mt-1 text-text-2">{selectedProb.bullScenarioPtBr}</div>

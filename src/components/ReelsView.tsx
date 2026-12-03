@@ -14,7 +14,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { canAccessFounderDashboard, type AuthUser, type Post } from '@/store';
+import { canModerateUsers, type AuthUser, type Post } from '@/store';
 import { Avatar } from '@/components/Avatar';
 import { VerifiedBadge } from '@/components/VerifiedBadge';
 import { formatCount } from '@/utils/format';
@@ -116,7 +116,7 @@ function ReelCard({
   const media = reel.media;
   const isLiked = reel.likedByIds.includes(user.id);
   const isSaved = reel.savedByIds.includes(user.id);
-  const canDelete = reel.authorId === user.id || canAccessFounderDashboard(user);
+  const canDelete = reel.authorId === user.id || canModerateUsers(user);
 
   return (
     <div className="relative h-full w-full snap-start overflow-hidden bg-black">
@@ -363,7 +363,7 @@ export function ReelsView({
   };
 
   return (
-    <div className="relative h-[calc(100dvh-64px)] w-full bg-[#0B0B0D]">
+    <div className="relative h-[calc(100dvh-64px)] md:h-dvh w-full bg-[#0B0B0D]">
       <div className="pointer-events-none absolute inset-x-0 top-0 z-30 flex items-center justify-between px-4 pt-3.5">
         <span className="text-base font-bold tracking-tight text-white drop-shadow">Reels</span>
         <button

@@ -21,6 +21,8 @@ import {
   banAccountPermanently,
   banSentinelaActors,
   canAccessFounderDashboard,
+  canModerateTarget,
+  canModerateUsers,
   createAccountFromAdmin,
   createOfficialAccount,
   deleteAccountPermanently,
@@ -93,9 +95,10 @@ export function OwnerPanelSheet({
     reason: string;
   } | null>(null);
 
-  // Strict Founder Lock
-  if (!canAccessFounderDashboard(currentUser)) return null;
+  // Founder or Active Moderator Lock
+  if (!canModerateUsers(currentUser)) return null;
 
+  const isFounder = canAccessFounderDashboard(currentUser);
   const brand = getBrandName();
   const openReportsCount = reports.filter((r) => r.status === 'open').length;
   const activeSentinelaCount = sentinelaAlerts.filter((a) => a.status === 'active_freeze').length;
@@ -213,77 +216,90 @@ export function OwnerPanelSheet({
   };
 
   return (
-    <Sheet open={open} onClose={onClose} title="Painel do Fundador & Moderação" maxHeight="92vh">
+    <Sheet
+      open={open}
+      onClose={onClose}
+      title={isFounder ? 'Painel do Fundador & Moderação' : 'Painel de Moderação'}
+      maxHeight="92vh"
+    >
       <div className="space-y-4 p-4 pb-8">
-        {/* Customizable Brand Name Control */}
-        <form onSubmit={saveBrand} className="space-y-2 rounded-2xl bg-surface-2 p-3.5 hairline">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-semibold text-white">Nome da Marca</span>
-            <span className="text-[11px] text-text-3">Acesso exclusivo do Fundador</span>
-          </div>
-          <div className="flex items-center gap-2">
-            <input
-              value={brandInput}
-              onChange={(e) => setBrandInput(e.target.value)}
-              maxLength={24}
-              placeholder="SYNQ"
-              className="flex-1 rounded-xl bg-surface-3 px-3 py-2 text-xs font-semibold text-white outline-none placeholder:text-text-3"
-            />
-            <button
-              type="submit"
-              className="flex items-center gap-1 rounded-xl bg-white px-3.5 py-2 text-xs font-semibold text-black whitespace-nowrap shrink-0"
-            >
-              {brandSaved ? <Check size={13} /> : null}
-              {brandSaved ? 'Salvo' : 'Salvar Marca'}
-            </button>
-          </div>
-        </form>
+        {/* Customizable Brand Name Control (Founder Only) */}
+        {isFounder && (
+          <form onSubmit={saveBrand} className="space-y-2 rounded-2xl bg-surface-2 p-3.5 hairline">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-white">Nome da Marca</span>
+              <span className="text-[11px] text-text-3">Acesso exclusivo do Fundador</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                value={brandInput}
+                onChange={(e) => setBrandInput(e.target.value)}
+                maxLength={24}
+                placeholder="SYNQ"
+                className="flex-1 rounded-xl bg-surface-3 px-3 py-2 text-xs font-semibold text-white outline-none placeholder:text-text-3"
+              />
+              <button
+                type="submit"
+                className="flex items-center gap-1 rounded-xl bg-white px-3.5 py-2 text-xs font-semibold text-black whitespace-nowrap shrink-0"
+              >
+                {brandSaved ? <Check size={13} /> : null}
+                {brandSaved ? 'Salvo' : 'Salvar Marca'}
+              </button>
+            </div>
+          </form>
+        )}
 
-        {/* One-click Official Brand Account Switcher */}
-        <div className="flex items-center justify-between gap-3 rounded-2xl bg-surface-2 p-3.5 hairline">
-          <div className="flex min-w-0 items-center gap-3">
-            <Avatar
-              name={currentUser.isOfficial ? currentUser.name : `${brand} Oficial`}
-              src={OFFICIAL_AVATAR}
-              size={40}
-              ring
-            />
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <span className="truncate text-sm font-bold text-white">
-                  {currentUser.isOfficial ? currentUser.name : `${brand} Oficial`}
-                </span>
-                <VerifiedBadge
-                  tier="platinum"
-                  isOfficial
-                  size={15}
-                  holderHandle={currentUser.isOfficial ? currentUser.handle : OFFICIAL_HANDLE}
-                />
-              </div>
-              <div className="truncate text-xs text-text-3">
-                {currentUser.isOfficial
-                  ? `Logado como ${currentUser.handle}`
-                  : `${officialAccounts.length} contas oficiais · Acesso exclusivo`}
+        {/* One-click Official Brand Account Switcher (Founder Only) */}
+        {isFounder && (
+          <div className="flex items-center justify-between gap-3 rounded-2xl bg-surface-2 p-3.5 hairline">
+            <div className="flex min-w-0 items-center gap-3">
+              <Avatar
+                name={currentUser.isOfficial ? currentUser.name : `${brand} Oficial`}
+                src={OFFICIAL_AVATAR}
+                size={40}
+                ring
+              />
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="truncate text-sm font-bold text-white">
+                    {currentUser.isOfficial ? currentUser.name : `${brand} Oficial`}
+                  </span>
+                  <VerifiedBadge
+                    tier="platinum"
+                    isOfficial
+                    size={15}
+                    holderHandle={currentUser.isOfficial ? currentUser.handle : OFFICIAL_HANDLE}
+                  />
+                </div>
+                <div className="truncate text-xs text-text-3">
+                  {currentUser.isOfficial
+                    ? `Logado como ${currentUser.handle}`
+                    : `${officialAccounts.length} contas oficiais · Acesso exclusivo`}
+                </div>
               </div>
             </div>
-          </div>
 
-          <button
-            type="button"
-            onClick={() =>
-              currentUser.isOfficial
-                ? handleReturnToFounder()
-                : handleSwitchOfficial(OFFICIAL_CHANNEL_ID)
-            }
-            className="flex items-center gap-1.5 rounded-full bg-white px-3.5 py-2 text-xs font-semibold text-black whitespace-nowrap shrink-0"
-          >
-            <ArrowLeftRight size={13} />
-            {currentUser.isOfficial ? 'Voltar' : 'Entrar'}
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={() =>
+                currentUser.isOfficial
+                  ? handleReturnToFounder()
+                  : handleSwitchOfficial(OFFICIAL_CHANNEL_ID)
+              }
+              className="flex items-center gap-1.5 rounded-full bg-white px-3.5 py-2 text-xs font-semibold text-black whitespace-nowrap shrink-0"
+            >
+              <ArrowLeftRight size={13} />
+              {currentUser.isOfficial ? 'Voltar' : 'Entrar'}
+            </button>
+          </div>
+        )}
 
         {/* Sub-navigation */}
-        <div className="grid grid-cols-5 gap-1 rounded-xl bg-surface-2 p-1 hairline">
+        <div
+          className={`grid gap-1 rounded-xl bg-surface-2 p-1 hairline ${
+            isFounder ? 'grid-cols-5' : 'grid-cols-3'
+          }`}
+        >
           <button
             type="button"
             onClick={() => setTab('accounts')}
@@ -294,16 +310,18 @@ export function OwnerPanelSheet({
             <Users size={11} />
             Contas ({thirdPartyAccounts.length})
           </button>
-          <button
-            type="button"
-            onClick={() => setTab('official')}
-            className={`flex items-center justify-center gap-1 rounded-lg py-2 text-[10px] font-medium transition whitespace-nowrap shrink-0 ${
-              tab === 'official' ? 'bg-white text-black' : 'text-text-2 hover:text-white'
-            }`}
-          >
-            <Shield size={11} />
-            Oficiais ({officialAccounts.length})
-          </button>
+          {isFounder && (
+            <button
+              type="button"
+              onClick={() => setTab('official')}
+              className={`flex items-center justify-center gap-1 rounded-lg py-2 text-[10px] font-medium transition whitespace-nowrap shrink-0 ${
+                tab === 'official' ? 'bg-white text-black' : 'text-text-2 hover:text-white'
+              }`}
+            >
+              <Shield size={11} />
+              Oficiais ({officialAccounts.length})
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setTab('sentinela')}
@@ -324,22 +342,25 @@ export function OwnerPanelSheet({
             <Flag size={11} />
             Denúncias{openReportsCount > 0 ? ` (${openReportsCount})` : ''}
           </button>
-          <button
-            type="button"
-            onClick={() => setTab('requests')}
-            className={`flex items-center justify-center gap-1 rounded-lg py-2 text-[10px] font-medium transition whitespace-nowrap shrink-0 ${
-              tab === 'requests' ? 'bg-white text-black' : 'text-text-2 hover:text-white'
-            }`}
-          >
-            <Film size={11} />
-            Pedidos ({requests.length})
-          </button>
+          {isFounder && (
+            <button
+              type="button"
+              onClick={() => setTab('requests')}
+              className={`flex items-center justify-center gap-1 rounded-lg py-2 text-[10px] font-medium transition whitespace-nowrap shrink-0 ${
+                tab === 'requests' ? 'bg-white text-black' : 'text-text-2 hover:text-white'
+              }`}
+            >
+              <Film size={11} />
+              Pedidos ({requests.length})
+            </button>
+          )}
         </div>
 
         {/* TAB 1: MANAGE ACCOUNTS + VERIFIED BADGES */}
         {tab === 'accounts' && (
           <div className="space-y-4">
-            <form onSubmit={createAcct} className="space-y-2.5 rounded-2xl bg-surface-2 p-3.5 hairline">
+            {isFounder && (
+              <form onSubmit={createAcct} className="space-y-2.5 rounded-2xl bg-surface-2 p-3.5 hairline">
               <div className="flex items-center justify-between text-xs">
                 <span className="flex items-center gap-1.5 font-semibold text-white">
                   <UserPlus size={14} />
@@ -372,6 +393,7 @@ export function OwnerPanelSheet({
                 </button>
               </div>
             </form>
+            )}
 
             {adminNotice && (
               <div
@@ -395,6 +417,7 @@ export function OwnerPanelSheet({
                 {thirdPartyAccounts.map((acct) => {
                   const isCurrent = acct.id === currentUser.id;
                   const isFounderAccount = isFounderUser(acct);
+                  const canModerateThis = canModerateTarget(currentUser, acct);
                   return (
                     <div key={acct.id} className="rounded-2xl bg-surface-2 p-3.5 hairline">
                       <div className="flex items-center justify-between gap-2.5">
@@ -439,84 +462,86 @@ export function OwnerPanelSheet({
                       ) : (
                         <div className="mt-3 space-y-2.5 pt-2.5 hairline-t">
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <label className="flex items-center gap-1.5 text-[11px] text-text-2">
-                                <span>Selo:</span>
-                                <select
-                                  value={acct.badgeTier === 'platinum' ? 'gold' : acct.badgeTier}
-                                  onChange={(e) => {
-                                    const nextTier = e.target.value as VerificationTier;
-                                    setAdminNotice({ text: `Salvando selo de ${acct.handle}...` });
-                                    setUserBadgeTier(currentUser.id, acct.id, nextTier, {
-                                      targetSnapshot: acct,
-                                      onCloudResult: (res) => {
-                                        if (!res.ok) {
-                                          setAdminNotice({
-                                            text:
-                                              res.error ||
-                                              'Selo não salvo na nuvem. Execute supabase/schema.sql no Supabase.',
-                                            isError: true,
-                                          });
-                                        } else {
-                                          setAdminNotice({
-                                            text: `Selo de ${acct.handle} atualizado e visível para todos.`,
-                                            isError: false,
-                                          });
-                                          onRefresh();
-                                        }
-                                      },
-                                    });
-                                    onRefresh();
-                                  }}
-                                  aria-label={`Nível de selo verificado para ${acct.handle}`}
-                                  className="rounded-lg bg-surface-3 px-2 py-1 text-[11px] font-medium text-white outline-none hairline"
-                                >
-                                  <option value="none">Nenhum</option>
-                                  <option value="blue">Azul - Padrão</option>
-                                  <option value="monochrome">Preto e Branco - Influenciador</option>
-                                  <option value="gold">Ouro - Amigo/Parceiro</option>
-                                </select>
-                              </label>
+                            {isFounder && (
+                              <div className="flex flex-wrap items-center gap-2">
+                                <label className="flex items-center gap-1.5 text-[11px] text-text-2">
+                                  <span>Selo:</span>
+                                  <select
+                                    value={acct.badgeTier === 'platinum' ? 'gold' : acct.badgeTier}
+                                    onChange={(e) => {
+                                      const nextTier = e.target.value as VerificationTier;
+                                      setAdminNotice({ text: `Salvando selo de ${acct.handle}...` });
+                                      setUserBadgeTier(currentUser.id, acct.id, nextTier, {
+                                        targetSnapshot: acct,
+                                        onCloudResult: (res) => {
+                                          if (!res.ok) {
+                                            setAdminNotice({
+                                              text:
+                                                res.error ||
+                                                'Selo não salvo na nuvem. Execute supabase/schema.sql no Supabase.',
+                                              isError: true,
+                                            });
+                                          } else {
+                                            setAdminNotice({
+                                              text: `Selo de ${acct.handle} atualizado e visível para todos.`,
+                                              isError: false,
+                                            });
+                                            onRefresh();
+                                          }
+                                        },
+                                      });
+                                      onRefresh();
+                                    }}
+                                    aria-label={`Nível de selo verificado para ${acct.handle}`}
+                                    className="rounded-lg bg-surface-3 px-2 py-1 text-[11px] font-medium text-white outline-none hairline"
+                                  >
+                                    <option value="none">Nenhum</option>
+                                    <option value="blue">Azul - Padrão</option>
+                                    <option value="monochrome">Preto e Branco - Influenciador</option>
+                                    <option value="gold">Ouro - Amigo/Parceiro</option>
+                                  </select>
+                                </label>
 
-                              <label className="flex items-center gap-1.5 text-[11px] text-text-2">
-                                <span>Cargo:</span>
-                                <select
-                                  value={acct.role === 'moderator' ? 'moderator' : 'user'}
-                                  onChange={(e) => {
-                                    const nextRole =
-                                      e.target.value === 'moderator' ? 'moderator' : 'user';
-                                    setAdminNotice({ text: `Salvando cargo de ${acct.handle}...` });
-                                    setUserRole(currentUser.id, acct.id, nextRole, {
-                                      targetSnapshot: acct,
-                                      onCloudResult: (res) => {
-                                        if (!res.ok) {
-                                          setAdminNotice({
-                                            text:
-                                              res.error ||
-                                              'Cargo não salvo na nuvem. Execute supabase/schema.sql no Supabase.',
-                                            isError: true,
-                                          });
-                                        } else {
-                                          setAdminNotice({
-                                            text: `Cargo de ${acct.handle} atualizado e sincronizado.`,
-                                            isError: false,
-                                          });
-                                          onRefresh();
-                                        }
-                                      },
-                                    });
-                                    onRefresh();
-                                  }}
-                                  aria-label={`Cargo de moderação para ${acct.handle}`}
-                                  className="rounded-lg bg-surface-3 px-2 py-1 text-[11px] font-medium text-white outline-none hairline"
-                                >
-                                  <option value="user">Usuário</option>
-                                  <option value="moderator">Moderador / Dev</option>
-                                </select>
-                              </label>
-                            </div>
+                                <label className="flex items-center gap-1.5 text-[11px] text-text-2">
+                                  <span>Cargo:</span>
+                                  <select
+                                    value={acct.role === 'moderator' ? 'moderator' : 'user'}
+                                    onChange={(e) => {
+                                      const nextRole =
+                                        e.target.value === 'moderator' ? 'moderator' : 'user';
+                                      setAdminNotice({ text: `Salvando cargo de ${acct.handle}...` });
+                                      setUserRole(currentUser.id, acct.id, nextRole, {
+                                        targetSnapshot: acct,
+                                        onCloudResult: (res) => {
+                                          if (!res.ok) {
+                                            setAdminNotice({
+                                              text:
+                                                res.error ||
+                                                'Cargo não salvo na nuvem. Execute supabase/schema.sql no Supabase.',
+                                              isError: true,
+                                            });
+                                          } else {
+                                            setAdminNotice({
+                                              text: `Cargo de ${acct.handle} atualizado e sincronizado.`,
+                                              isError: false,
+                                            });
+                                            onRefresh();
+                                          }
+                                        },
+                                      });
+                                      onRefresh();
+                                    }}
+                                    aria-label={`Cargo de moderação para ${acct.handle}`}
+                                    className="rounded-lg bg-surface-3 px-2 py-1 text-[11px] font-medium text-white outline-none hairline"
+                                  >
+                                    <option value="user">Usuário</option>
+                                    <option value="moderator">Moderador / Dev</option>
+                                  </select>
+                                </label>
+                              </div>
+                            )}
 
-                            {!isCurrent && (
+                            {!isCurrent && canModerateThis ? (
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <button
                                   type="button"
@@ -537,7 +562,20 @@ export function OwnerPanelSheet({
                                   <button
                                     type="button"
                                     onClick={() => {
-                                      setAccountSuspended(acct.id, false);
+                                      setAdminNotice({ text: `Reativando ${acct.handle}...` });
+                                      setAccountSuspended(acct.id, false, 'Reativado pela administração', {
+                                        callerUserId: currentUser.id,
+                                        targetSnapshot: acct,
+                                        onCloudResult: (res) => {
+                                          setAdminNotice({
+                                            text: res.ok
+                                              ? `${acct.handle} reativada e sincronizada.`
+                                              : res.error || 'Falha ao reativar na nuvem.',
+                                            isError: !res.ok,
+                                          });
+                                          onRefresh();
+                                        },
+                                      });
                                       setModDraft(null);
                                       onRefresh();
                                     }}
@@ -567,7 +605,20 @@ export function OwnerPanelSheet({
                                   <button
                                     type="button"
                                     onClick={() => {
-                                      setAccountSuspended(acct.id, false);
+                                      setAdminNotice({ text: `Desbanindo ${acct.handle}...` });
+                                      setAccountSuspended(acct.id, false, 'Desbanido pela administração', {
+                                        callerUserId: currentUser.id,
+                                        targetSnapshot: acct,
+                                        onCloudResult: (res) => {
+                                          setAdminNotice({
+                                            text: res.ok
+                                              ? `${acct.handle} desbanida e sincronizada.`
+                                              : res.error || 'Falha ao desbanir na nuvem.',
+                                            isError: !res.ok,
+                                          });
+                                          onRefresh();
+                                        },
+                                      });
                                       setModDraft(null);
                                       onRefresh();
                                     }}
@@ -608,10 +659,14 @@ export function OwnerPanelSheet({
                                   Excluir
                                 </button>
                               </div>
-                            )}
+                            ) : !isCurrent ? (
+                              <span className="text-[11px] text-text-3">
+                                Conta da Equipe · Protegida
+                              </span>
+                            ) : null}
                           </div>
 
-                          {!isCurrent && modDraft?.targetId === acct.id && (
+                          {!isCurrent && canModerateThis && modDraft?.targetId === acct.id && (
                             <div className="space-y-2 rounded-xl bg-[#0B0B0D] p-2.5 hairline">
                               {modDraft.mode === 'delete' ? (
                                 <p className="text-[11px] font-medium text-down">
@@ -645,22 +700,39 @@ export function OwnerPanelSheet({
                                   type="button"
                                   disabled={modDraft.mode === 'warn' && !modDraft.reason.trim()}
                                   onClick={() => {
-                                    if (modDraft.mode === 'warn') {
-                                      warnAccount(currentUser.id, acct.id, modDraft.reason.trim());
-                                    } else if (modDraft.mode === 'suspend') {
+                                    const draft = modDraft;
+                                    const modOpts = {
+                                      callerUserId: currentUser.id,
+                                      targetSnapshot: acct,
+                                      onCloudResult: (res: { ok: boolean; error?: string }) => {
+                                        setAdminNotice({
+                                          text: res.ok
+                                            ? `Ação aplicada em ${acct.handle} e salva na nuvem.`
+                                            : res.error || 'Falha ao salvar moderação na nuvem.',
+                                          isError: !res.ok,
+                                        });
+                                        onRefresh();
+                                      },
+                                    };
+                                    setAdminNotice({ text: `Aplicando ação em ${acct.handle}...` });
+                                    if (draft.mode === 'warn') {
+                                      warnAccount(currentUser.id, acct.id, draft.reason.trim(), modOpts);
+                                    } else if (draft.mode === 'suspend') {
                                       setAccountSuspended(
                                         acct.id,
                                         true,
-                                        modDraft.reason.trim() || 'Violação das diretrizes'
+                                        draft.reason.trim() || 'Violação das diretrizes',
+                                        modOpts
                                       );
-                                    } else if (modDraft.mode === 'ban') {
+                                    } else if (draft.mode === 'ban') {
                                       banAccountPermanently(
                                         currentUser.id,
                                         acct.id,
-                                        modDraft.reason.trim() || 'Banimento permanente pela administração'
+                                        draft.reason.trim() || 'Banimento permanente pela administração',
+                                        modOpts
                                       );
-                                    } else if (modDraft.mode === 'delete') {
-                                      deleteAccountPermanently(acct.id);
+                                    } else if (draft.mode === 'delete') {
+                                      deleteAccountPermanently(acct.id, modOpts);
                                     }
                                     setModDraft(null);
                                     onRefresh();
@@ -692,8 +764,8 @@ export function OwnerPanelSheet({
           </div>
         )}
 
-        {/* TAB 2: OFFICIAL SYNQ ACCOUNTS & PERMISSIONS */}
-        {tab === 'official' && (
+        {/* TAB 2: OFFICIAL SYNQ ACCOUNTS & PERMISSIONS (Founder Only) */}
+        {isFounder && tab === 'official' && (
           <div className="space-y-4">
             <form onSubmit={handleCreateOfficial} className="space-y-2.5 rounded-2xl bg-surface-2 p-3.5 hairline">
               <div className="flex items-center justify-between text-xs">
@@ -1061,7 +1133,7 @@ export function OwnerPanelSheet({
                       <button
                         type="button"
                         onClick={() => {
-                          resolveReportAction(rep.id, 'delete_content');
+                          resolveReportAction(rep.id, 'delete_content', currentUser.id);
                           onRefresh();
                         }}
                         className="flex items-center gap-1 rounded-lg bg-down/15 px-2.5 py-1.5 text-[11px] font-medium text-down hover:bg-down/25"
@@ -1073,7 +1145,7 @@ export function OwnerPanelSheet({
                       <button
                         type="button"
                         onClick={() => {
-                          resolveReportAction(rep.id, 'suspend_user');
+                          resolveReportAction(rep.id, 'suspend_user', currentUser.id);
                           onRefresh();
                         }}
                         className="flex items-center gap-1 rounded-lg bg-surface-3 px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-down/25"
@@ -1085,7 +1157,7 @@ export function OwnerPanelSheet({
                       <button
                         type="button"
                         onClick={() => {
-                          resolveReportAction(rep.id, 'dismiss');
+                          resolveReportAction(rep.id, 'dismiss', currentUser.id);
                           onRefresh();
                         }}
                         className="flex items-center gap-1 rounded-lg bg-surface-3 px-2.5 py-1.5 text-[11px] font-medium text-text-2 hover:text-white"
@@ -1101,8 +1173,8 @@ export function OwnerPanelSheet({
           </div>
         )}
 
-        {/* TAB 4: PEDIDOS */}
-        {tab === 'requests' && (
+        {/* TAB 4: PEDIDOS (Founder Only) */}
+        {isFounder && tab === 'requests' && (
           <div className="space-y-3">
             {requests.length === 0 ? (
               <p className="py-10 text-center text-xs text-text-3">Nenhum pedido da comunidade ainda.</p>

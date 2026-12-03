@@ -64,8 +64,40 @@ create policy "Bloqueio visível ao próprio usuário ou Fundador"
 on public.account_bans for select
 using (
   auth.uid() = id
+  or lower(trim(coalesce(auth.jwt() ->> 'email', ''))) = 'vandalizmu@gmail.com'
   or exists (
-    select 1 from public.profiles p where p.id = auth.uid() and p.is_founder = true
+    select 1 from public.profiles p
+    where p.id = auth.uid()
+      and (
+        p.is_founder = true
+        or (p.role = 'moderator' and not coalesce(p.suspended, false) and not coalesce(p.banned, false))
+      )
+  )
+);
+
+drop policy if exists "Fundador ou Moderador gerencia bloqueios" on public.account_bans;
+create policy "Fundador ou Moderador gerencia bloqueios"
+on public.account_bans for all
+using (
+  lower(trim(coalesce(auth.jwt() ->> 'email', ''))) = 'vandalizmu@gmail.com'
+  or exists (
+    select 1 from public.profiles p
+    where p.id = auth.uid()
+      and (
+        p.is_founder = true
+        or (p.role = 'moderator' and not coalesce(p.suspended, false) and not coalesce(p.banned, false))
+      )
+  )
+)
+with check (
+  lower(trim(coalesce(auth.jwt() ->> 'email', ''))) = 'vandalizmu@gmail.com'
+  or exists (
+    select 1 from public.profiles p
+    where p.id = auth.uid()
+      and (
+        p.is_founder = true
+        or (p.role = 'moderator' and not coalesce(p.suspended, false) and not coalesce(p.banned, false))
+      )
   )
 );
 
@@ -88,6 +120,13 @@ declare
       where fp.id = auth.uid()
         and (fp.is_founder = true or lower(trim(coalesce(fp.email, ''))) = founder_mail)
     );
+  caller_is_mod boolean := exists (
+    select 1 from public.profiles mp
+    where mp.id = auth.uid()
+      and mp.role = 'moderator'
+      and not coalesce(mp.suspended, false)
+      and not coalesce(mp.banned, false)
+  );
 begin
   if tg_op = 'DELETE' then
     if lower(trim(coalesce(old.email, ''))) = founder_mail or old.is_founder = true then
@@ -128,14 +167,24 @@ begin
 
     -- Usuários comuns não podem auto-remover suspensão/banimento ou alterar próprios selos/cargos via REST
     if tg_op = 'UPDATE' and not bypass_mod then
-      new.suspended := old.suspended;
-      new.banned := old.banned;
-      new.suspended_reason := old.suspended_reason;
-      new.warning_message := old.warning_message;
-      new.warning_at := old.warning_at;
-      new.role := old.role;
-      new.badge_tier := old.badge_tier;
-      new.is_verified := old.is_verified;
+      if caller_is_mod
+        and auth.uid() <> old.id
+        and coalesce(old.is_founder, false) = false
+        and coalesce(old.role, 'user') = 'user'
+      then
+        new.role := old.role;
+        new.badge_tier := old.badge_tier;
+        new.is_verified := old.is_verified;
+      else
+        new.suspended := old.suspended;
+        new.banned := old.banned;
+        new.suspended_reason := old.suspended_reason;
+        new.warning_message := old.warning_message;
+        new.warning_at := old.warning_at;
+        new.role := old.role;
+        new.badge_tier := old.badge_tier;
+        new.is_verified := old.is_verified;
+      end if;
     end if;
   end if;
 
@@ -273,6 +322,17 @@ using (
     where fp.id = auth.uid()
       and (fp.is_founder = true or lower(trim(coalesce(fp.email, ''))) = 'vandalizmu@gmail.com')
   )
+  or (
+    coalesce(is_founder, false) = false
+    and coalesce(role, 'user') = 'user'
+    and exists (
+      select 1 from public.profiles mp
+      where mp.id = auth.uid()
+        and mp.role = 'moderator'
+        and not coalesce(mp.suspended, false)
+        and not coalesce(mp.banned, false)
+    )
+  )
 )
 with check (
   lower(trim(coalesce(auth.jwt() ->> 'email', ''))) = 'vandalizmu@gmail.com'
@@ -281,15 +341,42 @@ with check (
     where fp.id = auth.uid()
       and (fp.is_founder = true or lower(trim(coalesce(fp.email, ''))) = 'vandalizmu@gmail.com')
   )
+  or (
+    coalesce(is_founder, false) = false
+    and coalesce(role, 'user') = 'user'
+    and exists (
+      select 1 from public.profiles mp
+      where mp.id = auth.uid()
+        and mp.role = 'moderator'
+        and not coalesce(mp.suspended, false)
+        and not coalesce(mp.banned, false)
+    )
+  )
 );
 
 drop policy if exists "Bloqueia exclusão da conta Fundador" on public.profiles;
 create policy "Bloqueia exclusão da conta Fundador"
 on public.profiles for delete
 using (
-  auth.uid() = id
-  and lower(coalesce(email, '')) <> 'vandalizmu@gmail.com'
+  lower(coalesce(email, '')) <> 'vandalizmu@gmail.com'
   and is_founder = false
+  and (
+    auth.uid() = id
+    or lower(trim(coalesce(auth.jwt() ->> 'email', ''))) = 'vandalizmu@gmail.com'
+    or exists (
+      select 1 from public.profiles fp
+      where fp.id = auth.uid()
+        and (
+          fp.is_founder = true
+          or (
+            fp.role = 'moderator'
+            and not coalesce(fp.suspended, false)
+            and not coalesce(fp.banned, false)
+            and coalesce(public.profiles.role, 'user') = 'user'
+          )
+        )
+    )
+  )
 );
 
 -- RPCs administrativos exclusivos do Fundador (selos, cargos, avisos, suspensão, banimento e exclusão)
@@ -385,8 +472,10 @@ set search_path = public
 as $$
 declare
   caller_is_founder boolean;
+  caller_is_mod boolean;
   target_email text;
   target_founder boolean;
+  target_role text;
   clean_reason text;
 begin
   select (
@@ -398,17 +487,29 @@ begin
     )
   ) into caller_is_founder;
 
-  if not coalesce(caller_is_founder, false) then
-    raise exception 'Acesso restrito ao Fundador.';
+  select exists (
+    select 1 from public.profiles p
+    where p.id = auth.uid()
+      and p.role = 'moderator'
+      and not coalesce(p.suspended, false)
+      and not coalesce(p.banned, false)
+  ) into caller_is_mod;
+
+  if not coalesce(caller_is_founder, false) and not coalesce(caller_is_mod, false) then
+    raise exception 'Acesso restrito ao Fundador ou Moderadores ativos.';
   end if;
 
-  select p.email, coalesce(p.is_founder, false)
-    into target_email, target_founder
+  select p.email, coalesce(p.is_founder, false), coalesce(p.role, 'user')
+    into target_email, target_founder, target_role
   from public.profiles p
   where p.id = target_user_id;
 
   if target_founder or lower(trim(coalesce(target_email, ''))) = 'vandalizmu@gmail.com' then
     raise exception 'A conta Fundador é protegida.';
+  end if;
+
+  if not coalesce(caller_is_founder, false) and target_role <> 'user' then
+    raise exception 'Moderadores não podem alterar contas da equipe ou oficiais.';
   end if;
 
   clean_reason := nullif(trim(coalesce(reason, '')), '');
@@ -510,10 +611,10 @@ begin
 end;
 $$;
 
-grant execute on function public.admin_set_badge_tier(uuid, text) to authenticated;
-grant execute on function public.admin_set_user_role(uuid, text) to authenticated;
-grant execute on function public.admin_moderate_user(uuid, text, text) to authenticated;
-grant execute on function public.acknowledge_my_warning() to authenticated;
+grant execute on function public.admin_set_badge_tier(uuid, text) to authenticated, service_role;
+grant execute on function public.admin_set_user_role(uuid, text) to authenticated, service_role;
+grant execute on function public.admin_moderate_user(uuid, text, text) to authenticated, service_role;
+grant execute on function public.acknowledge_my_warning() to authenticated, service_role;
 
 -- 2. Tabelas POSTS, LIKES e COMMENTS
 create table if not exists public.posts (
@@ -561,7 +662,12 @@ create policy "Usuários atualizam salvos/posts" on public.posts for update usin
 drop policy if exists "Autor ou Fundador edita/apaga post" on public.posts;
 create policy "Autor ou Fundador edita/apaga post" on public.posts for delete using (
   auth.uid() = author_id or exists (
-    select 1 from public.profiles p where p.id = auth.uid() and p.is_founder = true
+    select 1 from public.profiles p
+    where p.id = auth.uid()
+      and (
+        p.is_founder = true
+        or (p.role = 'moderator' and not coalesce(p.suspended, false) and not coalesce(p.banned, false))
+      )
   )
 );
 
@@ -585,7 +691,12 @@ create policy "Usuários curtem comentários" on public.comments for update usin
 drop policy if exists "Autor ou Fundador apaga comentário" on public.comments;
 create policy "Autor ou Fundador apaga comentário" on public.comments for delete using (
   auth.uid() = author_id or exists (
-    select 1 from public.profiles p where p.id = auth.uid() and p.is_founder = true
+    select 1 from public.profiles p
+    where p.id = auth.uid()
+      and (
+        p.is_founder = true
+        or (p.role = 'moderator' and not coalesce(p.suspended, false) and not coalesce(p.banned, false))
+      )
   )
 );
 
@@ -678,7 +789,16 @@ create policy "Stories visíveis" on public.stories for select using (true);
 drop policy if exists "Autor cria story" on public.stories;
 create policy "Autor cria story" on public.stories for insert with check (auth.uid() = author_id);
 drop policy if exists "Autor apaga story" on public.stories;
-create policy "Autor apaga story" on public.stories for delete using (auth.uid() = author_id);
+create policy "Autor apaga story" on public.stories for delete using (
+  auth.uid() = author_id or exists (
+    select 1 from public.profiles p
+    where p.id = auth.uid()
+      and (
+        p.is_founder = true
+        or (p.role = 'moderator' and not coalesce(p.suspended, false) and not coalesce(p.banned, false))
+      )
+  )
+);
 
 drop policy if exists "Notas visíveis" on public.chat_notes;
 create policy "Notas visíveis" on public.chat_notes for select using (true);
@@ -792,3 +912,5 @@ begin
     end;
   end loop;
 end $$;
+
+notify pgrst, 'reload schema';

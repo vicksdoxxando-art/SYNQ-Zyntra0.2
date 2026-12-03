@@ -206,7 +206,7 @@ export function LoginView({ onSuccess, externalNotice }: LoginViewProps) {
   const passwordsMatch = password.trim().length > 0 && password.trim() === confirmPassword.trim();
 
   return (
-    <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col justify-between bg-[#0B0B0D] px-6 py-8 text-text">
+    <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col justify-between bg-[#0B0B0D] px-6 pt-8 pb-[max(2rem,env(safe-area-inset-bottom))] text-text md:justify-center md:gap-6">
       <div>
         <div className="mb-6 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">

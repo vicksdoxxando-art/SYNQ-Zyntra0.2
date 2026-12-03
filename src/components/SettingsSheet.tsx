@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import {
   canAccessFounderDashboard,
+  canModerateUsers,
   clearLoginActivity,
   DEFAULT_USER_SETTINGS,
   deleteOwnAccount,
@@ -51,6 +52,14 @@ import { VerifiedBadge } from '@/components/VerifiedBadge';
 import { PWAInstallButton } from '@/components/PWAInstallButton';
 import { buildSafeUserExport, evaluateSecurityScore } from '@/utils/security';
 import { timeAgo } from '@/utils/format';
+import {
+  getDeviceNotificationPermission,
+  isDeviceNotificationSupported,
+  playNotificationChime,
+  requestDeviceNotificationPermission,
+  showDeviceNotification,
+  type DevicePermissionState,
+} from '@/utils/deviceNotifications';
 import type { ReportTarget } from '@/components/ReportModal';
 
 interface SettingsSheetProps {
@@ -127,6 +136,9 @@ export function SettingsSheet({
   onLogout,
 }: SettingsSheetProps) {
   const [tab, setTab] = useState<'basic' | 'advanced'>('basic');
+  const [devicePerm, setDevicePerm] = useState<DevicePermissionState>(() =>
+    getDeviceNotificationPermission()
+  );
 
   // PIN states
   const [pinDraft, setPinDraft] = useState('');
@@ -156,6 +168,7 @@ export function SettingsSheet({
   const remainingRecoveryCount = user.security?.recoveryCodesHashes?.length ?? 0;
 
   const isFounder = canAccessFounderDashboard(user);
+  const canModerate = canModerateUsers(user);
   const canSelfDelete = !isFounderUser(user) && !user.isOfficial;
   const returnOwner = user.isOfficial ? getOriginalCallerAccount(user) : null;
   const canReturnOwner = Boolean(user.isOfficial && getReturnOwnerId() && onReturnPersonalOwner);
@@ -328,7 +341,7 @@ export function SettingsSheet({
           <div className="space-y-4">
             {/* Quick Account Actions */}
             <div className="divide-y divide-white/[0.06] overflow-hidden rounded-2xl bg-surface-2 hairline">
-              {isFounder && (
+              {canModerate && (
                 <button
                   type="button"
                   onClick={() => {
@@ -339,9 +352,9 @@ export function SettingsSheet({
                 >
                   <span className="flex items-center gap-2.5">
                     <Shield size={16} className="text-up" />
-                    Painel do Fundador &amp; Moderação
+                    {isFounder ? 'Painel do Fundador & Moderação' : 'Painel de Moderação'}
                   </span>
-                  <span className="text-xs text-up">Fundador</span>
+                  <span className="text-xs text-up">{isFounder ? 'Fundador' : 'Moderador'}</span>
                 </button>
               )}
 
@@ -484,12 +497,63 @@ export function SettingsSheet({
               <div className="divide-y divide-white/[0.06]">
                 <ToggleRow
                   label="Alertas no aplicativo"
-                  description="Seguidores, comentários e menções"
+                  description="Seguidores, comentários, mensagens e ligações"
                   checked={settings.pushNotifications}
-                  onChange={(v) => patchSetting('pushNotifications', v)}
+                  onChange={(v) => {
+                    patchSetting('pushNotifications', v);
+                    if (v && getDeviceNotificationPermission() === 'default') {
+                      void requestDeviceNotificationPermission().then(setDevicePerm);
+                    }
+                  }}
                 />
+                {isDeviceNotificationSupported() && (
+                  <div className="flex items-center justify-between gap-3 py-2.5">
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-medium text-white">Notificações no dispositivo</div>
+                      <div className="text-[11px] leading-snug text-text-3">
+                        {devicePerm === 'granted'
+                          ? 'Ativadas para mensagens e ligações neste aparelho'
+                          : devicePerm === 'denied'
+                            ? 'Bloqueadas nas permissões do navegador/aparelho'
+                            : 'Permita alertas no celular ou computador'}
+                      </div>
+                    </div>
+                    {devicePerm === 'granted' ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          playNotificationChime();
+                          void showDeviceNotification({
+                            title: 'SYNQ',
+                            body: 'As notificações e toques estão ativos neste dispositivo.',
+                            tag: 'synq-test',
+                          });
+                        }}
+                        className="shrink-0 rounded-full bg-surface-3 px-3 py-1 text-[11px] font-semibold text-white hover:bg-white/15"
+                      >
+                        Testar alerta
+                      </button>
+                    ) : devicePerm === 'default' ? (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const next = await requestDeviceNotificationPermission();
+                          setDevicePerm(next);
+                          if (next === 'granted') {
+                            playNotificationChime();
+                          }
+                        }}
+                        className="shrink-0 rounded-full bg-white px-3 py-1 text-[11px] font-semibold text-black"
+                      >
+                        Ativar
+                      </button>
+                    ) : (
+                      <span className="shrink-0 text-[11px] font-medium text-down">Bloqueado</span>
+                    )}
+                  </div>
+                )}
                 <ToggleRow
-                  label="Sons de interface"
+                  label="Sons de interface e toque"
                   checked={settings.soundEffects}
                   onChange={(v) => patchSetting('soundEffects', v)}
                 />

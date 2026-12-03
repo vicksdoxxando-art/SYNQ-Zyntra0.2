@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Bell,
   BellOff,
   Film,
   Image as ImageIcon,
@@ -48,7 +49,19 @@ import type { ConnectionPlatform } from '@/store';
 import type { ActiveCallSession } from '@/components/CallOverlay';
 import type { ReportTarget } from '@/components/ReportModal';
 import { ambientPlayer } from '@/utils/audio';
+import {
+  getDeviceNotificationPermission,
+  isDeviceNotificationSupported,
+  requestDeviceNotificationPermission,
+  type DevicePermissionState,
+} from '@/utils/deviceNotifications';
 import { formatDuration, timeAgo } from '@/utils/format';
+import stickerOk from '@/assets/images/synq_sticker_ok_1796321639441.jpg';
+import stickerLaugh from '@/assets/images/synq_sticker_laugh_1796321640093.jpg';
+import stickerLove from '@/assets/images/synq_sticker_love_1796321639643.jpg';
+import stickerShocked from '@/assets/images/synq_sticker_shocked_1796321653213.jpg';
+import stickerHype from '@/assets/images/synq_sticker_hype_1796321641030.jpg';
+import stickerSleepy from '@/assets/images/synq_sticker_sleepy_1796321641952.jpg';
 
 interface ChatViewProps {
   user: AuthUser;
@@ -69,7 +82,7 @@ interface ChatViewProps {
   onRequestsChanged: () => void;
   onReport: (target: ReportTarget) => void;
   onInspectAccount?: (account: AuthUser) => void;
-  onThreadActiveChange?: (active: boolean) => void;
+  onThreadActiveChange?: (active: boolean, chatId?: string | null) => void;
   initialChatId?: string | null;
 }
 
@@ -80,20 +93,13 @@ const CHAT_EMOJIS = [
   '🤌', '🫂', '🎉', '💔', '🤨', '😴', '🥵', '🥶', '🤡',
 ];
 
-function makeVectorStickerUrl(emoji: string, label: string, bg: string, accent: string): string {
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${bg}"/><stop offset="100%" stop-color="#0B0B0D"/></linearGradient></defs><rect x="8" y="8" width="164" height="164" rx="34" fill="url(#g)" stroke="${accent}" stroke-width="4"/><text x="90" y="96" font-size="68" text-anchor="middle" dominant-baseline="middle">${emoji}</text><rect x="28" y="132" width="124" height="26" rx="13" fill="${accent}"/><text x="90" y="149" font-family="system-ui,sans-serif" font-size="13" font-weight="800" fill="#0B0B0D" text-anchor="middle">${label}</text></svg>`;
-  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
-}
-
 const CHAT_STICKERS: Array<{ id: string; label: string; dataUrl: string }> = [
-  { id: 'synq-gg', label: 'GG EZ', dataUrl: makeVectorStickerUrl('🎮', 'GG EZ!', '#182433', '#00D18F') },
-  { id: 'synq-fogo', label: 'BRABO', dataUrl: makeVectorStickerUrl('🔥', 'MUITO BRABO', '#2E1612', '#FF6B4A') },
-  { id: 'synq-lua', label: 'TO THE MOON', dataUrl: makeVectorStickerUrl('🚀', 'TO THE MOON', '#15192E', '#60A5FA') },
-  { id: 'synq-chorando', label: 'MORRI', dataUrl: makeVectorStickerUrl('💀', 'MORRI KKKKK', '#201829', '#C084FC') },
-  { id: 'synq-amei', label: 'AMEI', dataUrl: makeVectorStickerUrl('🫶', 'AMEI DEMAIS', '#2E1524', '#F472B6') },
-  { id: 'synq-olho', label: 'DE OLHO', dataUrl: makeVectorStickerUrl('👀', 'TÔ DE OLHO', '#162620', '#34D399') },
-  { id: 'synq-rei', label: 'LENDA', dataUrl: makeVectorStickerUrl('👑', 'LENDA PURA', '#2B2312', '#FBBF24') },
-  { id: 'synq-cinema', label: 'CINEMA', dataUrl: makeVectorStickerUrl('🍿', 'BORA CINEMA', '#1B1F2E', '#38BDF8') },
+  { id: 'synq-ok', label: 'Tá ok', dataUrl: stickerOk },
+  { id: 'synq-laugh', label: 'Haha', dataUrl: stickerLaugh },
+  { id: 'synq-love', label: 'Amei', dataUrl: stickerLove },
+  { id: 'synq-shocked', label: 'Chocado', dataUrl: stickerShocked },
+  { id: 'synq-hype', label: 'Hype', dataUrl: stickerHype },
+  { id: 'synq-sleepy', label: 'Soninho', dataUrl: stickerSleepy },
 ];
 
 function getPeerLiveActivity(peer: AuthUser | undefined, nowMs: number): {
@@ -170,21 +176,49 @@ export function ChatView({
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
   const isGhost = isGhostUser(user);
+  const [notifPerm, setNotifPerm] = useState<DevicePermissionState>(() =>
+    getDeviceNotificationPermission()
+  );
+  const [notifPromptDismissed, setNotifPromptDismissed] = useState(false);
+
   const activeThread = chats.find((c) => c.id === selectedId) || null;
-  const otherAccounts = accounts.filter((a) => a.id !== user.id && !a.suspended);
+  const otherAccounts = (() => {
+    const raw = accounts.filter((a) => a.id !== user.id && !a.suspended && !a.banned);
+    const seenHandles = new Set<string>();
+    const seenProfiles = new Set<string>();
+    const unique: AuthUser[] = [];
+    for (const acc of raw) {
+      const h = (acc.handle || '').trim().toLowerCase();
+      if (h && h !== '@user' && h !== '@synq') {
+        if (seenHandles.has(h)) continue;
+        seenHandles.add(h);
+      }
+      const cleanName = (acc.name || '').trim().toLowerCase();
+      const avatarSig =
+        acc.avatar && acc.avatar.length >= 24 && cleanName && !cleanName.startsWith('fantasma ')
+          ? `${cleanName}::${acc.avatar.slice(0, 96)}::${acc.avatar.length}`
+          : '';
+      if (avatarSig) {
+        if (seenProfiles.has(avatarSig)) continue;
+        seenProfiles.add(avatarSig);
+      }
+      unique.push(acc);
+    }
+    return unique;
+  })();
 
   useEffect(() => {
     if (initialChatId) setSelectedId(initialChatId);
   }, [initialChatId]);
 
   useEffect(() => {
-    onThreadActiveChange?.(Boolean(activeThread));
+    onThreadActiveChange?.(Boolean(activeThread), activeThread?.id ?? null);
     setPickerOpen(false);
   }, [Boolean(activeThread), activeThread?.id]);
 
   useEffect(() => {
     return () => {
-      onThreadActiveChange?.(false);
+      onThreadActiveChange?.(false, null);
     };
   }, []);
 
@@ -297,7 +331,7 @@ export function ChatView({
     const media: PreparedMedia = {
       kind: 'image',
       dataUrl: sticker.dataUrl,
-      mimeType: 'image/svg+xml',
+      mimeType: 'image/jpeg',
       name: `sticker:${sticker.label}`,
     };
     onSendMessage(activeThread.id, '', media);
@@ -350,21 +384,6 @@ export function ChatView({
     onInspectAccount(found);
   };
 
-  // Pinned Official channel view
-  if (activeThread?.isOfficial) {
-    return (
-      <OfficialChannelView
-        user={user}
-        requests={requests}
-        onBack={() => setSelectedId(null)}
-        onLaunchWatchParty={(videoUrl, title) =>
-          onOpenWatchParty('cinema', title || `Cinema Oficial ${getBrandName()}`, videoUrl, true)
-        }
-        onRequestsChanged={onRequestsChanged}
-      />
-    );
-  }
-
   const filteredChats = chats.filter((c) => {
     const displayName = c.customNickname || c.peerName;
     return (
@@ -385,18 +404,254 @@ export function ChatView({
     <div
       className={
         activeThread
-          ? 'relative flex min-h-dvh flex-col'
-          : 'relative flex min-h-dvh flex-col pb-12'
+          ? 'relative flex min-h-dvh flex-col md:grid md:h-dvh md:grid-cols-[330px_1fr] md:overflow-hidden'
+          : 'relative flex min-h-dvh flex-col pb-12 md:grid md:h-dvh md:grid-cols-[330px_1fr] md:overflow-hidden md:pb-0'
       }
     >
-      {activeThread ? (
-        <div className="flex flex-1 flex-col">
-          <header className="sticky top-0 z-20 flex h-13 items-center justify-between bg-[#0B0B0D]/95 px-2.5 backdrop-blur-md hairline-b">
+      {/* Left Pane: Conversations List (always visible on md+, hidden on mobile when thread active) */}
+      <div
+        className={`${
+          activeThread ? 'hidden md:flex' : 'flex'
+        } min-w-0 flex-col md:h-dvh md:overflow-hidden md:border-r md:border-white/[0.08]`}
+      >
+        <header className="sticky top-0 z-20 shrink-0 bg-[#0B0B0D]/90 px-4 pt-3.5 pb-3 backdrop-blur-md hairline-b">
+          <div className="flex items-center justify-between">
+            <h1 className="text-lg font-bold tracking-tight text-white">Comunidades & DMs</h1>
+            <button
+              type="button"
+              onClick={() => setNewChatOpen(true)}
+              className="flex min-h-[36px] items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-black whitespace-nowrap shrink-0"
+            >
+              <Plus size={14} />
+              Novo Chat
+            </button>
+          </div>
+
+          <div className="mt-2.5 flex items-center gap-2 rounded-xl bg-surface-1 px-3 py-2 hairline">
+            <Search size={15} className="text-text-3" />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Buscar canais, DMs ou grupos…"
+              className="w-full bg-transparent text-sm text-text outline-none placeholder:text-text-3"
+            />
+          </div>
+
+          {isDeviceNotificationSupported() && notifPerm === 'default' && !notifPromptDismissed && (
+            <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl bg-surface-1 px-3 py-2 text-xs hairline">
+              <div className="flex min-w-0 items-center gap-2 text-text-2">
+                <Bell size={14} className="shrink-0 text-up" />
+                <span className="truncate">Ative alertas de mensagens e ligações</span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const nextPerm = await requestDeviceNotificationPermission();
+                    setNotifPerm(nextPerm);
+                  }}
+                  className="rounded-lg bg-white px-2.5 py-1 text-[11px] font-semibold text-black"
+                >
+                  Ativar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNotifPromptDismissed(true)}
+                  aria-label="Dispensar aviso de notificações"
+                  className="rounded-lg p-1 text-text-3 hover:text-white"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            </div>
+          )}
+        </header>
+
+        {/* Instagram-Style Chat Notes Row */}
+        <div className="no-scrollbar flex shrink-0 items-start gap-4 overflow-x-auto px-4 py-3.5 hairline-b">
+          <div className="flex w-16 shrink-0 flex-col items-center gap-1.5">
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => (myNote ? openNoteViewer(myNote) : openNoteComposer())}
+                className="flex flex-col items-center"
+              >
+                <div className="mb-1 flex min-h-[26px] max-w-[74px] items-center gap-1 rounded-xl bg-surface-2 px-2 py-1 text-[10px] leading-tight text-text-2 hairline">
+                  {myNote?.music && <Music2 size={10} className="shrink-0 text-up" />}
+                  <span className="truncate">
+                    {myNote ? myNote.text || myNote.music?.title : 'Nota…'}
+                  </span>
+                </div>
+                <Avatar name={user.name} src={user.avatar} size={48} ring={Boolean(myNote)} />
+              </button>
+              <button
+                type="button"
+                aria-label="Editar sua nota"
+                onClick={() => openNoteComposer()}
+                className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-white text-black ring-2 ring-[#0B0B0D]"
+              >
+                <Plus size={12} strokeWidth={2.6} />
+              </button>
+            </div>
+            <span className="max-w-full truncate text-[11px] text-text-2">Sua nota</span>
+          </div>
+
+          {otherNotes.map((note) => (
+            <button
+              key={note.userId}
+              type="button"
+              onClick={() => openNoteViewer(note)}
+              className="flex w-16 shrink-0 flex-col items-center gap-1.5"
+            >
+              <div className="flex flex-col items-center">
+                <div className="mb-1 flex min-h-[26px] max-w-[74px] items-center gap-1 rounded-xl bg-surface-2 px-2 py-1 text-[10px] leading-tight text-white hairline">
+                  {note.music && <Music2 size={10} className="shrink-0 text-up" />}
+                  <span className="truncate">{note.text || note.music?.title}</span>
+                </div>
+                <Avatar name={note.name} src={note.avatar} size={48} ring />
+              </div>
+              <span className="max-w-full truncate text-[11px] text-text-2">{note.name}</span>
+            </button>
+          ))}
+        </div>
+
+        <div className="thin-scroll flex-1 divide-y divide-white/[0.06] md:overflow-y-auto">
+          {filteredChats.map((chat) => {
+            const last = chat.messages[chat.messages.length - 1];
+            const displayName = chat.customNickname || chat.peerName;
+            const peerAcct = !chat.isGroup
+              ? accounts.find((a) => a.id === chat.peerId)
+              : undefined;
+            const peerLive = getPeerLiveActivity(peerAcct, nowMs);
+            const isSelected = selectedId === chat.id;
+
+            return (
+              <div
+                key={chat.id}
+                className={`flex items-center justify-between gap-3 px-4 py-3.5 transition ${
+                  isSelected ? 'bg-surface-2/80' : 'hover:bg-surface-1/60'
+                }`}
+              >
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => openThread(chat)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      openThread(chat);
+                    }
+                  }}
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left"
+                >
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      if (!chat.isGroup || chat.isOfficial) {
+                        e.stopPropagation();
+                        inspectChatPeer({
+                          id: peerAcct?.id || chat.peerId,
+                          name: peerAcct?.name || displayName,
+                          handle: peerAcct?.handle || chat.peerHandle,
+                          avatar: peerAcct?.avatar || chat.peerAvatar,
+                          isOfficial: chat.isOfficial,
+                        });
+                      }
+                    }}
+                    aria-label={`Ver perfil de ${displayName}`}
+                    className="relative shrink-0"
+                  >
+                    <Avatar
+                      name={displayName}
+                      src={chat.isOfficial ? OFFICIAL_AVATAR : chat.peerAvatar}
+                      size={48}
+                      ring={chat.isOfficial}
+                    />
+                  </button>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span className="truncate text-sm font-semibold text-text">
+                          {displayName}
+                        </span>
+                        {(chat.isOfficial || peerAcct) && (
+                          <VerifiedBadge
+                            tier={chat.isOfficial ? 'platinum' : peerAcct?.badgeTier}
+                            verified={chat.isOfficial || peerAcct?.verified}
+                            isOfficial={chat.isOfficial}
+                            size={14}
+                            holderHandle={chat.peerHandle}
+                          />
+                        )}
+                        {chat.muted && <BellOff size={12} className="shrink-0 text-text-3" />}
+                      </div>
+                      {last && (
+                        <span className="shrink-0 text-[11px] text-text-3">{timeAgo(last.createdAt)}</span>
+                      )}
+                    </div>
+                    <div className="mt-0.5 flex items-center justify-between gap-2">
+                      <p className={`truncate text-xs ${peerLive && !last ? 'text-up' : 'text-text-2'}`}>
+                        {last?.text ||
+                          (last?.media
+                            ? 'Anexo de mídia enviado'
+                            : peerLive
+                              ? peerLive.label
+                              : chat.statusText)}
+                      </p>
+                      {chat.unread > 0 && (
+                        <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-white px-1.5 text-[11px] font-semibold text-black tabular-nums">
+                          {chat.unread}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {!chat.isOfficial && !isGhost && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenWatchParty(chat.id, displayName, undefined, false)}
+                    aria-label={`Assistir juntos com ${displayName}`}
+                    title="Assistir Juntos"
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-surface-2 text-up hover:bg-surface-3"
+                  >
+                    <Film size={16} />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+          {filteredChats.length === 0 && (
+            <div className="px-6 py-12 text-center text-xs text-text-3">
+              {query.trim()
+                ? `Nenhuma conversa encontrada para "${query}".`
+                : 'Nenhuma conversa iniciada ainda. Toque em Novo Chat para conversar.'}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Right Pane: Official Channel, Active Thread, or Desktop Empty State */}
+      {activeThread?.isOfficial ? (
+        <div className="thin-scroll flex min-w-0 flex-1 flex-col md:h-dvh md:overflow-y-auto">
+          <OfficialChannelView
+            user={user}
+            requests={requests}
+            onBack={() => setSelectedId(null)}
+            onLaunchWatchParty={(videoUrl, title) =>
+              onOpenWatchParty('cinema', title || `Cinema Oficial ${getBrandName()}`, videoUrl, true)
+            }
+            onRequestsChanged={onRequestsChanged}
+          />
+        </div>
+      ) : activeThread ? (
+        <div className="flex min-w-0 flex-1 flex-col md:h-dvh md:overflow-hidden">
+          <header className="sticky top-0 z-20 flex h-13 shrink-0 items-center justify-between bg-[#0B0B0D]/95 px-2.5 backdrop-blur-md hairline-b">
             <div className="flex min-w-0 items-center gap-2">
               <button
                 onClick={() => setSelectedId(null)}
                 aria-label="Voltar às mensagens"
-                className="flex h-9 w-9 items-center justify-center rounded-full text-text-2 hover:bg-white/5 hover:text-text"
+                className="flex h-9 w-9 items-center justify-center rounded-full text-text-2 hover:bg-white/5 hover:text-text md:hidden"
               >
                 <ArrowLeft size={19} />
               </button>
@@ -576,7 +831,8 @@ export function ChatView({
                       <img
                         src={msg.media.dataUrl}
                         alt={msg.media.name.replace(/^sticker:/, '') || 'Figurinha'}
-                        className="h-28 w-28 object-contain"
+                        referrerPolicy="no-referrer"
+                        className="h-32 w-32 rounded-2xl border border-white/10 object-cover"
                       />
                     </div>
                   ) : (
@@ -590,7 +846,7 @@ export function ChatView({
                           {msg.media.kind === 'video' ? (
                             <video src={msg.media.dataUrl} controls className="max-h-56 w-full object-contain" />
                           ) : (
-                            <img src={msg.media.dataUrl} alt="Anexo" className="max-h-56 w-full object-cover" />
+                            <img src={msg.media.dataUrl} alt="Anexo" referrerPolicy="no-referrer" className="max-h-56 w-full object-cover" />
                           )}
                         </div>
                       )}
@@ -661,15 +917,21 @@ export function ChatView({
                     </div>
                   ) : (
                     <div className="space-y-2">
-                      <div className="grid max-h-44 grid-cols-4 gap-2 overflow-y-auto">
+                      <div className="grid max-h-52 grid-cols-3 gap-2 overflow-y-auto sm:grid-cols-6">
                         {CHAT_STICKERS.map((st) => (
                           <button
                             key={st.id}
                             type="button"
                             onClick={() => sendSticker(st)}
-                            className="flex flex-col items-center rounded-xl bg-surface-2 p-1.5 transition hover:bg-surface-3 active:scale-95"
+                            className="flex flex-col items-center gap-1 rounded-xl bg-surface-2 p-1.5 transition hover:bg-surface-3 active:scale-95"
                           >
-                            <img src={st.dataUrl} alt={st.label} className="h-14 w-14 object-contain" />
+                            <img
+                              src={st.dataUrl}
+                              alt={st.label}
+                              referrerPolicy="no-referrer"
+                              className="h-16 w-16 rounded-xl object-cover"
+                            />
+                            <span className="text-[10px] font-medium text-text-2">{st.label}</span>
                           </button>
                         ))}
                       </div>
@@ -694,7 +956,7 @@ export function ChatView({
               )}
 
               {/* Compact Bottom Input Bar */}
-              <div className="flex items-center gap-1.5 px-2.5 pt-2 pb-5">
+              <div className="flex items-center gap-1.5 px-2.5 pt-2 pb-[max(1.1rem,env(safe-area-inset-bottom))]">
                 <button
                   type="button"
                   onClick={() => fileRef.current?.click()}
@@ -735,190 +997,14 @@ export function ChatView({
           )}
         </div>
       ) : (
-        <div>
-          <header className="sticky top-0 z-20 bg-[#0B0B0D]/90 px-4 pt-3.5 pb-3 backdrop-blur-md hairline-b">
-            <div className="flex items-center justify-between">
-              <h1 className="text-lg font-bold tracking-tight text-white">Comunidades & DMs</h1>
-              <button
-                type="button"
-                onClick={() => setNewChatOpen(true)}
-                className="flex min-h-[36px] items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-black whitespace-nowrap shrink-0"
-              >
-                <Plus size={14} />
-                Novo Chat
-              </button>
-            </div>
-
-            <div className="mt-2.5 flex items-center gap-2 rounded-xl bg-surface-1 px-3 py-2 hairline">
-              <Search size={15} className="text-text-3" />
-              <input
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Buscar canais, DMs ou grupos…"
-                className="w-full bg-transparent text-sm text-text outline-none placeholder:text-text-3"
-              />
-            </div>
-          </header>
-
-          {/* Instagram-Style Chat Notes Row */}
-          <div className="no-scrollbar flex items-start gap-4 overflow-x-auto px-4 py-3.5 hairline-b">
-            <div className="flex w-16 shrink-0 flex-col items-center gap-1.5">
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => (myNote ? openNoteViewer(myNote) : openNoteComposer())}
-                  className="flex flex-col items-center"
-                >
-                  <div className="mb-1 flex min-h-[26px] max-w-[74px] items-center gap-1 rounded-xl bg-surface-2 px-2 py-1 text-[10px] leading-tight text-text-2 hairline">
-                    {myNote?.music && <Music2 size={10} className="shrink-0 text-up" />}
-                    <span className="truncate">
-                      {myNote ? myNote.text || myNote.music?.title : 'Nota…'}
-                    </span>
-                  </div>
-                  <Avatar name={user.name} src={user.avatar} size={48} ring={Boolean(myNote)} />
-                </button>
-                <button
-                  type="button"
-                  aria-label="Editar sua nota"
-                  onClick={() => openNoteComposer()}
-                  className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-white text-black ring-2 ring-[#0B0B0D]"
-                >
-                  <Plus size={12} strokeWidth={2.6} />
-                </button>
-              </div>
-              <span className="max-w-full truncate text-[11px] text-text-2">Sua nota</span>
-            </div>
-
-            {otherNotes.map((note) => (
-              <button
-                key={note.userId}
-                type="button"
-                onClick={() => openNoteViewer(note)}
-                className="flex w-16 shrink-0 flex-col items-center gap-1.5"
-              >
-                <div className="flex flex-col items-center">
-                  <div className="mb-1 flex min-h-[26px] max-w-[74px] items-center gap-1 rounded-xl bg-surface-2 px-2 py-1 text-[10px] leading-tight text-white hairline">
-                    {note.music && <Music2 size={10} className="shrink-0 text-up" />}
-                    <span className="truncate">{note.text || note.music?.title}</span>
-                  </div>
-                  <Avatar name={note.name} src={note.avatar} size={48} ring />
-                </div>
-                <span className="max-w-full truncate text-[11px] text-text-2">{note.name}</span>
-              </button>
-            ))}
+        <div className="hidden h-full flex-col items-center justify-center bg-[#0B0B0D] px-8 text-center md:flex">
+          <div className="flex h-16 w-16 items-center justify-center rounded-full bg-surface-1 text-text-3 hairline">
+            <Send size={24} />
           </div>
-
-          <div className="divide-y divide-white/[0.06]">
-            {filteredChats.map((chat) => {
-              const last = chat.messages[chat.messages.length - 1];
-              const displayName = chat.customNickname || chat.peerName;
-              const peerAcct = !chat.isGroup
-                ? accounts.find((a) => a.id === chat.peerId)
-                : undefined;
-              const peerLive = getPeerLiveActivity(peerAcct, nowMs);
-
-              return (
-                <div
-                  key={chat.id}
-                  className="flex items-center justify-between gap-3 px-4 py-3.5 transition hover:bg-surface-1/60"
-                >
-                  <div
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => openThread(chat)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        openThread(chat);
-                      }
-                    }}
-                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left"
-                  >
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        if (!chat.isGroup || chat.isOfficial) {
-                          e.stopPropagation();
-                          inspectChatPeer({
-                            id: peerAcct?.id || chat.peerId,
-                            name: peerAcct?.name || displayName,
-                            handle: peerAcct?.handle || chat.peerHandle,
-                            avatar: peerAcct?.avatar || chat.peerAvatar,
-                            isOfficial: chat.isOfficial,
-                          });
-                        }
-                      }}
-                      aria-label={`Ver perfil de ${displayName}`}
-                      className="relative shrink-0"
-                    >
-                      <Avatar
-                        name={displayName}
-                        src={chat.isOfficial ? OFFICIAL_AVATAR : chat.peerAvatar}
-                        size={48}
-                        ring={chat.isOfficial}
-                      />
-                    </button>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <span className="truncate text-sm font-semibold text-text">
-                            {displayName}
-                          </span>
-                          {(chat.isOfficial || peerAcct) && (
-                            <VerifiedBadge
-                              tier={chat.isOfficial ? 'platinum' : peerAcct?.badgeTier}
-                              verified={chat.isOfficial || peerAcct?.verified}
-                              isOfficial={chat.isOfficial}
-                              size={14}
-                              holderHandle={chat.peerHandle}
-                            />
-                          )}
-                          {chat.muted && <BellOff size={12} className="shrink-0 text-text-3" />}
-                        </div>
-                        {last && (
-                          <span className="shrink-0 text-[11px] text-text-3">{timeAgo(last.createdAt)}</span>
-                        )}
-                      </div>
-                      <div className="mt-0.5 flex items-center justify-between gap-2">
-                        <p className={`truncate text-xs ${peerLive && !last ? 'text-up' : 'text-text-2'}`}>
-                          {last?.text ||
-                            (last?.media
-                              ? 'Anexo de mídia enviado'
-                              : peerLive
-                                ? peerLive.label
-                                : chat.statusText)}
-                        </p>
-                        {chat.unread > 0 && (
-                          <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-white px-1.5 text-[11px] font-semibold text-black tabular-nums">
-                            {chat.unread}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  {!chat.isOfficial && !isGhost && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenWatchParty(chat.id, displayName, undefined, false)}
-                      aria-label={`Assistir juntos com ${displayName}`}
-                      title="Assistir Juntos"
-                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-surface-2 text-up hover:bg-surface-3"
-                    >
-                      <Film size={16} />
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-            {filteredChats.length === 0 && (
-              <div className="px-6 py-12 text-center text-xs text-text-3">
-                {query.trim()
-                  ? `Nenhuma conversa encontrada para "${query}".`
-                  : 'Nenhuma conversa iniciada ainda. Toque em Novo Chat para conversar.'}
-              </div>
-            )}
-          </div>
+          <h2 className="mt-4 text-base font-semibold text-white">Suas Mensagens</h2>
+          <p className="mt-1.5 max-w-xs text-xs leading-relaxed text-text-3">
+            Selecione uma conversa à esquerda para enviar mensagens, figurinhas, fazer chamadas de áudio/vídeo ou compartilhar tela.
+          </p>
         </div>
       )}
 

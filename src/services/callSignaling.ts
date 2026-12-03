@@ -1,3 +1,4 @@
+import type { RealtimeChannel } from '@supabase/supabase-js';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 
 export type CallSignalType =
@@ -12,6 +13,7 @@ export type CallSignalType =
   | 'call:media-state';
 
 export interface CallSignalPayload {
+  signalId?: string;
   type: CallSignalType;
   callId: string;
   fromId: string;
@@ -32,10 +34,50 @@ export interface CallSignalPayload {
 
 type SignalHandler = (signal: CallSignalPayload) => void;
 
+interface ChannelEntry {
+  name: string;
+  channel: RealtimeChannel;
+  ready: Promise<void>;
+  status: 'joining' | 'joined' | 'closed';
+  refs: number;
+}
+
 const wsInboxListeners = new Map<string, Set<SignalHandler>>();
 const wsRoomListeners = new Map<string, Set<SignalHandler>>();
+const persistentChannels = new Map<string, ChannelEntry>();
+const seenSignals = new Map<string, number>();
+
 let wsRelay: WebSocket | null = null;
 let wsSupportedCache: boolean | null = null;
+
+function makeSignalId(): string {
+  return `sig-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function isDuplicateSignal(signal: CallSignalPayload): boolean {
+  const now = Date.now();
+  if (seenSignals.size > 400) {
+    for (const [key, exp] of seenSignals.entries()) {
+      if (exp <= now) seenSignals.delete(key);
+    }
+  }
+  const key =
+    signal.signalId ||
+    `${signal.type}:${signal.callId}:${signal.fromId}:${signal.ts}:${signal.candidate?.candidate?.slice(0, 24) || signal.sdp?.type || ''}`;
+  const exp = seenSignals.get(key);
+  if (exp && exp > now) return true;
+  seenSignals.set(key, now + 15_000);
+  return false;
+}
+
+function dispatchToListeners(
+  listeners: Set<SignalHandler> | undefined,
+  signal: CallSignalPayload
+): void {
+  if (!listeners || listeners.size === 0) return;
+  if (isDuplicateSignal(signal)) return;
+  listeners.forEach((cb) => cb(signal));
+}
 
 async function checkWsRelaySupported(): Promise<boolean> {
   if (wsSupportedCache !== null) return wsSupportedCache;
@@ -56,9 +98,12 @@ async function checkWsRelaySupported(): Promise<boolean> {
 
 function dispatchWsSignal(signal: CallSignalPayload): void {
   const inbox = wsInboxListeners.get(signal.toId);
-  inbox?.forEach((cb) => cb(signal));
   const room = wsRoomListeners.get(signal.callId);
-  room?.forEach((cb) => cb(signal));
+  if ((inbox && inbox.size > 0) || (room && room.size > 0)) {
+    if (isDuplicateSignal(signal)) return;
+    inbox?.forEach((cb) => cb(signal));
+    room?.forEach((cb) => cb(signal));
+  }
 }
 
 function ensureCallWs(): void {
@@ -118,11 +163,99 @@ function sendViaWs(signal: CallSignalPayload): void {
   }
 }
 
+function getOrCreatePersistentChannel(
+  channelName: string,
+  onBroadcast?: (payload: CallSignalPayload) => void
+): ChannelEntry | null {
+  if (!isSupabaseConfigured || !supabase) return null;
+  const existing = persistentChannels.get(channelName);
+  if (existing && existing.status !== 'closed') {
+    existing.refs += 1;
+    if (onBroadcast) {
+      existing.channel.on('broadcast', { event: 'signal' }, (msg) => {
+        const payload = msg.payload as CallSignalPayload | undefined;
+        if (payload) onBroadcast(payload);
+      });
+    }
+    return existing;
+  }
+
+  const ch = supabase.channel(channelName, {
+    config: { broadcast: { self: false, ack: false } },
+  });
+
+  if (onBroadcast) {
+    ch.on('broadcast', { event: 'signal' }, (msg) => {
+      const payload = msg.payload as CallSignalPayload | undefined;
+      if (payload) onBroadcast(payload);
+    });
+  }
+
+  let resolveReady!: () => void;
+  const ready = new Promise<void>((res) => {
+    resolveReady = res;
+  });
+
+  const entry: ChannelEntry = {
+    name: channelName,
+    channel: ch,
+    ready,
+    status: 'joining',
+    refs: 1,
+  };
+  persistentChannels.set(channelName, entry);
+
+  const timeout = window.setTimeout(() => {
+    resolveReady();
+  }, 2500);
+
+  ch.subscribe((status) => {
+    if (status === 'SUBSCRIBED') {
+      entry.status = 'joined';
+      window.clearTimeout(timeout);
+      resolveReady();
+    } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+      window.clearTimeout(timeout);
+      if (status === 'CLOSED') entry.status = 'closed';
+      resolveReady();
+    }
+  });
+
+  return entry;
+}
+
+function releasePersistentChannel(channelName: string): Promise<void> {
+  const entry = persistentChannels.get(channelName);
+  if (!entry) return Promise.resolve();
+  entry.refs = Math.max(0, entry.refs - 1);
+  if (entry.refs === 0) {
+    entry.status = 'closed';
+    persistentChannels.delete(channelName);
+    if (supabase) {
+      return supabase.removeChannel(entry.channel).then(() => undefined);
+    }
+  }
+  return Promise.resolve();
+}
+
 async function publishToSupabaseChannel(
   channelName: string,
   signal: CallSignalPayload
 ): Promise<void> {
   if (!isSupabaseConfigured || !supabase) return;
+  const active = persistentChannels.get(channelName);
+  if (active && active.status !== 'closed') {
+    await active.ready;
+    if (active.status === 'joined') {
+      await active.channel.send({
+        type: 'broadcast',
+        event: 'signal',
+        payload: signal,
+      });
+      return;
+    }
+  }
+
   const existing = supabase.getChannels().find((c) => c.topic === `realtime:${channelName}`);
   if (existing && existing.state === 'joined') {
     await existing.send({
@@ -163,7 +296,7 @@ async function publishToSupabaseChannel(
           window.clearTimeout(timer);
           window.setTimeout(() => {
             if (supabase) void supabase.removeChannel(tempChannel);
-          }, 400);
+          }, 450);
           finish();
         }
       } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
@@ -175,12 +308,20 @@ async function publishToSupabaseChannel(
   });
 }
 
+export async function waitForCallRoomReady(callId: string): Promise<void> {
+  const entry = persistentChannels.get(`synq-call-room-${callId}`);
+  if (entry) {
+    await entry.ready;
+  }
+}
+
 export async function sendCallSignal(
   target: { inboxUserId?: string; callId?: string },
-  signal: Omit<CallSignalPayload, 'ts'>
+  signal: Omit<CallSignalPayload, 'ts' | 'signalId'>
 ): Promise<void> {
   const fullSignal: CallSignalPayload = {
     ...signal,
+    signalId: makeSignalId(),
     ts: Date.now(),
   };
 
@@ -207,28 +348,18 @@ export function subscribeCallInbox(userId: string, onSignal: SignalHandler): () 
   set.add(onSignal);
   ensureCallWs();
 
-  let sbChannel: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
-  if (isSupabaseConfigured && supabase) {
-    sbChannel = supabase
-      .channel(`synq-calls-inbox-${userId}`, {
-        config: { broadcast: { self: false } },
-      })
-      .on('broadcast', { event: 'signal' }, (msg) => {
-        const payload = msg.payload as CallSignalPayload | undefined;
-        if (payload && payload.toId === userId && payload.fromId !== userId) {
-          onSignal(payload);
-        }
-      })
-      .subscribe();
-  }
+  const channelName = `synq-calls-inbox-${userId}`;
+  getOrCreatePersistentChannel(channelName, (payload) => {
+    if (payload && payload.toId === userId && payload.fromId !== userId) {
+      dispatchToListeners(wsInboxListeners.get(userId), payload);
+    }
+  });
 
   return () => {
     const cur = wsInboxListeners.get(userId);
     cur?.delete(onSignal);
     if (cur && cur.size === 0) wsInboxListeners.delete(userId);
-    if (sbChannel && supabase) {
-      void supabase.removeChannel(sbChannel);
-    }
+    void releasePersistentChannel(channelName);
   };
 }
 
@@ -247,28 +378,17 @@ export function subscribeCallRoom(
   set.add(onSignal);
   ensureCallWs();
 
-  let sbChannel: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
-  if (isSupabaseConfigured && supabase) {
-    sbChannel = supabase
-      .channel(`synq-call-room-${callId}`, {
-        config: { broadcast: { self: false } },
-      })
-      .on('broadcast', { event: 'signal' }, (msg) => {
-        const payload = msg.payload as CallSignalPayload | undefined;
-        if (payload && payload.callId === callId && payload.fromId !== currentUserId) {
-          onSignal(payload);
-        }
-      })
-      .subscribe();
-  }
+  const channelName = `synq-call-room-${callId}`;
+  getOrCreatePersistentChannel(channelName, (payload) => {
+    if (payload && payload.callId === callId && payload.fromId !== currentUserId) {
+      dispatchToListeners(wsRoomListeners.get(callId), payload);
+    }
+  });
 
   return () => {
     const cur = wsRoomListeners.get(callId);
     cur?.delete(onSignal);
     if (cur && cur.size === 0) wsRoomListeners.delete(callId);
-    if (sbChannel && supabase) {
-      return supabase.removeChannel(sbChannel).then(() => undefined);
-    }
-    return undefined;
+    return releasePersistentChannel(channelName);
   };
 }

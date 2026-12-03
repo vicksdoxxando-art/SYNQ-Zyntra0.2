@@ -37,6 +37,8 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
   const [badgeLabel, setBadgeLabel] = useState('');
   const [linkError, setLinkError] = useState('');
   const [bannerError, setBannerError] = useState('');
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const [bannerBusy, setBannerBusy] = useState(false);
   const [musicPickerOpen, setMusicPickerOpen] = useState(false);
 
   const isGhost = isGhostUser(user);
@@ -59,14 +61,25 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
       setPrivateAccount(Boolean(user.settings?.privateAccount));
       setLinkError('');
       setBannerError('');
+      setAvatarBusy(false);
+      setBannerBusy(false);
     }
   }, [open, user]);
 
   const pickAvatar = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const prepared = await prepareFile(file);
-    setAvatar(prepared.dataUrl);
+    setBannerError('');
+    setAvatarBusy(true);
+    try {
+      const prepared = await prepareFile(file);
+      setAvatar(prepared.dataUrl);
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : 'Não foi possível processar a foto de perfil.');
+    } finally {
+      setAvatarBusy(false);
+      if (avatarRef.current) avatarRef.current.value = '';
+    }
   };
 
   const pickBanner = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -85,15 +98,22 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
       if (bannerRef.current) bannerRef.current.value = '';
       return;
     }
-    const prepared = await prepareFile(file, isGhost ? { stripExif: true } : undefined);
-    if (isGhost && isAnimatedMediaDataUrl(prepared.dataUrl)) {
-      setBannerError(
-        'Banner animado (GIF) é exclusivo para contas cadastradas. Crie uma conta gratuita para usar.'
-      );
+    setBannerBusy(true);
+    try {
+      const prepared = await prepareFile(file, isGhost ? { stripExif: true } : undefined);
+      if (isGhost && isAnimatedMediaDataUrl(prepared.dataUrl)) {
+        setBannerError(
+          'Banner animado (GIF) é exclusivo para contas cadastradas. Crie uma conta gratuita para usar.'
+        );
+        return;
+      }
+      setBanner(prepared.dataUrl);
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : 'Não foi possível carregar o banner.');
+    } finally {
+      setBannerBusy(false);
       if (bannerRef.current) bannerRef.current.value = '';
-      return;
     }
-    setBanner(prepared.dataUrl);
   };
 
   const pickBadgeFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -167,14 +187,32 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
               {banner && (
                 <img src={banner} alt="Capa" referrerPolicy="no-referrer" className="h-full w-full object-cover" />
               )}
-              <button
-                type="button"
-                onClick={() => bannerRef.current?.click()}
-                className="absolute right-2.5 top-2.5 flex items-center gap-1.5 rounded-full bg-black/70 px-3 py-1.5 text-xs font-medium text-white backdrop-blur-sm"
-              >
-                <Camera size={13} />
-                Capa
-              </button>
+              <div className="absolute right-2.5 top-2.5 flex items-center gap-1.5">
+                {banner && (
+                  <button
+                    type="button"
+                    disabled={bannerBusy}
+                    onClick={() => {
+                      setBanner('');
+                      setBannerError('');
+                      if (bannerRef.current) bannerRef.current.value = '';
+                    }}
+                    className="flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-1.5 text-xs font-medium text-down backdrop-blur-sm hover:bg-black/85 disabled:opacity-50"
+                  >
+                    <Trash2 size={12} />
+                    Remover
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={bannerBusy}
+                  onClick={() => bannerRef.current?.click()}
+                  className="flex items-center gap-1.5 rounded-full bg-black/70 px-3 py-1.5 text-xs font-medium text-white backdrop-blur-sm hover:bg-black/85 disabled:opacity-50"
+                >
+                  <Camera size={13} />
+                  {bannerBusy ? 'Enviando...' : 'Capa'}
+                </button>
+              </div>
             </div>
 
             <div className="absolute -bottom-8 left-4 z-20">
@@ -182,9 +220,10 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
                 <Avatar name={name || user.name} src={avatar} size={68} ring />
                 <button
                   type="button"
+                  disabled={avatarBusy}
                   onClick={() => avatarRef.current?.click()}
                   aria-label="Alterar foto de perfil"
-                  className="absolute -bottom-0.5 -right-0.5 flex h-7 w-7 items-center justify-center rounded-full bg-white text-black shadow-md"
+                  className="absolute -bottom-0.5 -right-0.5 flex h-7 w-7 items-center justify-center rounded-full bg-white text-black shadow-md disabled:opacity-50"
                 >
                   <Camera size={13} />
                 </button>
@@ -194,7 +233,7 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
             <input
               ref={bannerRef}
               type="file"
-              accept={isGhost ? 'image/jpeg,image/png' : 'image/*'}
+              accept={isGhost ? 'image/jpeg,image/png,image/webp' : 'image/*'}
               className="hidden"
               onChange={pickBanner}
             />
@@ -424,11 +463,12 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
 
           <button
             type="button"
+            disabled={avatarBusy || bannerBusy}
             onClick={save}
-            className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-full bg-white py-3 text-sm font-semibold text-black transition active:scale-[0.99]"
+            className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-full bg-white py-3 text-sm font-semibold text-black transition active:scale-[0.99] disabled:opacity-50"
           >
             <Check size={16} />
-            Salvar Alterações
+            {avatarBusy || bannerBusy ? 'Processando mídia...' : 'Salvar Alterações'}
           </button>
         </div>
       </Sheet>

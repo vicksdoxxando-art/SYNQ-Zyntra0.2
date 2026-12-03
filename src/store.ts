@@ -283,6 +283,7 @@ export interface ChatThread {
   statusText: string;
   unread: number;
   messages: ChatMessage[];
+  mergedIds?: string[];
 }
 
 export interface CryptoAsset {
@@ -295,12 +296,14 @@ export interface CryptoAsset {
   change5m?: number;
   marketCap: string;
   volume24h: string;
+  volume24hUsd?: number;
+  marketCapUsd?: number;
   high24h: number;
   low24h: number;
   sparkline: number[];
   starred?: boolean;
   category?: 'major' | 'meme';
-  source?: 'coingecko' | 'coincap' | 'dexscreener';
+  source?: 'coingecko' | 'coincap' | 'binance' | 'coinpaprika' | 'dexscreener';
   chainId?: string;
   dexId?: string;
   pairAddress?: string;
@@ -313,6 +316,20 @@ export interface CryptoAsset {
   fdvFormatted?: string;
   txns24h?: { buys: number; sells: number };
   pairCreatedAt?: number;
+  quant?: {
+    quantScore: number;
+    probAltaPct: number;
+    probLateralPct: number;
+    probQuedaPct: number;
+    confidencePct: number;
+    ev24hPct: number;
+    volatility24hPct: number;
+    liquidityLogScore: number;
+    turnoverRatio: number;
+    buyPressurePct: number;
+    momentumIndex: number;
+    riskReward: number;
+  };
 }
 
 export type ReportTargetType = 'story' | 'post' | 'reel' | 'chat' | 'profile';
@@ -355,6 +372,8 @@ export interface OfficialAnnouncement {
 
 export interface NotificationItem {
   id: string;
+  recipientId?: string;
+  actorId?: string;
   category: 'following' | 'comment' | 'system';
   actorHandle: string;
   actorName: string;
@@ -542,10 +561,50 @@ function readJson<T>(key: string, fallback: T): T {
 }
 
 function writeJson<T>(key: string, value: T): void {
+  const serialized = JSON.stringify(value);
   try {
-    localStorage.setItem(key, JSON.stringify(value));
+    localStorage.setItem(key, serialized);
+    return;
   } catch {
-    // Handle storage quota cleanly
+    // Storage quota reached — evict expendable caches cleanly so accounts/banners always persist
+  }
+
+  try {
+    if (key !== STORAGE_KEYS.CRYPTO) {
+      localStorage.removeItem(STORAGE_KEYS.CRYPTO);
+      localStorage.setItem(key, serialized);
+      return;
+    }
+  } catch {
+    // continue eviction
+  }
+
+  if (key === STORAGE_KEYS.ACCOUNTS || key === STORAGE_KEYS.CHATS) {
+    try {
+      localStorage.removeItem(STORAGE_KEYS.HIGHLIGHTS);
+      const cachedStories = readJson<StoryItem[]>(STORAGE_KEYS.STORIES, []);
+      if (cachedStories.length > 4) {
+        localStorage.setItem(STORAGE_KEYS.STORIES, JSON.stringify(cachedStories.slice(0, 4)));
+      }
+      const cachedPosts = readJson<Post[]>(STORAGE_KEYS.POSTS, []);
+      if (cachedPosts.length > 6) {
+        const trimmed = cachedPosts.map((p, idx) =>
+          idx < 6 || !p.media?.dataUrl
+            ? p
+            : {
+                ...p,
+                media: {
+                  ...p.media,
+                  dataUrl: p.media.posterUrl || '',
+                },
+              }
+        );
+        localStorage.setItem(STORAGE_KEYS.POSTS, JSON.stringify(trimmed));
+      }
+      localStorage.setItem(key, serialized);
+    } catch {
+      // Final fallback failed
+    }
   }
 }
 
@@ -674,13 +733,19 @@ export function hydrateFromCloudPayload(payload: {
     const mergedRemote = payload.accounts.map((remote) => {
       const local = existingMap.get(remote.id);
       const isSelf = remote.id === currentId || remote.id === returnId;
+      const effectiveEmail = isSelf ? (remote.email || local?.email || '') : '';
+      const hasRealEmail = effectiveEmail.includes('@');
       return enforceRoleInvariant({
         ...remote,
-        email: isSelf ? (remote.email || local?.email || '') : '',
+        email: effectiveEmail,
         avatar: remote.avatar ?? local?.avatar,
         banner: remote.banner ?? local?.banner,
         bio: remote.bio || local?.bio || '',
-        isGhost: Boolean(remote.isGhost || local?.isGhost || isGhostUser(remote)),
+        isGhost: isGhostUser({
+          ...remote,
+          email: effectiveEmail || remote.email,
+          isGhost: hasRealEmail ? false : Boolean(remote.isGhost || local?.isGhost),
+        }),
         followersList: dedupeIds([...(remote.followersList || []), ...(local?.followersList || [])]),
         followingList:
           Array.isArray(remote.followingList)
@@ -710,7 +775,7 @@ export function hydrateFromCloudPayload(payload: {
       }
     }
 
-    effectiveAccounts = reconcileFollowSymmetry(combined);
+    effectiveAccounts = dedupeAccounts(reconcileFollowSymmetry(combined), currentId ?? undefined);
     writeJson(STORAGE_KEYS.ACCOUNTS, effectiveAccounts);
   }
 
@@ -736,7 +801,14 @@ export function hydrateFromCloudPayload(payload: {
     writeJson(STORAGE_KEYS.STORIES, enrichedStories);
   }
   if (Array.isArray(payload.highlights)) writeJson(STORAGE_KEYS.HIGHLIGHTS, payload.highlights);
-  if (Array.isArray(payload.chats)) writeJson(STORAGE_KEYS.CHATS, payload.chats);
+  if (Array.isArray(payload.chats)) {
+    const dedupedChats = dedupeChatThreads(
+      payload.chats,
+      getCurrentUserId() ?? undefined,
+      effectiveAccounts
+    );
+    writeJson(STORAGE_KEYS.CHATS, dedupedChats);
+  }
   if (Array.isArray(payload.chatNotes)) writeJson(STORAGE_KEYS.CHAT_NOTES, payload.chatNotes);
   if (Array.isArray(payload.reports)) writeJson(STORAGE_KEYS.REPORTS, payload.reports);
   if (Array.isArray(payload.requests)) writeJson(STORAGE_KEYS.REQUESTS, payload.requests);
@@ -832,6 +904,26 @@ export function canAccessFounderDashboard(user: AuthUser | null | undefined): bo
   return false;
 }
 
+export function canModerateUsers(user: AuthUser | null | undefined): boolean {
+  if (!user || user.suspended || user.banned) return false;
+  if (canAccessFounderDashboard(user)) return true;
+  return user.role === 'moderator';
+}
+
+export function canModerateTarget(
+  caller: AuthUser | null | undefined,
+  target: AuthUser | null | undefined
+): boolean {
+  if (!caller || !target) return false;
+  if (caller.id === target.id) return false;
+  if (isFounderUser(target) || target.isOfficial) return false;
+  if (canAccessFounderDashboard(caller)) return true;
+  if (canModerateUsers(caller)) {
+    return target.role === 'user';
+  }
+  return false;
+}
+
 export function canModerateCinema(user: AuthUser | null | undefined): boolean {
   if (!user) return false;
   if (isFounderUser(user) || user.role === 'owner' || user.role === 'moderator' || Boolean(user.isOfficial)) {
@@ -853,10 +945,12 @@ export function resolveBadgeTier(user: Pick<AuthUser, 'badgeTier' | 'verified' |
 
 export function isGhostUser(user: Partial<AuthUser> | null | undefined): boolean {
   if (!user || user.isOfficial || user.isFounder) return false;
-  if (user.isGhost) return true;
+  const cleanEmail = (user.email || '').trim();
+  const cleanHandle = (user.handle || '').trim().toLowerCase();
+  if (cleanHandle.startsWith('@ghost_')) return true;
   if (typeof user.id === 'string' && user.id.startsWith('ghost-')) return true;
-  if (typeof user.handle === 'string' && user.handle.toLowerCase().startsWith('@ghost_')) return true;
-  return false;
+  if (cleanEmail.includes('@')) return false;
+  return Boolean(user.isGhost);
 }
 
 export function isAnimatedMediaDataUrl(url: string | undefined): boolean {
@@ -975,6 +1069,81 @@ export function buildNewUser(input: {
   };
 }
 
+const ACCOUNT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const GENERIC_HANDLES = new Set(['', '@user', '@synq', '@fantasma']);
+
+function scoreAccountRecord(a: AuthUser, preferredUserId?: string): number {
+  let score = 0;
+  if (isFounderUser(a)) score += 2000;
+  if (preferredUserId && a.id === preferredUserId) score += 900;
+  if (ACCOUNT_UUID_RE.test(a.id)) score += 300;
+  if (a.email && a.email.includes('@')) score += 150;
+  if (a.verified || (a.badgeTier && a.badgeTier !== 'none')) score += 80;
+  if (a.avatar) score += 30;
+  if (a.banner) score += 15;
+  if (a.bio) score += 5;
+  score += Math.min(20, (a.followersList?.length || 0) + (a.followingList?.length || 0));
+  return score;
+}
+
+export function dedupeAccounts(accounts: AuthUser[], preferredUserId?: string): AuthUser[] {
+  const officials: AuthUser[] = [];
+  const officialSeen = new Set<string>();
+  const nonOfficialBuckets = new Map<string, AuthUser[]>();
+
+  for (const rawAcc of accounts) {
+    const acc = enforceRoleInvariant(rawAcc);
+    if (acc.isOfficial || isOfficialAccountId(acc.id)) {
+      if (!officialSeen.has(acc.id)) {
+        officialSeen.add(acc.id);
+        officials.push(acc);
+      }
+      continue;
+    }
+
+    const emailKey = (acc.email || '').trim().toLowerCase();
+    const handleKey = (acc.handle || '').trim().toLowerCase();
+    const bucketKey = emailKey.includes('@')
+      ? `email:${emailKey}`
+      : !GENERIC_HANDLES.has(handleKey)
+        ? `handle:${handleKey}`
+        : `id:${acc.id}`;
+
+    const bucket = nonOfficialBuckets.get(bucketKey);
+    if (bucket) {
+      bucket.push(acc);
+    } else {
+      nonOfficialBuckets.set(bucketKey, [acc]);
+    }
+  }
+
+  const dedupedUsers: AuthUser[] = [];
+  const seenIds = new Set<string>();
+  for (const bucket of nonOfficialBuckets.values()) {
+    const sorted = [...bucket].sort(
+      (a, b) => scoreAccountRecord(b, preferredUserId) - scoreAccountRecord(a, preferredUserId)
+    );
+    const winner = sorted[0];
+    if (seenIds.has(winner.id)) continue;
+    seenIds.add(winner.id);
+
+    const mergedFollowers = dedupeIds(sorted.flatMap((u) => u.followersList || []));
+    const mergedFollowing = dedupeIds(sorted.flatMap((u) => u.followingList || []));
+    dedupedUsers.push(
+      enforceRoleInvariant({
+        ...winner,
+        avatar: winner.avatar || sorted.find((u) => u.avatar)?.avatar,
+        banner: winner.banner || sorted.find((u) => u.banner)?.banner,
+        bio: winner.bio || sorted.find((u) => u.bio)?.bio || '',
+        followersList: mergedFollowers,
+        followingList: mergedFollowing,
+      })
+    );
+  }
+
+  return [...officials, ...dedupedUsers];
+}
+
 export function getAccounts(): AuthUser[] {
   const raw = readJson<AuthUser[]>(STORAGE_KEYS.ACCOUNTS, []);
   let changed = false;
@@ -993,15 +1162,15 @@ export function getAccounts(): AuthUser[] {
       changed = true;
     }
   }
-  const normalized = next.map(enforceRoleInvariant);
-  if (changed) {
+  const normalized = dedupeAccounts(next, getCurrentUserId() ?? undefined);
+  if (changed || normalized.length !== raw.length) {
     writeJson(STORAGE_KEYS.ACCOUNTS, normalized);
   }
   return normalized;
 }
 
 export function saveAccounts(accounts: AuthUser[]): void {
-  writeJson(STORAGE_KEYS.ACCOUNTS, accounts.map(enforceRoleInvariant));
+  writeJson(STORAGE_KEYS.ACCOUNTS, dedupeAccounts(accounts, getCurrentUserId() ?? undefined));
 }
 
 export function getCurrentUserId(): string | null {
@@ -1430,6 +1599,9 @@ export function updateUser(userId: string, patch: Partial<AuthUser>): AuthUser |
         : (patch.handle ?? a.handle);
     const ghost = isGhostUser(a);
     const safePatch: Partial<AuthUser> = { ...patch };
+    if ('banner' in safePatch && !safePatch.banner) {
+      safePatch.banner = undefined;
+    }
     if (ghost) {
       if ('bioSong' in safePatch) {
         safePatch.bioSong = undefined;
@@ -1453,6 +1625,9 @@ export function updateUser(userId: string, patch: Partial<AuthUser>): AuthUser |
   if (updated) {
     const u = updated as AuthUser;
     const { security: _ignoredSec, ...cloudPatch } = patch;
+    if ('banner' in cloudPatch && !cloudPatch.banner) {
+      cloudPatch.banner = '';
+    }
     if (isGhostUser(u)) {
       if ('bioSong' in cloudPatch) delete cloudPatch.bioSong;
       if (typeof cloudPatch.banner === 'string' && isAnimatedMediaDataUrl(cloudPatch.banner)) {
@@ -1760,18 +1935,44 @@ export function canSendDirectMessage(
   return { allowed: true };
 }
 
+export interface ModerationCallOptions {
+  targetSnapshot?: AuthUser;
+  callerUserId?: string;
+  onCloudResult?: (res: { ok: boolean; error?: string }) => void;
+}
+
+function normalizeModerationOpts(
+  arg?: AuthUser | ModerationCallOptions
+): ModerationCallOptions {
+  if (!arg) return {};
+  if ('id' in arg && typeof arg.id === 'string') {
+    return { targetSnapshot: arg };
+  }
+  return arg as ModerationCallOptions;
+}
+
 export function setAccountSuspended(
   userId: string,
   suspended: boolean,
   reason = 'Violação das diretrizes da comunidade',
-  targetSnapshot?: AuthUser
+  targetSnapshotOrOpts?: AuthUser | ModerationCallOptions
 ): AuthUser[] {
+  const opts = normalizeModerationOpts(targetSnapshotOrOpts);
   const accounts = getAccounts();
+  const caller = opts.callerUserId
+    ? accounts.find((a) => a.id === opts.callerUserId) ?? getCurrentUser()
+    : getCurrentUser();
   const hasTarget = accounts.some((a) => a.id === userId);
   const baseAccounts =
-    !hasTarget && targetSnapshot && !targetSnapshot.isOfficial && !isFounderUser(targetSnapshot)
-      ? [...accounts, enforceRoleInvariant(targetSnapshot)]
+    !hasTarget && opts.targetSnapshot && !opts.targetSnapshot.isOfficial && !isFounderUser(opts.targetSnapshot)
+      ? [...accounts, enforceRoleInvariant(opts.targetSnapshot)]
       : accounts;
+  const target = baseAccounts.find((a) => a.id === userId);
+  if (caller && target && opts.callerUserId && !canModerateTarget(caller, target)) {
+    opts.onCloudResult?.({ ok: false, error: 'Permissão insuficiente para moderar esta conta.' });
+    return accounts;
+  }
+
   const next = baseAccounts.map((a) =>
     a.id === userId && !a.isOfficial && !isFounderUser(a)
       ? {
@@ -1783,7 +1984,9 @@ export function setAccountSuspended(
       : a
   );
   saveAccounts(next);
-  void cloudAdminAction('suspend_user', { targetUserId: userId, suspended, reason });
+  void cloudAdminAction('suspend_user', { targetUserId: userId, suspended, reason }).then((res) => {
+    opts.onCloudResult?.(res);
+  });
   return next;
 }
 
@@ -1791,17 +1994,22 @@ export function banAccountPermanently(
   callerUserId: string,
   userId: string,
   reason = 'Banimento permanente pela administração',
-  targetSnapshot?: AuthUser
+  targetSnapshotOrOpts?: AuthUser | ModerationCallOptions
 ): AuthUser[] {
+  const opts = normalizeModerationOpts(targetSnapshotOrOpts);
   const accounts = getAccounts();
   const caller = accounts.find((a) => a.id === callerUserId) ?? getCurrentUser();
-  if (!canAccessFounderDashboard(caller)) return accounts;
-
   const hasTarget = accounts.some((a) => a.id === userId);
   const baseAccounts =
-    !hasTarget && targetSnapshot && !targetSnapshot.isOfficial && !isFounderUser(targetSnapshot)
-      ? [...accounts, enforceRoleInvariant(targetSnapshot)]
+    !hasTarget && opts.targetSnapshot && !opts.targetSnapshot.isOfficial && !isFounderUser(opts.targetSnapshot)
+      ? [...accounts, enforceRoleInvariant(opts.targetSnapshot)]
       : accounts;
+  const target = baseAccounts.find((a) => a.id === userId);
+
+  if (!canModerateUsers(caller) || (target && !canModerateTarget(caller, target))) {
+    opts.onCloudResult?.({ ok: false, error: 'Permissão insuficiente para banir esta conta.' });
+    return accounts;
+  }
 
   const next = baseAccounts.map((a) =>
     a.id === userId && !a.isOfficial && !isFounderUser(a)
@@ -1809,12 +2017,14 @@ export function banAccountPermanently(
           ...a,
           suspended: true,
           banned: true,
-          suspendedReason: reason.trim() || 'Conta banida permanentemente pelo Fundador.',
+          suspendedReason: reason.trim() || 'Conta banida permanentemente pela administração.',
         }
       : a
   );
   saveAccounts(next);
-  void cloudAdminAction('ban_user', { targetUserId: userId, reason });
+  void cloudAdminAction('ban_user', { targetUserId: userId, reason }).then((res) => {
+    opts.onCloudResult?.(res);
+  });
   return next;
 }
 
@@ -1822,20 +2032,25 @@ export function warnAccount(
   callerUserId: string,
   userId: string,
   message: string,
-  targetSnapshot?: AuthUser
+  targetSnapshotOrOpts?: AuthUser | ModerationCallOptions
 ): AuthUser[] {
+  const opts = normalizeModerationOpts(targetSnapshotOrOpts);
   const accounts = getAccounts();
   const caller = accounts.find((a) => a.id === callerUserId) ?? getCurrentUser();
-  if (!canAccessFounderDashboard(caller)) return accounts;
+  const hasTarget = accounts.some((a) => a.id === userId);
+  const baseAccounts =
+    !hasTarget && opts.targetSnapshot && !opts.targetSnapshot.isOfficial && !isFounderUser(opts.targetSnapshot)
+      ? [...accounts, enforceRoleInvariant(opts.targetSnapshot)]
+      : accounts;
+  const target = baseAccounts.find((a) => a.id === userId);
+
+  if (!canModerateUsers(caller) || (target && !canModerateTarget(caller, target))) {
+    opts.onCloudResult?.({ ok: false, error: 'Permissão insuficiente para enviar aviso.' });
+    return accounts;
+  }
 
   const cleanMsg = message.trim() || 'Aviso oficial da administração SYNQ.';
   const now = Date.now();
-  const hasTarget = accounts.some((a) => a.id === userId);
-  const baseAccounts =
-    !hasTarget && targetSnapshot && !targetSnapshot.isOfficial && !isFounderUser(targetSnapshot)
-      ? [...accounts, enforceRoleInvariant(targetSnapshot)]
-      : accounts;
-  const target = baseAccounts.find((a) => a.id === userId);
   const next = baseAccounts.map((a) =>
     a.id === userId && !a.isOfficial && !isFounderUser(a)
       ? {
@@ -1848,13 +2063,17 @@ export function warnAccount(
   saveAccounts(next);
   if (target) {
     addNotification({
+      recipientId: target.id,
+      actorId: caller?.id || OFFICIAL_CHANNEL_ID,
       category: 'system',
       actorHandle: caller?.handle || OFFICIAL_HANDLE,
       actorName: 'Administração SYNQ',
-      text: `enviou um aviso para ${target.handle}: "${cleanMsg}"`,
+      text: `enviou um aviso oficial para você: "${cleanMsg}"`,
     });
   }
-  void cloudAdminAction('warn_user', { targetUserId: userId, reason: cleanMsg });
+  void cloudAdminAction('warn_user', { targetUserId: userId, reason: cleanMsg }).then((res) => {
+    opts.onCloudResult?.(res);
+  });
   return next;
 }
 
@@ -1903,10 +2122,21 @@ function purgeUserContent(userId: string): void {
   );
 }
 
-export function deleteAccountPermanently(userId: string): AuthUser[] {
+export function deleteAccountPermanently(
+  userId: string,
+  opts?: ModerationCallOptions
+): AuthUser[] {
   const currentAccounts = getAccounts();
-  const target = currentAccounts.find((a) => a.id === userId);
+  const caller = opts?.callerUserId
+    ? currentAccounts.find((a) => a.id === opts.callerUserId) ?? getCurrentUser()
+    : getCurrentUser();
+  const target = currentAccounts.find((a) => a.id === userId) ?? opts?.targetSnapshot;
+  if (!canModerateUsers(caller) || (target && !canModerateTarget(caller, target))) {
+    opts?.onCloudResult?.({ ok: false, error: 'Permissão insuficiente para excluir esta conta.' });
+    return currentAccounts;
+  }
   if (target && (target.isOfficial || isFounderUser(target))) {
+    opts?.onCloudResult?.({ ok: false, error: 'Contas Fundador/Oficial são protegidas.' });
     return currentAccounts;
   }
   const next = currentAccounts
@@ -1918,7 +2148,9 @@ export function deleteAccountPermanently(userId: string): AuthUser[] {
     );
   saveAccounts(next);
   purgeUserContent(userId);
-  void cloudAdminAction('delete_user', { targetUserId: userId });
+  void cloudAdminAction('delete_user', { targetUserId: userId }).then((res) => {
+    opts?.onCloudResult?.(res);
+  });
   if (getCurrentUserId() === userId) {
     setCurrentUserId(next[0]?.id ?? null);
   }
@@ -1982,10 +2214,12 @@ export function toggleFollowUser(currentUserId: string, targetUserId: string): A
     const target = accounts.find((a) => a.id === targetUserId);
     if (target) {
       addNotification({
+        recipientId: targetUserId,
+        actorId: currentUserId,
         category: 'following',
         actorHandle: me.handle,
         actorName: me.name,
-        text: `começou a seguir ${target.handle}`,
+        text: 'começou a seguir você',
       });
     }
   }
@@ -2120,18 +2354,24 @@ export function addComment(
     likes: 0,
     likedByIds: [],
   };
-  const posts = getPosts().map((p) => {
+  const currentPosts = getPosts();
+  const targetPost = currentPosts.find((p) => p.id === postId);
+  const posts = currentPosts.map((p) => {
     if (p.id !== postId) return p;
     return { ...p, comments: [...(p.comments || []), newComment] };
   });
   writeJson(STORAGE_KEYS.POSTS, posts);
   void cloudAddComment(postId, newComment);
-  addNotification({
-    category: 'comment',
-    actorHandle: newComment.handle,
-    actorName: newComment.author,
-    text: `comentou: "${comment.text.slice(0, 48)}"`,
-  });
+  if (targetPost?.authorId && targetPost.authorId !== newComment.authorId) {
+    addNotification({
+      recipientId: targetPost.authorId,
+      actorId: newComment.authorId,
+      category: 'comment',
+      actorHandle: newComment.handle,
+      actorName: newComment.author,
+      text: `comentou na sua publicação: "${comment.text.slice(0, 48)}"`,
+    });
+  }
 }
 
 export function toggleCommentLike(postId: string, commentId: string, userId: string): Post[] {
@@ -2293,6 +2533,191 @@ export function deleteHighlight(highlightId: string): ProfileHighlight[] {
   return next;
 }
 
+const GENERIC_PEER_NAMES = new Set([
+  '',
+  'mensagem direta',
+  'usuário',
+  'usuario',
+  'usuário synq',
+  'usuario synq',
+]);
+
+function normalizePeerHandle(handle?: string): string {
+  const clean = (handle || '').trim().toLowerCase();
+  if (!clean || !clean.startsWith('@') || GENERIC_HANDLES.has(clean)) return '';
+  return clean;
+}
+
+function buildAvatarProfileKey(name?: string, avatar?: string): string {
+  const cleanName = (name || '').trim().toLowerCase();
+  const cleanAvatar = (avatar || '').trim();
+  if (!cleanAvatar || cleanAvatar.length < 24 || cleanAvatar === OFFICIAL_AVATAR) return '';
+  if (!cleanName || GENERIC_PEER_NAMES.has(cleanName) || cleanName.startsWith('fantasma ')) return '';
+  return `profile:${cleanName}::${cleanAvatar.slice(0, 96)}::${cleanAvatar.length}`;
+}
+
+function mergeChatMessageLists(threads: ChatThread[]): ChatMessage[] {
+  const all = threads.flatMap((t) => (Array.isArray(t.messages) ? t.messages : []));
+  const byId = new Map<string, ChatMessage>();
+  const sigs = new Set<string>();
+  const sorted = [...all].sort((a, b) => a.createdAt - b.createdAt);
+
+  for (const msg of sorted) {
+    if (!msg || !msg.id) continue;
+    if (byId.has(msg.id)) continue;
+    const bucketTs = Math.floor((msg.createdAt || 0) / 1500);
+    const sig = `${msg.senderId}::${msg.text || ''}::${msg.media?.name || ''}::${bucketTs}`;
+    if (sigs.has(sig)) continue;
+    sigs.add(sig);
+    byId.set(msg.id, msg);
+  }
+  return Array.from(byId.values()).sort((a, b) => a.createdAt - b.createdAt);
+}
+
+function resolveThreadPeer(
+  thread: ChatThread,
+  currentUserId: string | undefined,
+  byId: Map<string, AuthUser>,
+  byHandle: Map<string, AuthUser>
+): AuthUser | undefined {
+  const otherParticipant = Array.isArray(thread.participantIds)
+    ? thread.participantIds.find((pid) => pid && pid !== currentUserId)
+    : undefined;
+  const fromId =
+    (thread.peerId && thread.peerId !== currentUserId ? byId.get(thread.peerId) : undefined) ||
+    (otherParticipant ? byId.get(otherParticipant) : undefined);
+  if (fromId) return fromId;
+  const normHandle = normalizePeerHandle(thread.peerHandle);
+  if (normHandle) return byHandle.get(normHandle);
+  return undefined;
+}
+
+function mergeDmBucket(
+  group: ChatThread[],
+  currentUserId: string | undefined,
+  byId: Map<string, AuthUser>,
+  byHandle: Map<string, AuthUser>
+): ChatThread {
+  const peerAccounts = group
+    .map((t) => resolveThreadPeer(t, currentUserId, byId, byHandle))
+    .filter((a): a is AuthUser => Boolean(a));
+  const canonicalPeer = peerAccounts[0];
+  const expectedDmId =
+    currentUserId && canonicalPeer ? makeDmChatId(currentUserId, canonicalPeer.id) : '';
+
+  const ranked = [...group].sort((a, b) => {
+    const aExact = expectedDmId && a.id === expectedDmId ? 1 : 0;
+    const bExact = expectedDmId && b.id === expectedDmId ? 1 : 0;
+    if (aExact !== bExact) return bExact - aExact;
+
+    const aLast = a.messages?.[a.messages.length - 1]?.createdAt || 0;
+    const bLast = b.messages?.[b.messages.length - 1]?.createdAt || 0;
+    if (aLast !== bLast) return bLast - aLast;
+
+    return (b.messages?.length || 0) - (a.messages?.length || 0);
+  });
+
+  const primary = ranked[0];
+  const mergedMessages = mergeChatMessageLists(group);
+  const mergedIds = Array.from(
+    new Set(group.flatMap((t) => [t.id, ...(Array.isArray(t.mergedIds) ? t.mergedIds : [])]))
+  );
+  const participantIds = Array.from(
+    new Set(
+      group
+        .flatMap((t) => (Array.isArray(t.participantIds) ? t.participantIds : []))
+        .filter(Boolean)
+    )
+  );
+  if (currentUserId && !participantIds.includes(currentUserId)) {
+    participantIds.push(currentUserId);
+  }
+  if (canonicalPeer && !participantIds.includes(canonicalPeer.id)) {
+    participantIds.push(canonicalPeer.id);
+  }
+
+  return {
+    ...primary,
+    peerId: canonicalPeer?.id || primary.peerId,
+    peerName: canonicalPeer?.name || primary.peerName,
+    peerHandle: canonicalPeer?.handle || primary.peerHandle,
+    peerAvatar: canonicalPeer?.avatar || group.find((t) => t.peerAvatar)?.peerAvatar || primary.peerAvatar,
+    participantIds,
+    customNickname: group.find((t) => t.customNickname)?.customNickname,
+    muted: group.some((t) => t.muted),
+    blocked: group.some((t) => t.blocked),
+    unread: Math.max(...group.map((t) => t.unread || 0), 0),
+    messages: mergedMessages,
+    mergedIds: mergedIds.length > 1 ? mergedIds : primary.mergedIds,
+  };
+}
+
+export function dedupeChatThreads(
+  chats: ChatThread[],
+  currentUserId?: string,
+  accountsList?: AuthUser[]
+): ChatThread[] {
+  const accs = accountsList ?? readJson<AuthUser[]>(STORAGE_KEYS.ACCOUNTS, []);
+  const byId = new Map(accs.map((a) => [a.id, a]));
+  const byHandle = new Map<string, AuthUser>();
+  for (const a of accs) {
+    const h = normalizePeerHandle(a.handle);
+    if (h && !byHandle.has(h)) byHandle.set(h, a);
+  }
+
+  const specialOrGroups: ChatThread[] = [];
+  const seenGroupIds = new Set<string>();
+  const dmRaw: ChatThread[] = [];
+
+  for (const c of chats) {
+    if (!c || !c.id) continue;
+    if (c.isOfficial || c.id === 'thread-official' || c.isGroup) {
+      if (!seenGroupIds.has(c.id)) {
+        seenGroupIds.add(c.id);
+        specialOrGroups.push(c);
+      }
+      continue;
+    }
+    dmRaw.push(c);
+  }
+
+  // Pass 1: group DM threads by canonical peer ID or non-generic @handle
+  const pass1Buckets = new Map<string, ChatThread[]>();
+  for (const t of dmRaw) {
+    const peer = resolveThreadPeer(t, currentUserId, byId, byHandle);
+    const otherId =
+      peer?.id ||
+      (t.peerId && t.peerId !== currentUserId ? t.peerId : '') ||
+      (Array.isArray(t.participantIds) ? t.participantIds.find((pid) => pid && pid !== currentUserId) || '' : '');
+    const handleKey = normalizePeerHandle(peer?.handle || t.peerHandle);
+    const key = handleKey ? `handle:${handleKey}` : otherId ? `peer:${otherId}` : `id:${t.id}`;
+    const list = pass1Buckets.get(key);
+    if (list) list.push(t);
+    else pass1Buckets.set(key, [t]);
+  }
+
+  const pass1Merged = Array.from(pass1Buckets.values()).map((bucket) =>
+    mergeDmBucket(bucket, currentUserId, byId, byHandle)
+  );
+
+  // Pass 2: collapse duplicate accounts/threads sharing exact display name + uploaded avatar
+  const pass2Buckets = new Map<string, ChatThread[]>();
+  for (const t of pass1Merged) {
+    const peer = resolveThreadPeer(t, currentUserId, byId, byHandle);
+    const profileKey = buildAvatarProfileKey(peer?.name || t.peerName, peer?.avatar || t.peerAvatar);
+    const key = profileKey || `thread:${t.id}`;
+    const list = pass2Buckets.get(key);
+    if (list) list.push(t);
+    else pass2Buckets.set(key, [t]);
+  }
+
+  const dedupedDms = Array.from(pass2Buckets.values()).map((bucket) =>
+    bucket.length > 1 ? mergeDmBucket(bucket, currentUserId, byId, byHandle) : bucket[0]
+  );
+
+  return [...specialOrGroups, ...dedupedDms];
+}
+
 // Chats & Chat Notes
 export function getChats(): ChatThread[] {
   const brand = getBrandName();
@@ -2324,7 +2749,12 @@ export function getChats(): ChatThread[] {
       }
     : officialSeed;
   const rest = list.filter((c) => c.id !== 'thread-official');
-  return [official, ...rest];
+  const combined = [official, ...rest];
+  const deduped = dedupeChatThreads(combined, getCurrentUserId() ?? undefined);
+  if (deduped.length !== list.length) {
+    writeJson(STORAGE_KEYS.CHATS, deduped);
+  }
+  return deduped;
 }
 
 export function getChatNotes(): ChatNote[] {
@@ -2353,8 +2783,24 @@ export function createChatThread(input: {
   const dmId = makeDmChatId(input.currentUserId, input.peer.id);
   clearChatDeletedOverride(dmId, input.currentUserId);
   const chats = getChats();
-  const existing = chats.find((c) => !c.isGroup && (c.id === dmId || c.peerId === input.peer.id));
-  if (existing) return existing;
+  const targetHandle = normalizePeerHandle(input.peer.handle);
+  const targetProfileKey = buildAvatarProfileKey(input.peer.name, input.peer.avatar);
+
+  const existing = chats.find((c) => {
+    if (c.isGroup || c.isOfficial) return false;
+    if (c.id === dmId || c.mergedIds?.includes(dmId)) return true;
+    if (c.peerId === input.peer.id || c.participantIds?.includes(input.peer.id)) return true;
+    if (targetHandle && normalizePeerHandle(c.peerHandle) === targetHandle) return true;
+    if (targetProfileKey && buildAvatarProfileKey(c.peerName, c.peerAvatar) === targetProfileKey) {
+      return true;
+    }
+    return false;
+  });
+
+  if (existing) {
+    clearChatDeletedOverride(existing.id, input.currentUserId);
+    return existing;
+  }
 
   const created: ChatThread = {
     id: dmId,
@@ -2442,9 +2888,17 @@ export function updateChatDetails(
 
 export function deleteChatThread(chatId: string): ChatThread[] {
   const userId = getCurrentUserId() ?? undefined;
-  const chats = getChats().filter((c) => c.id !== chatId || c.isOfficial);
+  const current = getChats();
+  const target = current.find((c) => c.id === chatId);
+  const idsToDelete = Array.from(
+    new Set([chatId, ...(Array.isArray(target?.mergedIds) ? target.mergedIds : [])])
+  ).filter((id) => id && id !== 'thread-official');
+  const deleteSet = new Set(idsToDelete);
+  const chats = current.filter((c) => !deleteSet.has(c.id) || c.isOfficial);
   writeJson(STORAGE_KEYS.CHATS, chats);
-  void cloudDeleteChat(chatId, userId);
+  for (const id of idsToDelete) {
+    void cloudDeleteChat(id, userId);
+  }
   return chats;
 }
 
@@ -2521,7 +2975,8 @@ export function submitReport(input: Omit<ReportEntry, 'id' | 'createdAt' | 'stat
 
 export function resolveReportAction(
   reportId: string,
-  action: 'delete_content' | 'suspend_user' | 'dismiss'
+  action: 'delete_content' | 'suspend_user' | 'dismiss',
+  callerUserId?: string
 ): ReportEntry[] {
   const reports = getReports();
   const target = reports.find((r) => r.id === reportId);
@@ -2536,7 +2991,9 @@ export function resolveReportAction(
         deleteChatThread(target.targetId);
       }
     } else if (action === 'suspend_user' && target.targetUserId !== OFFICIAL_CHANNEL_ID) {
-      setAccountSuspended(target.targetUserId, true, `Denúncia: ${target.reason}`);
+      setAccountSuspended(target.targetUserId, true, `Denúncia: ${target.reason}`, {
+        callerUserId: callerUserId || getCurrentUserId() || undefined,
+      });
     }
   }
 
@@ -2633,43 +3090,54 @@ export function updateCommunityRequestStatus(
   requestId: string,
   status: CommunityRequest['status']
 ): CommunityRequest[] {
-  const next = getCommunityRequests().map((r) =>
+  const prevRequests = getCommunityRequests();
+  const targetReq = prevRequests.find((r) => r.id === requestId);
+  const next = prevRequests.map((r) =>
     r.id === requestId ? { ...r, status } : r
   );
   writeJson(STORAGE_KEYS.REQUESTS, next);
   void cloudAdminAction('update_request_status', { requestId, status });
-  addNotification({
-    category: 'system',
-    actorHandle: OFFICIAL_HANDLE,
-    actorName: `${getBrandName()} Official`,
-    text: `marcou o pedido como ${status}`,
-  });
+  if (targetReq?.authorId) {
+    addNotification({
+      recipientId: targetReq.authorId,
+      actorId: OFFICIAL_CHANNEL_ID,
+      category: 'system',
+      actorHandle: OFFICIAL_HANDLE,
+      actorName: `${getBrandName()} Official`,
+      text: `marcou seu pedido ("${targetReq.title}") como ${status}`,
+    });
+  }
   return next;
 }
 
-// Notifications
-export function getNotifications(): NotificationItem[] {
-  return readJson<NotificationItem[]>(STORAGE_KEYS.NOTIFICATIONS, []);
+// Notifications (strictly scoped to intended recipient)
+export function getNotifications(userId?: string): NotificationItem[] {
+  const all = readJson<NotificationItem[]>(STORAGE_KEYS.NOTIFICATIONS, []);
+  if (!userId) return [];
+  return all.filter((n) => n.recipientId === userId && n.actorId !== userId);
 }
 
 export function addNotification(
   input: Omit<NotificationItem, 'id' | 'createdAt' | 'read'>
 ): void {
-  const list = getNotifications();
+  if (!input.recipientId) return;
+  if (input.actorId && input.actorId === input.recipientId) return;
+  const list = readJson<NotificationItem[]>(STORAGE_KEYS.NOTIFICATIONS, []);
   const created: NotificationItem = {
     ...input,
     id: `notif-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
     createdAt: Date.now(),
     read: false,
   };
-  writeJson(STORAGE_KEYS.NOTIFICATIONS, [created, ...list].slice(0, 40));
+  writeJson(STORAGE_KEYS.NOTIFICATIONS, [created, ...list].slice(0, 60));
 }
 
-export function markAllNotificationsRead(): NotificationItem[] {
-  const next = getNotifications().map((n) => ({ ...n, read: true }));
+export function markAllNotificationsRead(userId?: string): NotificationItem[] {
+  const all = readJson<NotificationItem[]>(STORAGE_KEYS.NOTIFICATIONS, []);
+  const next = all.map((n) => (!userId || n.recipientId === userId ? { ...n, read: true } : n));
   writeJson(STORAGE_KEYS.NOTIFICATIONS, next);
   void cloudMarkNotificationsRead();
-  return next;
+  return userId ? next.filter((n) => n.recipientId === userId && n.actorId !== userId) : next;
 }
 
 // Login Activity
@@ -2813,7 +3281,7 @@ export function triggerSentinelaShutdown(input: {
 export function banSentinelaActors(callerUserId: string, alertId: string): SentinelaAlert[] {
   const accounts = getAccounts();
   const caller = accounts.find((a) => a.id === callerUserId);
-  if (!canAccessFounderDashboard(caller)) return getSentinelaAlerts();
+  if (!canModerateUsers(caller)) return getSentinelaAlerts();
 
   const alerts = getSentinelaAlerts();
   const target = alerts.find((a) => a.id === alertId);
@@ -2823,7 +3291,8 @@ export function banSentinelaActors(callerUserId: string, alertId: string): Senti
       setAccountSuspended(
         target.uploader.uid,
         true,
-        `Banimento Permanente — IA Sentinela (${target.code} · ${target.id})`
+        `Banimento Permanente — IA Sentinela (${target.code} · ${target.id})`,
+        { callerUserId }
       );
     }
     const ownerAcct = accounts.find((a) => a.id === target.roomOwner.uid);
@@ -2831,7 +3300,8 @@ export function banSentinelaActors(callerUserId: string, alertId: string): Senti
       setAccountSuspended(
         target.roomOwner.uid,
         true,
-        `Banimento por Responsabilidade da Sala — IA Sentinela (${target.code} · ${target.id})`
+        `Banimento por Responsabilidade da Sala — IA Sentinela (${target.code} · ${target.id})`,
+        { callerUserId }
       );
     }
   }
@@ -2858,6 +3328,15 @@ export function prepareFile(
     const isGif = file.type === 'image/gif' || file.name.toLowerCase().endsWith('.gif');
     const isSvg = file.type === 'image/svg+xml' || file.name.toLowerCase().endsWith('.svg');
 
+    if (!isVideo && (isGif || isSvg) && file.size > 2.5 * 1024 * 1024) {
+      reject(new Error('O GIF/SVG excede 2,5 MB. Escolha um arquivo menor para salvar no perfil.'));
+      return;
+    }
+    if (!isVideo && !isGif && !isSvg && file.size > 15 * 1024 * 1024) {
+      reject(new Error('A imagem excede o limite de 15 MB.'));
+      return;
+    }
+
     if (isVideo) {
       if (file.size <= 8 * 1024 * 1024) {
         const reader = new FileReader();
@@ -2869,7 +3348,7 @@ export function prepareFile(
             name: file.name,
           });
         };
-        reader.onerror = () => reject(new Error('Failed to read video file'));
+        reader.onerror = () => reject(new Error('Falha ao ler o arquivo de vídeo.'));
         reader.readAsDataURL(file);
       } else {
         const url = URL.createObjectURL(file);
@@ -2884,7 +3363,7 @@ export function prepareFile(
     }
 
     const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Failed to read file'));
+    reader.onerror = () => reject(new Error('Falha ao ler o arquivo.'));
     reader.onload = () => {
       const rawUrl = String(reader.result);
       if (isGif || isSvg || !stripExif) {
@@ -2908,16 +3387,32 @@ export function prepareFile(
           height = Math.round(height * ratio);
         }
         const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
+        canvas.width = Math.max(1, width);
+        canvas.height = Math.max(1, height);
         const ctx = canvas.getContext('2d');
         if (!ctx) {
           resolve({ kind: 'image', dataUrl: rawUrl, mimeType: file.type, name: file.name, exifStripped: false });
           return;
         }
-        ctx.drawImage(img, 0, 0, width, height);
-        const outMime = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
-        const jpegQuality = dataSaver ? 0.72 : 0.86;
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+        let keepPng = false;
+        if (file.type === 'image/png') {
+          try {
+            const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+            for (let i = 3; i < pixels.length; i += 16) {
+              if (pixels[i] < 250) {
+                keepPng = true;
+                break;
+              }
+            }
+          } catch {
+            keepPng = false;
+          }
+        }
+
+        const outMime = keepPng ? 'image/png' : 'image/jpeg';
+        const jpegQuality = dataSaver ? 0.72 : 0.85;
         const outUrl =
           outMime === 'image/png'
             ? canvas.toDataURL('image/png')
