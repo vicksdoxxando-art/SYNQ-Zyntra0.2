@@ -691,7 +691,9 @@ export function MediaCaptureEditor({
     try {
       const stream = offCanvas.captureStream(16);
       const mimeType = pickSupportedRecorderMime();
-      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 850_000 })
+        : new MediaRecorder(stream, { videoBitsPerSecond: 850_000 });
       const actualMime = recorder.mimeType || mimeType || 'video/webm';
       const chunks: Blob[] = [];
       recorder.ondataavailable = (ev) => {
@@ -763,7 +765,9 @@ export function MediaCaptureEditor({
         setLiveViewers(1);
       }
       const mimeType = pickSupportedRecorderMime();
-      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 850_000 })
+        : new MediaRecorder(stream, { videoBitsPerSecond: 850_000 });
       const actualMime = recorder.mimeType || mimeType || 'video/webm';
       mediaRecorderRef.current = recorder;
 
@@ -924,10 +928,17 @@ export function MediaCaptureEditor({
     const file = e.target.files?.[0];
     if (!file) return;
     setBusy(true);
+    setCamNotice('');
     try {
       const prepared = await prepareFile(file);
       setDraftMedia(prepared);
       if (prepared.kind === 'video') setStudioTab('reel');
+    } catch (err) {
+      setCamNotice(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível carregar este vídeo. Tente um arquivo MP4/WebM mais curto.'
+      );
     } finally {
       setBusy(false);
       if (fileRef.current) fileRef.current.value = '';

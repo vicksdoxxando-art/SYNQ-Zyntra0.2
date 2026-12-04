@@ -21,7 +21,6 @@ import {
   getAccounts,
   getSessionIp,
   getWatchParty,
-  isGhostUser,
   saveWatchParty,
   scanWatchPartyContent,
   triggerSentinelaShutdown,
@@ -256,7 +255,7 @@ export function WatchPartyModal({
   }, [open, roomId, initialVideoUrl]);
 
   useEffect(() => {
-    if (!open || isGhostUser(user)) return;
+    if (!open) return;
 
     const applySyncedState = (synced: WatchPartyState) => {
       const prev = partyRef.current;
@@ -339,29 +338,6 @@ export function WatchPartyModal({
   const ytId = useMemo(() => extractYouTubeId(party.videoUrl), [party.videoUrl]);
 
   if (!open) return null;
-
-  if (isGhostUser(user)) {
-    return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 px-5 backdrop-blur-md">
-        <div className="w-full max-w-sm rounded-3xl bg-[#131317] p-6 text-center shadow-2xl hairline">
-          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-surface-2 text-text-2 hairline">
-            <Lock size={24} />
-          </div>
-          <h3 className="mt-4 text-base font-bold text-white">Cinema bloqueado no Ghost ID</h3>
-          <p className="mt-2 text-xs leading-relaxed text-text-2">
-            Assistir filmes e vídeos juntos no Cinema / Watch Party é exclusivo para contas cadastradas. Crie uma conta gratuita para desbloquear.
-          </p>
-          <button
-            type="button"
-            onClick={onClose}
-            className="mt-5 w-full rounded-full bg-white py-2.5 text-xs font-semibold text-black"
-          >
-            Entendi
-          </button>
-        </div>
-      </div>
-    );
-  }
 
   const updateParty = (patch: Partial<WatchPartyState>) => {
     const next: WatchPartyState = {

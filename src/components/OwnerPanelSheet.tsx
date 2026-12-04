@@ -220,9 +220,9 @@ export function OwnerPanelSheet({
       open={open}
       onClose={onClose}
       title={isFounder ? 'Painel do Fundador & Moderação' : 'Painel de Moderação'}
-      maxHeight="92vh"
+      maxHeight="90dvh"
     >
-      <div className="space-y-4 p-4 pb-8">
+      <div className="space-y-4 p-4 pb-10">
         {/* Customizable Brand Name Control (Founder Only) */}
         {isFounder && (
           <form onSubmit={saveBrand} className="space-y-2 rounded-2xl bg-surface-2 p-3.5 hairline">
@@ -295,62 +295,58 @@ export function OwnerPanelSheet({
         )}
 
         {/* Sub-navigation */}
-        <div
-          className={`grid gap-1 rounded-xl bg-surface-2 p-1 hairline ${
-            isFounder ? 'grid-cols-5' : 'grid-cols-3'
-          }`}
-        >
+        <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto rounded-xl bg-surface-2 p-1.5 hairline">
           <button
             type="button"
             onClick={() => setTab('accounts')}
-            className={`flex items-center justify-center gap-1 rounded-lg py-2 text-[10px] font-medium transition whitespace-nowrap shrink-0 ${
+            className={`flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-[11px] font-semibold transition whitespace-nowrap shrink-0 touch-manipulation ${
               tab === 'accounts' ? 'bg-white text-black' : 'text-text-2 hover:text-white'
             }`}
           >
-            <Users size={11} />
+            <Users size={12} />
             Contas ({thirdPartyAccounts.length})
           </button>
           {isFounder && (
             <button
               type="button"
               onClick={() => setTab('official')}
-              className={`flex items-center justify-center gap-1 rounded-lg py-2 text-[10px] font-medium transition whitespace-nowrap shrink-0 ${
+              className={`flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-[11px] font-semibold transition whitespace-nowrap shrink-0 touch-manipulation ${
                 tab === 'official' ? 'bg-white text-black' : 'text-text-2 hover:text-white'
               }`}
             >
-              <Shield size={11} />
+              <Shield size={12} />
               Oficiais ({officialAccounts.length})
             </button>
           )}
           <button
             type="button"
             onClick={() => setTab('sentinela')}
-            className={`flex items-center justify-center gap-1 rounded-lg py-2 text-[10px] font-medium transition whitespace-nowrap shrink-0 ${
+            className={`flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-[11px] font-semibold transition whitespace-nowrap shrink-0 touch-manipulation ${
               tab === 'sentinela' ? 'bg-down text-white' : 'text-text-2 hover:text-white'
             }`}
           >
-            <ShieldAlert size={11} />
+            <ShieldAlert size={12} />
             Sentinela{activeSentinelaCount > 0 ? ` (${activeSentinelaCount})` : ''}
           </button>
           <button
             type="button"
             onClick={() => setTab('reports')}
-            className={`flex items-center justify-center gap-1 rounded-lg py-2 text-[10px] font-medium transition whitespace-nowrap shrink-0 ${
+            className={`flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-[11px] font-semibold transition whitespace-nowrap shrink-0 touch-manipulation ${
               tab === 'reports' ? 'bg-white text-black' : 'text-text-2 hover:text-white'
             }`}
           >
-            <Flag size={11} />
+            <Flag size={12} />
             Denúncias{openReportsCount > 0 ? ` (${openReportsCount})` : ''}
           </button>
           {isFounder && (
             <button
               type="button"
               onClick={() => setTab('requests')}
-              className={`flex items-center justify-center gap-1 rounded-lg py-2 text-[10px] font-medium transition whitespace-nowrap shrink-0 ${
+              className={`flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-[11px] font-semibold transition whitespace-nowrap shrink-0 touch-manipulation ${
                 tab === 'requests' ? 'bg-white text-black' : 'text-text-2 hover:text-white'
               }`}
             >
-              <Film size={11} />
+              <Film size={12} />
               Pedidos ({requests.length})
             </button>
           )}
@@ -440,7 +436,7 @@ export function OwnerPanelSheet({
                               )}
                             </div>
                             <div className="truncate text-xs text-text-3">
-                              {acct.handle} · {acct.isGhost ? 'ID Fantasma' : acct.role.toUpperCase()}
+                              {acct.handle} · {acct.role.toUpperCase()}
                               {acct.banned ? ' · Banida' : acct.suspended ? ' · Suspensa' : ''}
                               {acct.warningMessage ? ' · Aviso ativo' : ''}
                             </div>
@@ -542,7 +538,7 @@ export function OwnerPanelSheet({
                             )}
 
                             {!isCurrent && canModerateThis ? (
-                              <div className="flex flex-wrap items-center gap-1.5">
+                              <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
                                 <button
                                   type="button"
                                   onClick={() =>
@@ -552,9 +548,9 @@ export function OwnerPanelSheet({
                                         : { targetId: acct.id, mode: 'warn', reason: '' }
                                     )
                                   }
-                                  className="flex items-center gap-1 rounded-lg bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-medium text-amber-200 hover:bg-amber-500/25"
+                                  className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-amber-500/15 px-3 py-2 text-xs font-semibold text-amber-200 touch-manipulation hover:bg-amber-500/25"
                                 >
-                                  <AlertTriangle size={12} />
+                                  <AlertTriangle size={13} />
                                   Aviso
                                 </button>
 
@@ -579,9 +575,9 @@ export function OwnerPanelSheet({
                                       setModDraft(null);
                                       onRefresh();
                                     }}
-                                    className="flex items-center gap-1 rounded-lg bg-up/15 px-2.5 py-1.5 text-[11px] font-medium text-up hover:bg-up/25"
+                                    className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-up/15 px-3 py-2 text-xs font-semibold text-up touch-manipulation hover:bg-up/25"
                                   >
-                                    <UserCheck size={12} />
+                                    <UserCheck size={13} />
                                     Reativar
                                   </button>
                                 ) : (
@@ -594,9 +590,9 @@ export function OwnerPanelSheet({
                                           : { targetId: acct.id, mode: 'suspend', reason: '' }
                                       )
                                     }
-                                    className="flex items-center gap-1 rounded-lg bg-surface-3 px-2.5 py-1.5 text-[11px] font-medium text-text-2 hover:text-white"
+                                    className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-surface-3 px-3 py-2 text-xs font-semibold text-text-2 touch-manipulation hover:text-white"
                                   >
-                                    <Clock size={12} />
+                                    <Clock size={13} />
                                     Suspender
                                   </button>
                                 )}
@@ -622,9 +618,9 @@ export function OwnerPanelSheet({
                                       setModDraft(null);
                                       onRefresh();
                                     }}
-                                    className="flex items-center gap-1 rounded-lg bg-up/15 px-2.5 py-1.5 text-[11px] font-medium text-up hover:bg-up/25"
+                                    className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-up/15 px-3 py-2 text-xs font-semibold text-up touch-manipulation hover:bg-up/25"
                                   >
-                                    <UserCheck size={12} />
+                                    <UserCheck size={13} />
                                     Desbanir
                                   </button>
                                 ) : (
@@ -637,9 +633,9 @@ export function OwnerPanelSheet({
                                           : { targetId: acct.id, mode: 'ban', reason: '' }
                                       )
                                     }
-                                    className="flex items-center gap-1 rounded-lg bg-down/15 px-2.5 py-1.5 text-[11px] font-medium text-down hover:bg-down/25"
+                                    className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-down/15 px-3 py-2 text-xs font-semibold text-down touch-manipulation hover:bg-down/25"
                                   >
-                                    <Ban size={12} />
+                                    <Ban size={13} />
                                     Banir
                                   </button>
                                 )}
@@ -653,9 +649,9 @@ export function OwnerPanelSheet({
                                         : { targetId: acct.id, mode: 'delete', reason: '' }
                                     )
                                   }
-                                  className="flex items-center gap-1 rounded-lg bg-down/15 px-2.5 py-1.5 text-[11px] font-medium text-down hover:bg-down/25"
+                                  className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-down/15 px-3 py-2 text-xs font-semibold text-down touch-manipulation hover:bg-down/25"
                                 >
-                                  <Trash2 size={12} />
+                                  <Trash2 size={13} />
                                   Excluir
                                 </button>
                               </div>
@@ -667,9 +663,9 @@ export function OwnerPanelSheet({
                           </div>
 
                           {!isCurrent && canModerateThis && modDraft?.targetId === acct.id && (
-                            <div className="space-y-2 rounded-xl bg-[#0B0B0D] p-2.5 hairline">
+                            <div className="space-y-2.5 rounded-xl bg-[#0B0B0D] p-3 hairline">
                               {modDraft.mode === 'delete' ? (
-                                <p className="text-[11px] font-medium text-down">
+                                <p className="text-xs font-medium text-down">
                                   Confirmar exclusão permanente de {acct.handle}?
                                 </p>
                               ) : (
@@ -685,14 +681,14 @@ export function OwnerPanelSheet({
                                       ? 'Mensagem do aviso oficial...'
                                       : 'Motivo (opcional)'
                                   }
-                                  className="w-full rounded-lg bg-surface-2 px-3 py-1.5 text-xs text-white outline-none placeholder:text-text-3 hairline"
+                                  className="min-h-[42px] w-full rounded-lg bg-surface-2 px-3 py-2 text-xs text-white outline-none placeholder:text-text-3 hairline"
                                 />
                               )}
                               <div className="flex gap-2">
                                 <button
                                   type="button"
                                   onClick={() => setModDraft(null)}
-                                  className="flex-1 rounded-lg bg-surface-2 py-1.5 text-[11px] text-text-2"
+                                  className="min-h-[44px] flex-1 rounded-xl bg-surface-2 py-2 text-xs font-medium text-text-2 touch-manipulation"
                                 >
                                   Cancelar
                                 </button>
@@ -737,7 +733,7 @@ export function OwnerPanelSheet({
                                     setModDraft(null);
                                     onRefresh();
                                   }}
-                                  className={`flex-1 rounded-lg py-1.5 text-[11px] font-bold disabled:opacity-40 ${
+                                  className={`min-h-[44px] flex-1 rounded-xl py-2 text-xs font-bold touch-manipulation disabled:opacity-40 ${
                                     modDraft.mode === 'ban' || modDraft.mode === 'delete'
                                       ? 'bg-down text-white'
                                       : 'bg-amber-400 text-black'

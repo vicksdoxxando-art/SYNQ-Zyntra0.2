@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import type { CryptoAsset } from '@/store';
+import { searchDirectDexScreener } from '@/services/cryptoClientFallback';
 import { Sparkline } from '@/components/Sparkline';
 import { Sheet } from '@/components/Sheet';
 import { formatPrice } from '@/utils/format';
@@ -158,12 +159,26 @@ export function CryptoView({
     setSearchingRemote(true);
     const timer = window.setTimeout(async () => {
       try {
+        let matched: CryptoAsset[] | null = null;
         const res = await fetch(`/api/crypto/markets?q=${encodeURIComponent(trimmed)}`);
-        const { data } = await readJsonSafe<{ assets?: CryptoAsset[] }>(res);
-        if (!cancelled && res.ok && Array.isArray(data?.assets)) {
+        const { data, isHtml } = await readJsonSafe<{ assets?: CryptoAsset[] }>(res);
+        if (res.ok && !isHtml && Array.isArray(data?.assets)) {
+          matched = data.assets;
+        } else {
+          const dexDirect = await searchDirectDexScreener(trimmed);
+          const qLower = trimmed.toLowerCase();
+          const localMajors = assets.filter(
+            (a) =>
+              a.category === 'major' &&
+              (a.symbol.toLowerCase().includes(qLower) || a.name.toLowerCase().includes(qLower))
+          );
+          const merged = [...localMajors, ...dexDirect];
+          if (merged.length > 0) matched = merged;
+        }
+        if (!cancelled && matched) {
           const starredMap = new Map(assets.map((a) => [a.id, Boolean(a.starred)]));
           setRemoteResults(
-            data.assets.map((item) => ({
+            matched.map((item) => ({
               ...item,
               starred: starredMap.get(item.id) || item.starred,
             }))
@@ -216,7 +231,7 @@ export function CryptoView({
     : null;
 
   const handleRunAiFilter = async () => {
-    const candidates = (visible.length > 0 ? visible : assets).slice(0, 28);
+    const candidates = (visible.length > 0 ? visible : assets).slice(0, 18);
     if (candidates.length === 0) return;
     setAiPickLoading(true);
     setAiPickError('');

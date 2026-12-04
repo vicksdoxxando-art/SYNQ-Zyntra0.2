@@ -16,7 +16,7 @@ export function Sheet({
   onClose,
   children,
   title,
-  maxHeight = '85vh',
+  maxHeight = '88dvh',
   zIndexClass = 'z-50',
 }: SheetProps) {
   useEffect(() => {
@@ -37,18 +37,21 @@ export function Sheet({
         style={{ maxHeight }}
       >
         <div className="flex items-center justify-between px-4 pt-3 pb-2 hairline-b">
-          <div className="w-8" />
-          <span className="text-[15px] font-semibold text-text">{title}</span>
+          <div className="w-9" />
+          <span className="truncate text-[15px] font-semibold text-text">{title}</span>
           <button
             type="button"
             onClick={onClose}
             aria-label="Fechar"
-            className="flex h-9 w-9 items-center justify-center rounded-full text-text-2 hover:bg-white/5"
+            className="flex h-10 w-10 items-center justify-center rounded-full text-text-2 touch-manipulation hover:bg-white/5"
           >
             <X size={18} />
           </button>
         </div>
-        <div className="thin-scroll overflow-y-auto" style={{ maxHeight: 'calc(' + maxHeight + ' - 48px)' }}>
+        <div
+          className="thin-scroll overscroll-contain overflow-y-auto"
+          style={{ maxHeight: 'calc(' + maxHeight + ' - 52px)' }}
+        >
           {children}
         </div>
       </div>

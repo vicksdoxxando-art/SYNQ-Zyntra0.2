@@ -19,7 +19,6 @@ import {
 } from '@/store';
 import {
   CloudAuthError,
-  cloudGhostLogin,
   cloudLogin,
   cloudRegister,
   cloudRequestPasswordReset,
@@ -31,6 +30,7 @@ import { PWAInstallButton } from '@/components/PWAInstallButton';
 interface LoginViewProps {
   onSuccess: (user: AuthUser) => void;
   externalNotice?: string;
+  initialIdentifier?: string;
 }
 
 type AuthMode = 'login' | 'register' | 'forgot';
@@ -44,12 +44,12 @@ function normalizeHandleInput(raw: string): string {
   return cleaned ? `@${cleaned}` : '';
 }
 
-export function LoginView({ onSuccess, externalNotice }: LoginViewProps) {
+export function LoginView({ onSuccess, externalNotice, initialIdentifier }: LoginViewProps) {
   const [mode, setMode] = useState<AuthMode>('login');
   const [name, setName] = useState('');
   const [handle, setHandle] = useState('');
   const [email, setEmail] = useState('');
-  const [identifier, setIdentifier] = useState('');
+  const [identifier, setIdentifier] = useState(initialIdentifier ?? '');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [resetEmail, setResetEmail] = useState('');
@@ -176,22 +176,6 @@ export function LoginView({ onSuccess, externalNotice }: LoginViewProps) {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Não foi possível criar a conta.');
       if (err instanceof CloudAuthError) setErrorCode(err.code);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const enterWithGhostId = async () => {
-    setError('');
-    setErrorCode(undefined);
-    setInfoMsg('');
-    setLoading(true);
-    try {
-      const ghost = await cloudGhostLogin();
-      const synced = upsertSyncedAccount(ghost);
-      onSuccess(synced);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao iniciar sessão anônima.');
     } finally {
       setLoading(false);
     }
@@ -539,18 +523,6 @@ export function LoginView({ onSuccess, externalNotice }: LoginViewProps) {
             )}
           </button>
         </form>
-      </div>
-
-      <div className="space-y-2.5 pt-6">
-        <button
-          type="button"
-          disabled={loading}
-          onClick={enterWithGhostId}
-          className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-surface-2 py-2.5 text-xs font-semibold text-white hairline transition hover:bg-surface-3 disabled:opacity-50"
-        >
-          <EyeOff size={14} className="text-up" />
-          Entrar com ID Fantasma Anônimo
-        </button>
       </div>
     </div>
   );

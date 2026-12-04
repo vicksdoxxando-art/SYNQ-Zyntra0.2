@@ -28,7 +28,7 @@ import {
   canModerateUsers,
   clearLoginActivity,
   DEFAULT_USER_SETTINGS,
-  deleteOwnAccount,
+  deleteOwnAccountAsync,
   disableUserPin,
   getAccessibleOfficialAccounts,
   getOriginalCallerAccount,
@@ -73,6 +73,7 @@ interface SettingsSheetProps {
   onOpenOwnerPanel: () => void;
   onOpenConnections: () => void;
   onOpenQrShare: () => void;
+  onOpenAccountSwitcher?: () => void;
   onReturnPersonalOwner?: () => void;
   onSwitchedAccount?: (user: AuthUser) => void;
   onReport: (target: ReportTarget) => void;
@@ -128,6 +129,7 @@ export function SettingsSheet({
   onOpenOwnerPanel,
   onOpenConnections,
   onOpenQrShare,
+  onOpenAccountSwitcher,
   onReturnPersonalOwner,
   onSwitchedAccount,
   onReport,
@@ -161,6 +163,7 @@ export function SettingsSheet({
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deletePinCheck, setDeletePinCheck] = useState('');
   const [deleteError, setDeleteError] = useState('');
+  const [deleteBusy, setDeleteBusy] = useState(false);
 
   const settings: UserSettings = { ...DEFAULT_USER_SETTINGS, ...(user.settings ?? {}) };
   const hasPin = Boolean(user.security?.pinHash && settings.appLockEnabled);
@@ -277,6 +280,7 @@ export function SettingsSheet({
   };
 
   const handleDeleteOwnAccount = async () => {
+    if (deleteBusy) return;
     setDeleteError('');
     if (hasPin) {
       const check = await verifyUserPin(user.id, deletePinCheck);
@@ -289,12 +293,19 @@ export function SettingsSheet({
         return;
       }
     }
-    const deleted = deleteOwnAccount(user.id);
-    if (deleted) {
+    setDeleteBusy(true);
+    try {
+      const res = await deleteOwnAccountAsync(user.id);
+      if (!res.ok) {
+        setDeleteError(res.error || 'Não foi possível excluir sua conta na nuvem.');
+        return;
+      }
       setConfirmDeleteOpen(false);
       setDeletePinCheck('');
       onClose();
       onLogout();
+    } finally {
+      setDeleteBusy(false);
     }
   };
 
@@ -310,7 +321,7 @@ export function SettingsSheet({
         onClose();
       }}
       title="Configurações & Segurança"
-      maxHeight="92vh"
+      maxHeight="90dvh"
     >
       <div className="space-y-4 p-4 pb-10">
         {/* Main Mode Switcher: Básicos vs Avançados */}
@@ -371,6 +382,23 @@ export function SettingsSheet({
                     <ArrowLeftRight size={16} />
                     Voltar para {returnOwner?.handle || 'Conta Pessoal'}
                   </span>
+                </button>
+              )}
+
+              {onOpenAccountSwitcher && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenAccountSwitcher();
+                  }}
+                  className="flex w-full items-center justify-between px-4 py-3.5 text-left text-sm font-medium text-white hover:bg-white/5"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <ArrowLeftRight size={16} className="text-up" />
+                    Trocar de Perfil / Contas
+                  </span>
+                  <span className="text-xs text-text-3">{user.handle}</span>
                 </button>
               )}
 
@@ -1089,25 +1117,27 @@ export function SettingsSheet({
                         className="w-full rounded-lg bg-surface-2 px-3 py-2 text-xs text-white outline-none hairline"
                       />
                     )}
-                    {deleteError && <p className="text-[11px] text-down">{deleteError}</p>}
+                    {deleteError && <p className="text-xs font-medium text-down">{deleteError}</p>}
                     <div className="flex gap-2">
                       <button
                         type="button"
+                        disabled={deleteBusy}
                         onClick={() => {
                           setConfirmDeleteOpen(false);
                           setDeletePinCheck('');
                           setDeleteError('');
                         }}
-                        className="flex-1 rounded-lg bg-surface-3 py-2 text-xs font-medium text-white"
+                        className="min-h-[44px] flex-1 rounded-xl bg-surface-3 py-2 text-xs font-medium text-white touch-manipulation disabled:opacity-50"
                       >
                         Cancelar
                       </button>
                       <button
                         type="button"
-                        onClick={handleDeleteOwnAccount}
-                        className="flex-1 rounded-lg bg-down py-2 text-xs font-semibold text-white"
+                        disabled={deleteBusy}
+                        onClick={() => void handleDeleteOwnAccount()}
+                        className="min-h-[44px] flex-1 rounded-xl bg-down py-2 text-xs font-bold text-white touch-manipulation disabled:opacity-50"
                       >
-                        Confirmar Exclusão
+                        {deleteBusy ? 'Excluindo...' : 'Confirmar Exclusão'}
                       </button>
                     </div>
                   </div>

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   Bookmark,
+  ChevronDown,
   ExternalLink,
   Grid3X3,
   Link2,
@@ -17,8 +18,6 @@ import {
 import {
   getOriginalCallerAccount,
   getReturnOwnerId,
-  isAnimatedMediaDataUrl,
-  isGhostUser,
   type AuthUser,
   type LoginActivityEntry,
   type Post,
@@ -51,6 +50,7 @@ interface ProfileViewProps {
   onOpenOwnerPanel: () => void;
   onOpenConnections: () => void;
   onOpenBioMusicPicker: () => void;
+  onOpenAccountSwitcher?: () => void;
   onReturnPersonalOwner?: () => void;
   onSwitchedAccount?: (user: AuthUser) => void;
   onOpenQrShare: () => void;
@@ -79,6 +79,7 @@ export function ProfileView({
   onOpenOwnerPanel,
   onOpenConnections,
   onOpenBioMusicPicker,
+  onOpenAccountSwitcher,
   onReturnPersonalOwner,
   onSwitchedAccount,
   onOpenQrShare,
@@ -246,8 +247,7 @@ export function ProfileView({
     Math.max(0, (spotifyElapsed / Math.max(1, user.spotifyActivity.durationSec)) * 100)
   );
 
-  const isGhost = isGhostUser(user);
-  const canRenderBanner = Boolean(user.banner && !(isGhost && isAnimatedMediaDataUrl(user.banner)));
+  const canRenderBanner = Boolean(user.banner);
 
   return (
     <div className="pb-24">
@@ -348,7 +348,19 @@ export function ProfileView({
           </div>
 
           <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-2">
-            <span>{user.handle}</span>
+            {onOpenAccountSwitcher ? (
+              <button
+                type="button"
+                onClick={onOpenAccountSwitcher}
+                className="inline-flex items-center gap-1 rounded-md py-1 font-medium text-text-2 touch-manipulation transition hover:text-white"
+                title="Trocar de perfil"
+              >
+                <span>{user.handle}</span>
+                <ChevronDown size={13} />
+              </button>
+            ) : (
+              <span>{user.handle}</span>
+            )}
             {user.isOfficial && (
               <span className="rounded bg-up/15 px-1.5 py-0.5 text-[10px] font-semibold text-up">
                 Oficial SYNQ
@@ -453,15 +465,7 @@ export function ProfileView({
         )}
 
         {/* WIDGET 1: Slim Instagram-Style Bio Song Player right below written bio */}
-        {isGhost ? (
-          <div className="mt-3.5 flex items-center justify-between rounded-xl bg-surface-1 px-3.5 py-2.5 text-xs text-text-3 hairline">
-            <span className="flex items-center gap-2">
-              <Music2 size={14} className="text-text-3" />
-              Música na Bio indisponível no Ghost ID
-            </span>
-            <Lock size={13} className="shrink-0 text-text-3" />
-          </div>
-        ) : user.bioSong ? (
+        {user.bioSong ? (
           <div className="mt-3.5 flex items-center gap-3 rounded-xl bg-surface-1 px-3 py-2 hairline">
             <button
               type="button"
@@ -551,10 +555,22 @@ export function ProfileView({
             type="button"
             onClick={() => setSettingsOpen(true)}
             aria-label="Configurações do perfil"
-            className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-xl bg-surface-2 text-white hairline transition hover:bg-surface-3"
+            className="flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-xl bg-surface-2 text-white hairline transition hover:bg-surface-3"
           >
             <Settings size={15} />
           </button>
+
+          {onOpenAccountSwitcher && (
+            <button
+              type="button"
+              onClick={onOpenAccountSwitcher}
+              aria-label="Trocar de perfil"
+              title="Trocar de perfil"
+              className="flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-xl bg-surface-2 text-up hairline touch-manipulation transition hover:bg-surface-3"
+            >
+              <ArrowLeftRight size={15} />
+            </button>
+          )}
 
           {canReturnOwner && (
             <button
@@ -562,7 +578,7 @@ export function ProfileView({
               onClick={onReturnPersonalOwner}
               aria-label="Voltar para conta Fundador"
               title="Voltar ao Fundador"
-              className="flex h-[38px] shrink-0 items-center gap-1 rounded-xl bg-up px-3 text-[11px] font-semibold text-black"
+              className="flex h-[40px] shrink-0 items-center gap-1 rounded-xl bg-up px-3 text-[11px] font-semibold text-black"
             >
               <ArrowLeftRight size={12} />
               Voltar
@@ -828,6 +844,7 @@ export function ProfileView({
         onOpenOwnerPanel={onOpenOwnerPanel}
         onOpenConnections={onOpenConnections}
         onOpenQrShare={onOpenQrShare}
+        onOpenAccountSwitcher={onOpenAccountSwitcher}
         onReturnPersonalOwner={onReturnPersonalOwner}
         onSwitchedAccount={onSwitchedAccount}
         onReport={onReport}

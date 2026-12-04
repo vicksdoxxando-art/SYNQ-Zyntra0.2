@@ -3,7 +3,6 @@ import {
   ArrowLeft,
   ArrowUp,
   Film,
-  Lock,
   Megaphone,
   Plus,
 } from 'lucide-react';
@@ -12,7 +11,6 @@ import {
   createCommunityRequest,
   getBrandName,
   getOfficialAnnouncements,
-  isGhostUser,
   OFFICIAL_AVATAR,
   OFFICIAL_HANDLE,
   publishOfficialAnnouncement,
@@ -59,8 +57,6 @@ export function OfficialChannelView({
 
   const brandName = getBrandName();
   const canPublishOfficial = Boolean(user.isOfficial);
-  const isGhost = isGhostUser(user);
-  const [ghostCinemaNotice, setGhostCinemaNotice] = useState(false);
 
   const submitAnnouncement = (e: React.FormEvent) => {
     e.preventDefault();
@@ -109,32 +105,15 @@ export function OfficialChannelView({
           </div>
         </div>
 
-        {isGhost ? (
-          <button
-            type="button"
-            onClick={() => setGhostCinemaNotice(true)}
-            className="flex items-center gap-1.5 rounded-full bg-surface-2 px-3 py-1.5 text-xs font-medium text-text-3 hairline whitespace-nowrap shrink-0"
-          >
-            <Lock size={12} />
-            Cinema bloqueado
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={() => onLaunchWatchParty('', `Cinema Oficial ${brandName}`)}
-            className="flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-black whitespace-nowrap shrink-0"
-          >
-            <Film size={13} />
-            Abrir Watch Party
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={() => onLaunchWatchParty('', `Cinema Oficial ${brandName}`)}
+          className="flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-black whitespace-nowrap shrink-0"
+        >
+          <Film size={13} />
+          Abrir Watch Party
+        </button>
       </header>
-
-      {isGhost && ghostCinemaNotice && (
-        <div className="mx-4 mt-3 rounded-xl bg-surface-2 px-3.5 py-2.5 text-xs text-text-2 hairline">
-          Cinema / Watch Party não está disponível para usuários do Ghost ID. Crie uma conta gratuita para assistir.
-        </div>
-      )}
 
       <div className="grid grid-cols-2 hairline-b">
         <button
@@ -235,25 +214,14 @@ export function OfficialChannelView({
                 <h3 className="mt-1.5 text-sm font-bold text-white">{ann.title}</h3>
                 <p className="mt-1 text-xs leading-relaxed text-text-2">{ann.body}</p>
                 {ann.videoUrl && (
-                  isGhost ? (
-                    <button
-                      type="button"
-                      onClick={() => setGhostCinemaNotice(true)}
-                      className="mt-3 flex items-center gap-1.5 rounded-full bg-surface-2 px-3.5 py-2 text-xs font-medium text-text-3 hairline"
-                    >
-                      <Lock size={12} />
-                      Cinema indisponível no Ghost ID
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => onLaunchWatchParty(ann.videoUrl, ann.title)}
-                      className="mt-3 flex items-center gap-1.5 rounded-full bg-surface-2 px-3.5 py-2 text-xs font-semibold text-white hairline hover:bg-surface-3"
-                    >
-                      <Film size={13} />
-                      Abrir Watch Party
-                    </button>
-                  )
+                  <button
+                    type="button"
+                    onClick={() => onLaunchWatchParty(ann.videoUrl, ann.title)}
+                    className="mt-3 flex items-center gap-1.5 rounded-full bg-surface-2 px-3.5 py-2 text-xs font-semibold text-white hairline hover:bg-surface-3"
+                  >
+                    <Film size={13} />
+                    Abrir Watch Party
+                  </button>
                 )}
               </div>
             ))

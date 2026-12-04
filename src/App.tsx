@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeftRight,
   Ban,
   Bell,
+  Clapperboard,
   Eye,
   EyeOff,
   Home,
@@ -44,7 +46,6 @@ import {
   getStarredCryptoIds,
   getStories,
   isFounderUser,
-  isGhostUser,
   isOfficialAccountId,
   markChatRead,
   returnFromOfficialAccount,
@@ -78,9 +79,12 @@ import {
   cloudLogout,
   cloudUpdatePassword,
   connectCloudSocket,
+  getDeviceVaultAccounts,
   onAccountDeletedByAdmin,
   restoreCloudSession,
+  upsertDeviceVaultEntry,
 } from '@/services/cloudSync';
+import { fetchDirectLiveCryptoMarkets } from '@/services/cryptoClientFallback';
 import {
   fetchSpotifyProfileAndPlaying,
   getStoredSpotifyToken,
@@ -89,8 +93,10 @@ import { LoginView } from '@/components/LoginView';
 import { FeedView } from '@/components/FeedView';
 import { ReelsView } from '@/components/ReelsView';
 import { ChatView } from '@/components/ChatView';
+import { CinemaView } from '@/components/CinemaView';
 import { CryptoView } from '@/components/CryptoView';
 import { ProfileView } from '@/components/ProfileView';
+import { AccountSwitcherSheet } from '@/components/AccountSwitcherSheet';
 import { Composer } from '@/components/Composer';
 import { CommentSheet } from '@/components/CommentSheet';
 import { EditProfileSheet } from '@/components/EditProfileSheet';
@@ -120,7 +126,7 @@ import {
   unlockNotificationAudio,
 } from '@/utils/deviceNotifications';
 
-type TabKey = 'feed' | 'reels' | 'chat' | 'crypto' | 'profile';
+type TabKey = 'feed' | 'reels' | 'chat' | 'cinema' | 'crypto' | 'profile';
 
 function MinimalPlayIcon({ active }: { active: boolean }) {
   return (
@@ -169,6 +175,8 @@ export default function App() {
   const [commentPostId, setCommentPostId] = useState<string | null>(null);
   const [photoPostId, setPhotoPostId] = useState<string | null>(null);
   const [editProfileOpen, setEditProfileOpen] = useState(false);
+  const [accountSwitcherOpen, setAccountSwitcherOpen] = useState(false);
+  const [initialLoginIdentifier, setInitialLoginIdentifier] = useState('');
   const [connectionsOpen, setConnectionsOpen] = useState(false);
   const [bioMusicPickerOpen, setBioMusicPickerOpen] = useState(false);
   const [storyComposerOpen, setStoryComposerOpen] = useState(false);
@@ -285,8 +293,10 @@ export default function App() {
         if (!active) return;
         if (sessionUser) {
           const currentId = getCurrentUserId();
+          const vaultAccounts = getDeviceVaultAccounts();
           const preserveSwitched = Boolean(
-            getReturnOwnerId() && currentId && isOfficialAccountId(currentId)
+            (getReturnOwnerId() && currentId && isOfficialAccountId(currentId)) ||
+              (currentId && vaultAccounts.some((v) => v.userId === currentId))
           );
           upsertSyncedAccount(sessionUser, { setAsCurrent: !preserveSwitched });
         }
@@ -306,6 +316,7 @@ export default function App() {
     const unsubDeleted = onAccountDeletedByAdmin((reason) => {
       if (!active) return;
       setOwnerPanelOpen(false);
+      setAccountSwitcherOpen(false);
       setCommentPostId(null);
       setPhotoPostId(null);
       setInspectingCommentAuthorState(null);
@@ -316,11 +327,20 @@ export default function App() {
       refreshAll();
     });
 
-    const authSub = supabase?.auth.onAuthStateChange((event) => {
+    const authSub = supabase?.auth.onAuthStateChange((event, session) => {
       if (!active) return;
       if (event === 'PASSWORD_RECOVERY') {
         setRecoveryOpen(true);
       } else if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') {
+        if (session?.user && session.access_token) {
+          const current = getAccounts().find((a) => a.id === session.user.id);
+          if (current) {
+            upsertDeviceVaultEntry(current, {
+              accessToken: session.access_token,
+              refreshToken: session.refresh_token || undefined,
+            });
+          }
+        }
         void bootstrapFromCloud().then(() => {
           if (active) refreshAll();
         });
@@ -561,33 +581,50 @@ export default function App() {
     setCryptoLoading(true);
     setCryptoError('');
     try {
-      const res = await fetch('/api/crypto/markets');
-      const rawText = await res.text();
-      let data: {
-        assets?: CryptoAsset[];
-        updatedAt?: number;
-        error?: string;
-      } = {};
-      if (rawText) {
-        try {
-          data = JSON.parse(rawText) as typeof data;
-        } catch {
-          setCryptoError('Resposta inválida do servidor de cotações.');
-          return;
+      let fetchedAssets: CryptoAsset[] = [];
+      let fetchedAt = Date.now();
+      let apiErrorMsg = '';
+
+      try {
+        const res = await fetch('/api/crypto/markets');
+        const rawText = await res.text();
+        const trimmed = rawText.trim();
+        const isHtml = /^<!doctype\s+html|^<html[\s>]/i.test(trimmed);
+        if (trimmed && !isHtml) {
+          const data = JSON.parse(trimmed) as {
+            assets?: CryptoAsset[];
+            updatedAt?: number;
+            error?: string;
+          };
+          if (res.ok && Array.isArray(data.assets) && data.assets.length > 0) {
+            fetchedAssets = data.assets;
+            fetchedAt = data.updatedAt || Date.now();
+          } else if (data.error) {
+            apiErrorMsg = data.error;
+          }
         }
+      } catch {
+        // Fallback below to direct public feeds
       }
-      if (!res.ok || !Array.isArray(data.assets) || data.assets.length === 0) {
-        setCryptoError(data.error || 'Cotações indisponíveis no momento.');
+
+      if (fetchedAssets.length === 0) {
+        fetchedAssets = await fetchDirectLiveCryptoMarkets();
+        fetchedAt = Date.now();
+      }
+
+      if (fetchedAssets.length === 0) {
+        setCryptoError(apiErrorMsg || 'Cotações indisponíveis no momento.');
         return;
       }
+
       const starredSet = new Set(getStarredCryptoIds());
-      const merged = data.assets.map((asset) => ({
+      const merged = fetchedAssets.map((asset) => ({
         ...asset,
         starred: starredSet.has(asset.id),
       }));
       saveCryptoAssets(merged);
       setCrypto(merged);
-      setCryptoUpdatedAt(data.updatedAt || Date.now());
+      setCryptoUpdatedAt(fetchedAt);
     } catch {
       setCryptoError('Sem conexão com o servidor de cotações.');
     } finally {
@@ -681,14 +718,16 @@ export default function App() {
   }, [user?.id, user?.settings?.appLockEnabled, user?.settings?.appLockTimeoutSec, user?.security?.pinHash, appLocked]);
 
   const handleLogout = () => {
+    const loggedOutUserId = user?.id;
     setOwnerPanelOpen(false);
+    setAccountSwitcherOpen(false);
     setCommentPostId(null);
     setPhotoPostId(null);
     setInspectingCommentAuthorState(null);
     setAppLocked(false);
     setCurrentUserId(null);
     setUser(null);
-    void cloudLogout();
+    void cloudLogout(loggedOutUserId);
   };
 
   const handleSaveRecoveredPassword = async (e: React.FormEvent) => {
@@ -803,8 +842,10 @@ export default function App() {
         {!introDone && <AppIntroOverlay onFinish={() => setIntroDone(true)} />}
         <LoginView
           externalNotice={accountDeletedNotice}
+          initialIdentifier={initialLoginIdentifier}
           onSuccess={(u) => {
             setAccountDeletedNotice('');
+            setInitialLoginIdentifier('');
             setUser(u);
             setAppLocked(Boolean(u.settings?.appLockEnabled && u.security?.pinHash));
             refreshAll();
@@ -1018,6 +1059,19 @@ export default function App() {
 
             <button
               type="button"
+              onClick={() => setTab('cinema')}
+              className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
+                tab === 'cinema'
+                  ? 'bg-surface-2 text-white hairline'
+                  : 'text-text-2 hover:bg-surface-1 hover:text-white'
+              }`}
+            >
+              <Clapperboard size={19} strokeWidth={tab === 'cinema' ? 2.2 : 1.75} />
+              <span>Cinema</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setTab('crypto')}
               className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
                 tab === 'crypto'
@@ -1071,17 +1125,28 @@ export default function App() {
           </nav>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setTab('profile')}
-          className="flex items-center gap-2.5 rounded-xl bg-surface-1 px-2.5 py-2 text-left hairline transition hover:bg-surface-2"
-        >
-          <Avatar name={user.name} src={user.avatar} size={34} />
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-xs font-semibold text-white">{user.name}</div>
-            <div className="truncate text-[11px] text-text-3">{user.handle}</div>
-          </div>
-        </button>
+        <div className="flex items-center gap-1.5 rounded-xl bg-surface-1 p-1.5 hairline">
+          <button
+            type="button"
+            onClick={() => setTab('profile')}
+            className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-1.5 py-1 text-left transition hover:bg-surface-2"
+          >
+            <Avatar name={user.name} src={user.avatar} size={34} />
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-xs font-semibold text-white">{user.name}</div>
+              <div className="truncate text-[11px] text-text-3">{user.handle}</div>
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={() => setAccountSwitcherOpen(true)}
+            aria-label="Trocar de perfil"
+            title="Trocar de perfil"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-text-2 transition hover:bg-surface-2 hover:text-white"
+          >
+            <ArrowLeftRight size={15} />
+          </button>
+        </div>
       </aside>
 
       <div className="relative mx-auto min-h-dvh w-full max-w-md bg-[#0B0B0D] sm:border-x sm:border-white/[0.06] md:mx-0 md:max-w-none md:min-w-0 md:flex-1 md:border-x-0">
@@ -1176,7 +1241,6 @@ export default function App() {
               onMarkRead={handleMarkChatRead}
               onStartCall={(call) => setActiveCall(call)}
               onOpenWatchParty={(roomId, title, initialVideoUrl, isPublicRoom) => {
-                if (isGhostUser(user)) return;
                 setWatchParty({ open: true, roomId, title, initialVideoUrl, isPublicRoom });
               }}
               onChatsChanged={refreshAll}
@@ -1189,6 +1253,17 @@ export default function App() {
               }}
               initialChatId={activeChatId}
             />
+          )}
+
+          {tab === 'cinema' && (
+            <div className="md:mx-auto md:min-h-dvh md:max-w-5xl md:border-x md:border-white/[0.06]">
+              <CinemaView
+                user={user}
+                onOpenWatchParty={(roomId, title, initialVideoUrl, isPublicRoom) => {
+                  setWatchParty({ open: true, roomId, title, initialVideoUrl, isPublicRoom });
+                }}
+              />
+            </div>
           )}
 
           {tab === 'crypto' && (
@@ -1217,9 +1292,9 @@ export default function App() {
               onOpenOwnerPanel={() => setOwnerPanelOpen(true)}
               onOpenConnections={() => setConnectionsOpen(true)}
               onOpenBioMusicPicker={() => {
-                if (isGhostUser(user)) return;
                 setBioMusicPickerOpen(true);
               }}
+              onOpenAccountSwitcher={() => setAccountSwitcherOpen(true)}
               onReturnPersonalOwner={() => {
                 const owner = returnFromOfficialAccount();
                 if (owner) {
@@ -1278,7 +1353,7 @@ export default function App() {
           aria-label="Navegação principal"
           onMouseEnter={() => scheduleNavHide(4000)}
           onTouchStart={() => scheduleNavHide(4000)}
-          className={`fixed bottom-0 left-1/2 z-40 grid h-[calc(3.5rem+env(safe-area-inset-bottom))] w-full max-w-md -translate-x-1/2 grid-cols-5 items-center bg-[#0B0B0D]/95 px-2 pb-[env(safe-area-inset-bottom)] backdrop-blur-lg hairline-t transition-all duration-200 ease-out md:hidden ${
+          className={`fixed bottom-0 left-1/2 z-40 grid h-[calc(3.5rem+env(safe-area-inset-bottom))] w-full max-w-md -translate-x-1/2 grid-cols-6 items-center bg-[#0B0B0D]/95 px-1.5 pb-[env(safe-area-inset-bottom)] backdrop-blur-lg hairline-t transition-all duration-200 ease-out md:hidden ${
             navVisible
               ? 'translate-y-0 opacity-100'
               : 'pointer-events-none translate-y-full opacity-0'
@@ -1294,7 +1369,7 @@ export default function App() {
               tab === 'feed' ? 'text-white' : 'text-text-3 hover:text-text-2'
             }`}
           >
-            <Home size={19} strokeWidth={tab === 'feed' ? 2.2 : 1.75} />
+            <Home size={18} strokeWidth={tab === 'feed' ? 2.2 : 1.75} />
             <span className="text-[10px] font-medium">Feed</span>
           </button>
 
@@ -1324,7 +1399,7 @@ export default function App() {
             }`}
           >
             <div className="relative">
-              <MessageCircle size={19} strokeWidth={tab === 'chat' ? 2.2 : 1.75} />
+              <MessageCircle size={18} strokeWidth={tab === 'chat' ? 2.2 : 1.75} />
               {unreadTotal > 0 && (
                 <span className="absolute -right-2 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-white px-1 text-[9px] font-bold text-black tabular-nums">
                   {unreadTotal}
@@ -1337,6 +1412,20 @@ export default function App() {
           <button
             type="button"
             onClick={() => {
+              setTab('cinema');
+              scheduleNavHide(650);
+            }}
+            className={`flex min-h-[42px] flex-col items-center justify-center gap-0.5 transition whitespace-nowrap shrink-0 ${
+              tab === 'cinema' ? 'text-white' : 'text-text-3 hover:text-text-2'
+            }`}
+          >
+            <Clapperboard size={18} strokeWidth={tab === 'cinema' ? 2.2 : 1.75} />
+            <span className="text-[10px] font-medium">Cinema</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
               setTab('crypto');
               scheduleNavHide(650);
             }}
@@ -1344,7 +1433,7 @@ export default function App() {
               tab === 'crypto' ? 'text-white' : 'text-text-3 hover:text-text-2'
             }`}
           >
-            <TrendingUp size={19} strokeWidth={tab === 'crypto' ? 2.2 : 1.75} />
+            <TrendingUp size={18} strokeWidth={tab === 'crypto' ? 2.2 : 1.75} />
             <span className="text-[10px] font-medium">Cripto</span>
           </button>
 
@@ -1458,6 +1547,24 @@ export default function App() {
           onSaved={() => refreshAll()}
         />
 
+        <AccountSwitcherSheet
+          open={accountSwitcherOpen}
+          onClose={() => setAccountSwitcherOpen(false)}
+          currentUser={user}
+          accounts={accounts}
+          onSwitchedAccount={(u) => {
+            setUser(u);
+            setTab('profile');
+            refreshAll();
+          }}
+          onAddAccount={(prefill) => {
+            setInitialLoginIdentifier(prefill || '');
+            setCurrentUserId(null);
+            setUser(null);
+            refreshAll();
+          }}
+        />
+
         <ConnectionsSheet
           open={connectionsOpen}
           onClose={() => setConnectionsOpen(false)}
@@ -1466,11 +1573,10 @@ export default function App() {
         />
 
         <MusicPickerSheet
-          open={bioMusicPickerOpen && !isGhostUser(user)}
+          open={bioMusicPickerOpen}
           onClose={() => setBioMusicPickerOpen(false)}
           title="Música da Bio (Pesquisar músicas)"
           onSelect={(track) => {
-            if (isGhostUser(user)) return;
             updateUser(user.id, { bioSong: track });
             refreshAll();
           }}
@@ -1549,7 +1655,7 @@ export default function App() {
         />
 
         <WatchPartyModal
-          open={watchParty.open && !isGhostUser(user)}
+          open={watchParty.open}
           roomId={watchParty.roomId}
           roomTitle={watchParty.title}
           initialVideoUrl={watchParty.initialVideoUrl}

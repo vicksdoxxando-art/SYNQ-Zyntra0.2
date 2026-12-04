@@ -6,7 +6,6 @@ import {
   hydrateFromCloudPayload,
   isFounderEmail,
   isFounderUser,
-  isGhostUser,
   reconcileFollowSymmetry,
   resolveBadgeTier,
   type AuthUser,
@@ -60,22 +59,206 @@ const chatCreationPromises = new Map<string, Promise<void>>();
 const pendingChats = new Map<string, ChatThread>();
 const pendingMessages = new Map<string, ChatMessage[]>();
 const pendingDeletedChatIds = new Set<string>();
-const pendingBadgeMutations = new Map<
-  string,
-  { badgeTier?: VerificationTier; role?: AuthUser['role']; expiresAt: number }
->();
-const pendingModerationMutations = new Map<
-  string,
-  {
-    suspended?: boolean;
-    banned?: boolean;
-    suspendedReason?: string;
-    warningMessage?: string;
-    warningAt?: number;
-    expiresAt: number;
+const badgeMutationKey = 'synq_v4_badge_overrides';
+const modMutationKey = 'synq_v4_mod_overrides';
+const deletedAccountsKey = 'synq_v4_deleted_accounts';
+const deviceVaultKey = 'synq_v4_device_vault';
+const MAX_OVERRIDE_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+export interface DeviceVaultEntry {
+  userId: string;
+  name: string;
+  handle: string;
+  email: string;
+  avatar?: string;
+  badgeTier: VerificationTier;
+  verified: boolean;
+  isFounder?: boolean;
+  role: AuthUser['role'];
+  accessToken?: string;
+  refreshToken?: string;
+  expressToken?: string;
+  updatedAt: number;
+}
+
+type StoredBadgeOverride = {
+  badgeTier?: VerificationTier;
+  role?: AuthUser['role'];
+  savedAt: number;
+};
+
+type StoredModOverride = {
+  suspended?: boolean;
+  banned?: boolean;
+  suspendedReason?: string;
+  warningMessage?: string;
+  warningAt?: number;
+  savedAt: number;
+};
+
+function isLegacyGhostProfileRecord(acc: Partial<AuthUser> | null | undefined): boolean {
+  if (!acc || acc.isOfficial || acc.isFounder) return false;
+  const email = String(acc.email || '').trim().toLowerCase();
+  const handle = String(acc.handle || '').trim().toLowerCase();
+  const name = String(acc.name || '').trim();
+  if (handle.startsWith('@ghost_')) return true;
+  if (typeof acc.id === 'string' && acc.id.startsWith('ghost-')) return true;
+  if (!email.includes('@') && /^fantasma\s/i.test(name)) return true;
+  if (email.includes('@')) return false;
+  return Boolean(acc.isGhost);
+}
+
+function readBadgeOverrides(): Record<string, StoredBadgeOverride> {
+  try {
+    const raw = localStorage.getItem(badgeMutationKey);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, StoredBadgeOverride>) : {};
+  } catch {
+    return {};
   }
->();
-const pendingDeletedAccountIds = new Set<string>();
+}
+
+function writeBadgeOverrides(map: Record<string, StoredBadgeOverride>): void {
+  try {
+    localStorage.setItem(badgeMutationKey, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
+
+function setBadgeOverride(userId: string, patch: { badgeTier?: VerificationTier; role?: AuthUser['role'] }): void {
+  const map = readBadgeOverrides();
+  map[userId] = {
+    ...map[userId],
+    ...patch,
+    savedAt: Date.now(),
+  };
+  writeBadgeOverrides(map);
+}
+
+function readModOverrides(): Record<string, StoredModOverride> {
+  try {
+    const raw = localStorage.getItem(modMutationKey);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, StoredModOverride>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeModOverrides(map: Record<string, StoredModOverride>): void {
+  try {
+    localStorage.setItem(modMutationKey, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
+
+function setModOverride(userId: string, patch: Omit<StoredModOverride, 'savedAt'>): void {
+  const map = readModOverrides();
+  map[userId] = {
+    ...map[userId],
+    ...patch,
+    savedAt: Date.now(),
+  };
+  writeModOverrides(map);
+}
+
+function readDeletedAccountIds(): Set<string> {
+  try {
+    const raw = localStorage.getItem(deletedAccountsKey);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? new Set(parsed.filter((x): x is string => typeof x === 'string'))
+      : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function addDeletedAccountId(userId: string): void {
+  try {
+    const set = readDeletedAccountIds();
+    set.add(userId);
+    localStorage.setItem(deletedAccountsKey, JSON.stringify(Array.from(set).slice(-300)));
+  } catch {
+    // ignore
+  }
+}
+
+export function getDeviceVaultAccounts(): DeviceVaultEntry[] {
+  try {
+    const raw = localStorage.getItem(deviceVaultKey);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const deleted = readDeletedAccountIds();
+    return parsed
+      .filter(
+        (e): e is DeviceVaultEntry =>
+          Boolean(
+            e &&
+              typeof e.userId === 'string' &&
+              !deleted.has(e.userId) &&
+              !e.userId.startsWith('ghost-') &&
+              !String(e.handle || '').toLowerCase().startsWith('@ghost_')
+          )
+      )
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  } catch {
+    return [];
+  }
+}
+
+function writeDeviceVault(entries: DeviceVaultEntry[]): void {
+  try {
+    localStorage.setItem(deviceVaultKey, JSON.stringify(entries.slice(0, 10)));
+  } catch {
+    // ignore
+  }
+}
+
+export function upsertDeviceVaultEntry(
+  user: AuthUser,
+  tokens?: { accessToken?: string; refreshToken?: string; expressToken?: string }
+): void {
+  if (!user || user.isOfficial || isLegacyGhostProfileRecord(user)) return;
+  const list = getDeviceVaultAccounts();
+  const prev = list.find((e) => e.userId === user.id);
+  const entry: DeviceVaultEntry = {
+    userId: user.id,
+    name: user.name,
+    handle: user.handle,
+    email: user.email || prev?.email || '',
+    avatar: user.avatar || prev?.avatar,
+    badgeTier: resolveBadgeTier(user),
+    verified: Boolean(user.verified || resolveBadgeTier(user) !== 'none'),
+    isFounder: Boolean(user.isFounder),
+    role: user.role,
+    accessToken: tokens?.accessToken ?? prev?.accessToken,
+    refreshToken: tokens?.refreshToken ?? prev?.refreshToken,
+    expressToken: tokens?.expressToken ?? prev?.expressToken,
+    updatedAt: Date.now(),
+  };
+  writeDeviceVault([entry, ...list.filter((e) => e.userId !== user.id)]);
+}
+
+export function removeDeviceVaultAccount(userId: string): void {
+  writeDeviceVault(getDeviceVaultAccounts().filter((e) => e.userId !== userId));
+}
+
+function clearDeviceVaultTokens(userId: string): void {
+  const next = getDeviceVaultAccounts().map((e) =>
+    e.userId === userId
+      ? { ...e, accessToken: undefined, refreshToken: undefined, expressToken: undefined }
+      : e
+  );
+  writeDeviceVault(next);
+}
+
 const accountDeletedListeners = new Set<(reason?: string) => void>();
 
 export function onAccountDeletedByAdmin(cb: (reason?: string) => void): () => void {
@@ -351,21 +534,15 @@ function mergeSupabaseAndBridgedUser(profileUser: AuthUser, bridged: AuthUser | 
       ? Array.from(new Set(profileUser.followingList))
       : Array.from(new Set(bridged.followingList || []));
   const resolvedId = UUID_RE.test(profileUser.id) ? profileUser.id : bridged.id;
-  const resolvedEmail = (profileUser.email || bridged.email || '').trim();
-  const resolvedHandle = (profileUser.handle || bridged.handle || '').trim().toLowerCase();
-  const resolvedGhost = Boolean(
-    !isFounderUser(profileUser) &&
-      !profileUser.isOfficial &&
-      (resolvedHandle.startsWith('@ghost_') ||
-        resolvedId.startsWith('ghost-') ||
-        (!resolvedEmail.includes('@') && (profileUser.isGhost || bridged.isGhost || isGhostUser(profileUser))))
-  );
   return {
     ...bridged,
     ...profileUser,
     id: resolvedId,
     avatar: profileUser.avatar || bridged.avatar,
-    banner: profileUser.banner || bridged.banner,
+    banner:
+      profileUser.banner && profileUser.banner.length > 0
+        ? profileUser.banner
+        : (bridged.banner || ''),
     bio: profileUser.bio || bridged.bio || '',
     link: profileUser.link || bridged.link || '',
     followersList,
@@ -377,7 +554,7 @@ function mergeSupabaseAndBridgedUser(profileUser: AuthUser, bridged: AuthUser | 
           ? bridged.connections
           : profileUser.connections,
     badges: profileUser.badges?.length ? profileUser.badges : bridged.badges,
-    isGhost: resolvedGhost,
+    isGhost: false,
     role: profileUser.role,
     badgeTier: profileUser.badgeTier,
     verified: profileUser.verified,
@@ -557,10 +734,6 @@ function mapSupabaseProfileToUser(
 
   const isBanned = isFounder ? false : Boolean(row.banned);
   const isSuspended = isFounder ? false : Boolean(row.suspended || row.banned);
-  const isGhost = Boolean(
-    !isFounder &&
-      (row.username?.toLowerCase().startsWith('@ghost_') || (!cleanEmail && row.id.startsWith('ghost-')))
-  );
 
   return {
     ...base,
@@ -576,8 +749,8 @@ function mapSupabaseProfileToUser(
       ? { ...EMPTY_SPOTIFY_ACTIVITY, ...row.spotify_activity }
       : { ...EMPTY_SPOTIFY_ACTIVITY },
     statusBubble: row.status_bubble || base.statusBubble,
-    bioSong: isGhost ? undefined : (row.bio_song || undefined),
-    isGhost,
+    bioSong: row.bio_song || undefined,
+    isGhost: false,
     settings: options?.includeEmail
       ? row.settings
         ? ({ ...base.settings, ...row.settings } as UserSettings)
@@ -613,24 +786,20 @@ function buildFallbackAuthUserFromSupabase(sbUser: {
 }): AuthUser {
   const cleanEmail = (sbUser.email || '').trim().toLowerCase();
   const isFounder = isFounderEmail(cleanEmail);
-  const isGhost = Boolean(!isFounder && sbUser.is_anonymous && !cleanEmail);
   const metaUsername = String(sbUser.user_metadata?.username || '').trim();
   const rawHandle =
     metaUsername ||
-    (isGhost
-      ? `@ghost_${sbUser.id.slice(0, 6)}`
-      : `@${(cleanEmail.split('@')[0] || 'usuario').replace(/[^a-z0-9._]/gi, '').toLowerCase()}`);
+    `@${(cleanEmail.split('@')[0] || 'usuario').replace(/[^a-z0-9._]/gi, '').toLowerCase()}`;
   const cleanHandle = rawHandle.startsWith('@') ? rawHandle : `@${rawHandle}`;
   const displayName =
     String(sbUser.user_metadata?.display_name || '').trim() ||
-    (isFounder ? 'Fundador SYNQ' : isGhost ? `Fantasma ${sbUser.id.slice(0, 4).toUpperCase()}` : cleanHandle.slice(1));
+    (isFounder ? 'Fundador SYNQ' : cleanHandle.slice(1));
 
   const user = buildNewUser({
     id: sbUser.id,
     name: displayName,
     handle: cleanHandle,
     email: cleanEmail,
-    isGhost,
   });
   if (isFounder) {
     return {
@@ -648,7 +817,9 @@ async function ensureSupabaseProfileRow(
   sbUser: { id: string; email?: string; is_anonymous?: boolean; user_metadata?: Record<string, unknown> },
   override?: { name?: string; handle?: string }
 ): Promise<AuthUser> {
-  const isAnonGhost = Boolean(sbUser.is_anonymous && !(sbUser.email || '').trim());
+  if (sbUser.is_anonymous && !(sbUser.email || '').trim()) {
+    throw new CloudAuthError('Modo ID Fantasma foi desativado permanentemente.', 'GHOST_DISABLED');
+  }
   const fallback = buildFallbackAuthUserFromSupabase(sbUser);
   if (!supabase || !(await isSupabaseSchemaReady())) {
     if (override?.name || override?.handle) {
@@ -673,7 +844,7 @@ async function ensureSupabaseProfileRow(
         .eq('id', sbUser.id)
         .maybeSingle();
       if (banRow?.action_type === 'deleted') {
-        await supabase.auth.signOut().catch(() => undefined);
+        await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined);
         throw new CloudAuthError(
           String(banRow.reason || 'Esta conta foi excluída permanentemente pela administração.'),
           'ACCOUNT_DELETED'
@@ -715,8 +886,7 @@ async function ensureSupabaseProfileRow(
         return mapSupabaseProfileToUser(updated.data as SupabaseProfileRow, { includeEmail: true });
       }
     }
-    const mapped = mapSupabaseProfileToUser(row, { includeEmail: true });
-    return isAnonGhost ? { ...mapped, isGhost: true, bioSong: undefined } : mapped;
+    return mapSupabaseProfileToUser(row, { includeEmail: true });
   }
 
   const handle = override?.handle || fallback.handle;
@@ -785,16 +955,25 @@ function applyPendingMutationsToState(
   const localPosts = readLocalPostsCache();
   const localPostMap = new Map(localPosts.map((p) => [p.id, p]));
 
-  // 1. Filter out recently deleted accounts & preserve official/local accounts before pendingFollows
-  const filteredRemote = rawAccounts.filter((a) => !pendingDeletedAccountIds.has(a.id));
+  const deletedAccountIds = readDeletedAccountIds();
+  const ghostIds = new Set<string>();
+  for (const acc of [...rawAccounts, ...localAccounts]) {
+    if (isLegacyGhostProfileRecord(acc)) ghostIds.add(acc.id);
+  }
+
+  // 1. Filter out recently deleted & ghost accounts & preserve official/local accounts before pendingFollows
+  const filteredRemote = rawAccounts.filter(
+    (a) => !deletedAccountIds.has(a.id) && !ghostIds.has(a.id)
+  );
   const remoteIds = new Set(filteredRemote.map((a) => a.id));
   const combinedAccounts: AuthUser[] = [
     ...filteredRemote,
     ...localAccounts.filter(
       (a) =>
         !remoteIds.has(a.id) &&
-        !pendingDeletedAccountIds.has(a.id) &&
-        (a.isOfficial || a.id.startsWith('synq-') || a.id.startsWith('ghost-') || a.id.startsWith('usr-'))
+        !deletedAccountIds.has(a.id) &&
+        !ghostIds.has(a.id) &&
+        (a.isOfficial || a.id.startsWith('synq-') || a.id.startsWith('usr-'))
     ),
   ];
 
@@ -838,14 +1017,24 @@ function applyPendingMutationsToState(
     }
   }
 
-  // Apply recent in-flight badge/role/moderation mutations
+  // Apply persisted badge/role/moderation overrides across reloads until cloud confirms or TTL expires
   const nowTs = Date.now();
-  if (pendingBadgeMutations.size > 0) {
+  const badgeOverrides = readBadgeOverrides();
+  let badgeOverridesChanged = false;
+  if (Object.keys(badgeOverrides).length > 0) {
     nextAccounts = nextAccounts.map((acc) => {
-      const mut = pendingBadgeMutations.get(acc.id);
+      const mut = badgeOverrides[acc.id];
       if (!mut) return acc;
-      if (nowTs > mut.expiresAt) {
-        pendingBadgeMutations.delete(acc.id);
+      if (nowTs - mut.savedAt > MAX_OVERRIDE_AGE_MS) {
+        delete badgeOverrides[acc.id];
+        badgeOverridesChanged = true;
+        return acc;
+      }
+      const badgeSynced = mut.badgeTier === undefined || acc.badgeTier === mut.badgeTier;
+      const roleSynced = mut.role === undefined || acc.role === mut.role;
+      if (badgeSynced && roleSynced) {
+        delete badgeOverrides[acc.id];
+        badgeOverridesChanged = true;
         return acc;
       }
       const nextTier = mut.badgeTier ?? acc.badgeTier;
@@ -856,14 +1045,18 @@ function applyPendingMutationsToState(
         role: mut.role ?? acc.role,
       };
     });
+    if (badgeOverridesChanged) writeBadgeOverrides(badgeOverrides);
   }
 
-  if (pendingModerationMutations.size > 0) {
+  const modOverrides = readModOverrides();
+  let modOverridesChanged = false;
+  if (Object.keys(modOverrides).length > 0) {
     nextAccounts = nextAccounts.map((acc) => {
-      const mut = pendingModerationMutations.get(acc.id);
+      const mut = modOverrides[acc.id];
       if (!mut) return acc;
-      if (nowTs > mut.expiresAt) {
-        pendingModerationMutations.delete(acc.id);
+      if (nowTs - mut.savedAt > MAX_OVERRIDE_AGE_MS) {
+        delete modOverrides[acc.id];
+        modOverridesChanged = true;
         return acc;
       }
       return {
@@ -875,16 +1068,21 @@ function applyPendingMutationsToState(
         ...(mut.warningAt !== undefined ? { warningAt: mut.warningAt } : {}),
       };
     });
+    if (modOverridesChanged) writeModOverrides(modOverrides);
   }
 
   nextAccounts = reconcileFollowSymmetry(nextAccounts);
   const accMap = new Map(nextAccounts.map((a) => [a.id, a]));
   const accByHandle = new Map(nextAccounts.map((a) => [a.handle.toLowerCase(), a]));
 
-  // 2. Merge posts with pendingPosts + local non-UUID posts (excluding deleted authors)
+  // 2. Merge posts with pendingPosts + local non-UUID posts (excluding deleted/ghost authors)
   const postMap = new Map<string, Post>();
   for (const p of rawPosts) {
-    if (!pendingDeletedPostIds.has(p.id) && !pendingDeletedAccountIds.has(p.authorId)) {
+    if (
+      !pendingDeletedPostIds.has(p.id) &&
+      !deletedAccountIds.has(p.authorId) &&
+      !ghostIds.has(p.authorId)
+    ) {
       postMap.set(p.id, p);
     }
   }
@@ -894,10 +1092,11 @@ function applyPendingMutationsToState(
     }
   }
   for (const lp of localPosts) {
+    const isFreshRecentPost = nowTs - lp.createdAt < 10 * 60 * 1000;
     if (
       !pendingDeletedPostIds.has(lp.id) &&
       !postMap.has(lp.id) &&
-      !UUID_RE.test(lp.authorId)
+      (!UUID_RE.test(lp.authorId) || isFreshRecentPost)
     ) {
       postMap.set(lp.id, lp);
     }
@@ -1427,9 +1626,19 @@ export async function restoreCloudSession(): Promise<AuthUser | null> {
       const { data: sessionData } = await supabase.auth.getSession();
       const session = sessionData?.session;
       if (session?.user) {
+        if (session.user.is_anonymous && !(session.user.email || '').trim()) {
+          await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined);
+          setAuthToken(null);
+          return null;
+        }
         const bridged = await bridgeSupabaseSessionToExpress(session.access_token);
         const profileUser = await ensureSupabaseProfileRow(session.user);
-        return mergeSupabaseAndBridgedUser(profileUser, bridged);
+        const merged = mergeSupabaseAndBridgedUser(profileUser, bridged);
+        upsertDeviceVaultEntry(merged, {
+          accessToken: session.access_token,
+          refreshToken: session.refresh_token,
+        });
+        return merged;
       }
     } catch (err) {
       if (err instanceof CloudAuthError && err.code === 'ACCOUNT_DELETED') throw err;
@@ -1439,7 +1648,11 @@ export async function restoreCloudSession(): Promise<AuthUser | null> {
   try {
     const res = await apiFetch<{ user: AuthUser | null; token?: string | null }>('/api/auth/me');
     if (res.token) setAuthToken(res.token);
-    return res.user;
+    if (res.user && !isLegacyGhostProfileRecord(res.user)) {
+      upsertDeviceVaultEntry(res.user, { expressToken: res.token || undefined });
+      return res.user;
+    }
+    return null;
   } catch {
     return null;
   }
@@ -1487,8 +1700,13 @@ export async function cloudRegister(input: {
         name: input.name.trim() || cleanHandle.slice(1),
         handle: cleanHandle,
       });
+      const merged = mergeSupabaseAndBridgedUser(profileUser, bridged);
+      upsertDeviceVaultEntry(merged, {
+        accessToken: data.session.access_token,
+        refreshToken: data.session.refresh_token,
+      });
       await bootstrapFromCloud();
-      return mergeSupabaseAndBridgedUser(profileUser, bridged);
+      return merged;
     }
   }
 
@@ -1502,6 +1720,7 @@ export async function cloudRegister(input: {
     }),
   });
   setAuthToken(res.token);
+  upsertDeviceVaultEntry(res.user, { expressToken: res.token });
   await bootstrapFromCloud();
   return res.user;
 }
@@ -1540,8 +1759,13 @@ export async function cloudLogin(input: {
           password: input.password,
         });
         const profileUser = await ensureSupabaseProfileRow(data.user);
+        const merged = mergeSupabaseAndBridgedUser(profileUser, bridged);
+        upsertDeviceVaultEntry(merged, {
+          accessToken: data.session.access_token,
+          refreshToken: data.session.refresh_token,
+        });
         await bootstrapFromCloud();
-        return mergeSupabaseAndBridgedUser(profileUser, bridged);
+        return merged;
       }
 
       if (error) {
@@ -1563,6 +1787,7 @@ export async function cloudLogin(input: {
       }),
     });
     setAuthToken(res.token);
+    upsertDeviceVaultEntry(res.user, { expressToken: res.token });
     await bootstrapFromCloud();
     return res.user;
   } catch (err) {
@@ -1577,45 +1802,68 @@ export async function cloudLogin(input: {
   }
 }
 
-export async function cloudGhostLogin(): Promise<AuthUser> {
-  if (isSupabaseConfigured && supabase) {
+export async function cloudSwitchDeviceAccount(targetUserId: string): Promise<{
+  ok: boolean;
+  user?: AuthUser;
+  requiresReauth?: boolean;
+  identifier?: string;
+  error?: string;
+}> {
+  const entry = getDeviceVaultAccounts().find((e) => e.userId === targetUserId);
+  if (!entry) {
+    return {
+      ok: false,
+      requiresReauth: true,
+      error: 'Sessão não salva neste dispositivo. Faça login para entrar nesta conta.',
+    };
+  }
+
+  if (isSupabaseConfigured && supabase && entry.accessToken && entry.refreshToken) {
     try {
-      const { data, error } = await supabase.auth.signInAnonymously();
+      const { data, error } = await supabase.auth.setSession({
+        access_token: entry.accessToken,
+        refresh_token: entry.refreshToken,
+      });
       if (!error && data.user && data.session) {
         const bridged = await bridgeSupabaseSessionToExpress(data.session.access_token).catch(() => null);
         const profileUser = await ensureSupabaseProfileRow(data.user);
+        const merged = mergeSupabaseAndBridgedUser(profileUser, bridged);
+        upsertDeviceVaultEntry(merged, {
+          accessToken: data.session.access_token,
+          refreshToken: data.session.refresh_token,
+        });
         await bootstrapFromCloud();
-        return {
-          ...mergeSupabaseAndBridgedUser(profileUser, bridged),
-          isGhost: true,
-        };
+        return { ok: true, user: merged };
       }
-    } catch {
-      // fall through to API / local ghost
+    } catch (err) {
+      if (err instanceof CloudAuthError && err.code === 'ACCOUNT_DELETED') {
+        removeDeviceVaultAccount(targetUserId);
+        return { ok: false, error: err.message };
+      }
     }
   }
 
-  try {
-    const res = await apiFetch<{ user: AuthUser; token: string; refreshToken?: string }>('/api/auth/ghost', {
-      method: 'POST',
-    });
-    setAuthToken(res.token);
-    if (isSupabaseConfigured && supabase && res.token && res.refreshToken) {
-      await supabase.auth
-        .setSession({ access_token: res.token, refresh_token: res.refreshToken })
-        .catch(() => undefined);
+  if (entry.expressToken) {
+    try {
+      setAuthToken(entry.expressToken);
+      const meRes = await apiFetch<{ user: AuthUser | null; token?: string | null }>('/api/auth/me');
+      if (meRes.user && meRes.user.id === targetUserId) {
+        upsertDeviceVaultEntry(meRes.user, { expressToken: meRes.token || entry.expressToken });
+        await bootstrapFromCloud();
+        return { ok: true, user: meRes.user };
+      }
+    } catch {
+      // fall through to reauth prompt
     }
-    await bootstrapFromCloud();
-    return res.user;
-  } catch {
-    const code = Math.random().toString(36).slice(2, 8);
-    return buildNewUser({
-      id: `ghost-${Date.now()}-${code}`,
-      name: `Fantasma ${code.toUpperCase()}`,
-      handle: `@ghost_${code}`,
-      isGhost: true,
-    });
   }
+
+  clearDeviceVaultTokens(targetUserId);
+  return {
+    ok: false,
+    requiresReauth: true,
+    identifier: entry.email || entry.handle,
+    error: `Sessão de ${entry.handle} expirou. Informe a senha para alternar para esta conta.`,
+  };
 }
 
 export async function cloudRequestPasswordReset(email: string): Promise<{ message: string }> {
@@ -1677,9 +1925,10 @@ export async function cloudUpdatePassword(newPassword: string): Promise<AuthUser
   return updatedUser;
 }
 
-export async function cloudLogout(): Promise<void> {
+export async function cloudLogout(userId?: string): Promise<void> {
+  if (userId) clearDeviceVaultTokens(userId);
   if (isSupabaseConfigured && supabase) {
-    await supabase.auth.signOut().catch(() => undefined);
+    await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined);
   }
   try {
     await apiFetch('/api/auth/logout', { method: 'POST' });
@@ -1709,22 +1958,36 @@ export async function cloudSearchProfiles(query: string): Promise<AuthUser[]> {
       }
       if (!error && data) {
         const nowTs = Date.now();
+        const deletedIds = readDeletedAccountIds();
+        const badgeOverrides = readBadgeOverrides();
+        const modOverrides = readModOverrides();
         return data
           .map((r) => mapSupabaseProfileToUser(r as SupabaseProfileRow, { includeEmail: false }))
-          .filter((u) => !u.suspended && !u.banned && !pendingDeletedAccountIds.has(u.id))
+          .filter((u) => !deletedIds.has(u.id) && !isLegacyGhostProfileRecord(u))
           .map((u) => {
-            const pendingBadge = pendingBadgeMutations.get(u.id);
-            if (pendingBadge && nowTs <= pendingBadge.expiresAt) {
-              const nextTier = pendingBadge.badgeTier ?? u.badgeTier;
-              return {
-                ...u,
-                badgeTier: nextTier,
-                verified: nextTier !== 'none',
-                role: pendingBadge.role ?? u.role,
-              };
-            }
-            return u;
-          });
+            const modMut = modOverrides[u.id];
+            const badgeMut = badgeOverrides[u.id];
+            const nextTier =
+              badgeMut && nowTs - badgeMut.savedAt <= MAX_OVERRIDE_AGE_MS
+                ? (badgeMut.badgeTier ?? u.badgeTier)
+                : u.badgeTier;
+            return {
+              ...u,
+              badgeTier: nextTier,
+              verified: nextTier !== 'none',
+              role:
+                badgeMut && nowTs - badgeMut.savedAt <= MAX_OVERRIDE_AGE_MS
+                  ? (badgeMut.role ?? u.role)
+                  : u.role,
+              ...(modMut && nowTs - modMut.savedAt <= MAX_OVERRIDE_AGE_MS
+                ? {
+                    ...(modMut.suspended !== undefined ? { suspended: modMut.suspended } : {}),
+                    ...(modMut.banned !== undefined ? { banned: modMut.banned } : {}),
+                  }
+                : {}),
+            };
+          })
+          .filter((u) => !u.suspended && !u.banned);
       }
     } catch {
       // fall back to Express
@@ -1735,7 +1998,10 @@ export async function cloudSearchProfiles(query: string): Promise<AuthUser[]> {
     const res = await apiFetch<{ profiles: AuthUser[] }>(
       `/api/profiles/search?q=${encodeURIComponent(q)}`
     );
-    return (res.profiles || []).filter((u) => !u.suspended && !u.banned);
+    const deletedIds = readDeletedAccountIds();
+    return (res.profiles || []).filter(
+      (u) => !u.suspended && !u.banned && !deletedIds.has(u.id) && !isLegacyGhostProfileRecord(u)
+    );
   } catch {
     return [];
   }
@@ -1862,7 +2128,7 @@ export async function cloudToggleFollow(
 
 async function upsertSupabasePostRow(post: Post): Promise<boolean> {
   if (!supabase || !UUID_RE.test(post.authorId)) return false;
-  const { error } = await supabase.from('posts').upsert({
+  const payload = {
     id: post.id,
     author_id: post.authorId,
     caption: post.caption,
@@ -1873,7 +2139,16 @@ async function upsertSupabasePostRow(post: Post): Promise<boolean> {
     music: post.music || null,
     audio_track: post.audioTrack || null,
     saved_by_ids: post.savedByIds || [],
-  });
+  };
+  let { error } = await supabase.from('posts').upsert(payload);
+  if (error?.code === '23503') {
+    const { data: authData } = await supabase.auth.getUser();
+    if (authData?.user && authData.user.id === post.authorId) {
+      await ensureSupabaseProfileRow(authData.user);
+      const retry = await supabase.from('posts').upsert(payload);
+      error = retry.error;
+    }
+  }
   return !error;
 }
 
@@ -1882,26 +2157,45 @@ export async function cloudCreatePost(post: Post): Promise<void> {
   pendingDeletedPostIds.delete(post.id);
 
   const work = (async () => {
+    let persisted = false;
     try {
       if ((await isSupabaseSchemaReady()) && supabase && UUID_RE.test(post.authorId)) {
         try {
-          await upsertSupabasePostRow(post);
+          persisted = await upsertSupabasePostRow(post);
         } catch {
-          // fall through
+          persisted = false;
         }
       }
       try {
-        await apiFetch('/api/posts', {
+        const res = await apiFetch('/api/posts', {
           method: 'POST',
           body: JSON.stringify(post),
         });
+        if (res.ok) {
+          const ct = (res.headers.get('content-type') || '').toLowerCase();
+          if (ct.includes('application/json')) {
+            const json = (await res.json()) as { mode?: string };
+            if (json.mode !== 'vercel') persisted = true;
+          }
+        }
       } catch {
         // ignore
       }
     } finally {
-      window.setTimeout(() => {
-        pendingPosts.delete(post.id);
-      }, 4000);
+      if (persisted) {
+        window.setTimeout(() => {
+          pendingPosts.delete(post.id);
+        }, 4000);
+      } else {
+        // Keep in pendingPosts longer and retry once after 6s so videos/Reels never disappear mid-sync
+        window.setTimeout(() => {
+          if (pendingPosts.has(post.id)) {
+            void upsertSupabasePostRow(post).then((ok) => {
+              if (ok) pendingPosts.delete(post.id);
+            });
+          }
+        }, 6000);
+      }
       postCreationPromises.delete(post.id);
     }
   })();
@@ -2759,12 +3053,7 @@ export async function cloudAdminAction(
   if (action === 'set_badge' && targetId) {
     const tier = String(payload?.tier || 'none') as VerificationTier;
     const safeTier: VerificationTier = tier === 'platinum' ? 'gold' : tier;
-    const prev = pendingBadgeMutations.get(targetId);
-    pendingBadgeMutations.set(targetId, {
-      ...prev,
-      badgeTier: safeTier,
-      expiresAt: Date.now() + 20_000,
-    });
+    setBadgeOverride(targetId, { badgeTier: safeTier });
     if ((await isSupabaseSchemaReady()) && supabase && UUID_RE.test(targetId)) {
       try {
         const { error } = await supabase.rpc('admin_set_badge_tier', {
@@ -2808,12 +3097,7 @@ export async function cloudAdminAction(
     }
   } else if (action === 'set_role' && targetId) {
     const role = payload?.role === 'moderator' ? 'moderator' : 'user';
-    const prev = pendingBadgeMutations.get(targetId);
-    pendingBadgeMutations.set(targetId, {
-      ...prev,
-      role,
-      expiresAt: Date.now() + 20_000,
-    });
+    setBadgeOverride(targetId, { role });
     if ((await isSupabaseSchemaReady()) && supabase && UUID_RE.test(targetId)) {
       try {
         const { error } = await supabase.rpc('admin_set_user_role', {
@@ -2862,30 +3146,28 @@ export async function cloudAdminAction(
     if (action === 'suspend_user') {
       const isSuspended = Boolean(payload?.suspended);
       rpcAction = isSuspended ? 'suspend' : 'unsuspend';
-      pendingModerationMutations.set(targetId, {
+      setModOverride(targetId, {
         suspended: isSuspended,
         banned: false,
         suspendedReason: isSuspended ? reason || 'Conta suspensa pela administração.' : '',
-        expiresAt: Date.now() + 15_000,
       });
     } else if (action === 'ban_user') {
       rpcAction = 'ban';
-      pendingModerationMutations.set(targetId, {
+      setModOverride(targetId, {
         suspended: true,
         banned: true,
         suspendedReason: reason || 'Conta banida permanentemente pelo Fundador.',
-        expiresAt: Date.now() + 15_000,
       });
     } else if (action === 'warn_user') {
       rpcAction = 'warn';
-      pendingModerationMutations.set(targetId, {
+      setModOverride(targetId, {
         warningMessage: reason || 'Aviso oficial da administração SYNQ.',
         warningAt: Date.now(),
-        expiresAt: Date.now() + 15_000,
       });
     } else if (action === 'delete_user') {
       rpcAction = 'delete';
-      pendingDeletedAccountIds.add(targetId);
+      addDeletedAccountId(targetId);
+      removeDeviceVaultAccount(targetId);
     }
 
     if ((await isSupabaseSchemaReady()) && supabase && UUID_RE.test(targetId)) {
@@ -3030,7 +3312,7 @@ export async function cloudAdminAction(
       await broadcastChatLive('profiles');
       return { ok: true };
     }
-    if (apiRes?.skippedCloud && requiresCloudProfileSync) {
+    if (requiresCloudProfileSync) {
       return {
         ok: rpcOk,
         error: rpcOk
@@ -3053,10 +3335,9 @@ export async function cloudAcknowledgeWarning(): Promise<void> {
       const { data: authData } = await supabase.auth.getUser();
       const uid = authData.user?.id;
       if (uid) {
-        pendingModerationMutations.set(uid, {
+        setModOverride(uid, {
           warningMessage: '',
           warningAt: undefined,
-          expiresAt: Date.now() + 8000,
         });
         await supabase.rpc('acknowledge_my_warning');
       }
@@ -3071,19 +3352,80 @@ export async function cloudAcknowledgeWarning(): Promise<void> {
   }
 }
 
-export async function cloudDeleteOwnAccount(userId: string): Promise<void> {
-  if (await isSupabaseSchemaReady() && supabase) {
+export async function cloudDeleteOwnAccount(userId: string): Promise<{ ok: boolean; error?: string }> {
+  addDeletedAccountId(userId);
+  removeDeviceVaultAccount(userId);
+  let deletedRemote = false;
+  let lastError: string | undefined;
+
+  if ((await isSupabaseSchemaReady()) && supabase) {
     try {
-      await supabase.from('profiles').delete().eq('id', userId);
-    } catch {
-      // ignore
+      const { error: rpcErr } = await supabase.rpc('delete_own_account');
+      if (!rpcErr) {
+        deletedRemote = true;
+      } else {
+        lastError = rpcErr.message;
+      }
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+
+    if (!deletedRemote) {
+      try {
+        await supabase.from('comments').delete().eq('author_id', userId);
+        await supabase.from('likes').delete().eq('user_id', userId);
+        await supabase
+          .from('follows')
+          .delete()
+          .or(`follower_id.eq.${userId},following_id.eq.${userId}`);
+        await supabase.from('stories').delete().eq('author_id', userId);
+        await supabase.from('chat_notes').delete().eq('user_id', userId);
+        await supabase.from('posts').delete().eq('author_id', userId);
+        await supabase.from('chat_messages').delete().eq('sender_id', userId);
+        const { error: delErr } = await supabase.from('profiles').delete().eq('id', userId);
+        if (!delErr) {
+          deletedRemote = true;
+          lastError = undefined;
+        } else {
+          lastError = delErr.message;
+        }
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
+      }
     }
   }
+
   try {
-    await apiFetch(`/api/profiles/${encodeURIComponent(userId)}`, { method: 'DELETE' });
-  } catch {
-    // ignore
+    const apiRes = await apiFetch<{ ok?: boolean; deleted?: boolean; error?: string }>(
+      `/api/profiles/${encodeURIComponent(userId)}`,
+      { method: 'DELETE' }
+    );
+    if (apiRes?.deleted || apiRes?.ok) {
+      deletedRemote = true;
+    }
+  } catch (err) {
+    if (!deletedRemote) {
+      lastError = err instanceof Error ? err.message : lastError;
+    }
   }
+
+  if (deletedRemote && isSupabaseConfigured && supabase) {
+    await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined);
+    setAuthToken(null);
+    return { ok: true };
+  }
+
+  if (!UUID_RE.test(userId)) {
+    setAuthToken(null);
+    return { ok: true };
+  }
+
+  return {
+    ok: false,
+    error:
+      lastError ||
+      'Não foi possível excluir a conta na nuvem. Execute supabase/schema.sql no Supabase ou tente novamente.',
+  };
 }
 
 let realtimeWsSupported: boolean | null = null;

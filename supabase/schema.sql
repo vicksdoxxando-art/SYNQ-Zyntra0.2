@@ -886,7 +886,80 @@ create policy "Watch Party visível" on public.watch_party_rooms for select usin
 drop policy if exists "Participantes atualizam Watch Party" on public.watch_party_rooms;
 create policy "Participantes atualizam Watch Party" on public.watch_party_rooms for all using (auth.uid() is not null);
 
--- 5. Habilita Realtime (idempotente)
+-- 5. RPC para exclusão completa da própria conta pelo usuário autenticado
+create or replace function public.delete_own_account()
+returns boolean
+language plpgsql
+security definer
+set search_path = public, auth
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_email text;
+  v_is_founder boolean;
+  v_is_official boolean;
+begin
+  if v_uid is null then
+    raise exception 'Usuário não autenticado.';
+  end if;
+
+  select email, is_founder, is_official
+    into v_email, v_is_founder, v_is_official
+  from public.profiles
+  where id = v_uid;
+
+  if coalesce(v_is_founder, false) or coalesce(v_is_official, false) or lower(coalesce(v_email, '')) = 'vandalizmu@gmail.com' then
+    raise exception 'Contas Fundador ou Oficiais são protegidas contra exclusão.';
+  end if;
+
+  insert into public.account_bans (id, email, action_type, reason)
+  values (v_uid, nullif(lower(trim(coalesce(v_email, ''))), ''), 'deleted', 'Conta excluída pelo próprio usuário.')
+  on conflict (id) do update
+    set email = excluded.email,
+        action_type = 'deleted',
+        reason = excluded.reason,
+        created_at = now();
+
+  delete from public.likes where user_id = v_uid;
+  delete from public.comments where author_id = v_uid;
+  delete from public.follows where follower_id = v_uid or following_id = v_uid;
+  delete from public.chat_messages where sender_id = v_uid;
+  delete from public.chat_notes where user_id = v_uid;
+  delete from public.stories where author_id = v_uid;
+  delete from public.highlights where owner_id = v_uid;
+  delete from public.posts where author_id = v_uid;
+  delete from public.profiles where id = v_uid;
+
+  begin
+    delete from auth.users where id = v_uid;
+  exception
+    when others then null;
+  end;
+
+  return true;
+end;
+$$;
+
+grant execute on function public.delete_own_account() to authenticated;
+
+-- 6. Estado Global do SYNQ Cinema (IA Autônoma + Votação + Transmissão)
+create table if not exists public.cinema_state (
+  id text primary key,
+  state jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.cinema_state enable row level security;
+
+drop policy if exists "Cinema visível" on public.cinema_state;
+create policy "Cinema visível" on public.cinema_state for select using (true);
+drop policy if exists "Cinema atualizável" on public.cinema_state;
+create policy "Cinema atualizável" on public.cinema_state
+  for all
+  using (auth.uid() is not null)
+  with check (auth.uid() is not null);
+
+-- 7. Habilita Realtime (idempotente)
 do $$
 declare
   tbl text;
@@ -902,7 +975,8 @@ begin
     'chat_notes',
     'chats',
     'chat_messages',
-    'watch_party_rooms'
+    'watch_party_rooms',
+    'cinema_state'
   ] loop
     begin
       execute format('alter publication supabase_realtime add table public.%I', tbl);
@@ -914,3 +988,4 @@ begin
 end $$;
 
 notify pgrst, 'reload schema';
+

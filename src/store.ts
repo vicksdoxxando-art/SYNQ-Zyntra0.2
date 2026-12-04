@@ -139,6 +139,7 @@ export interface UserSettings {
   appLockEnabled: boolean;
   appLockTimeoutSec: 0 | 60 | 300;
   mutedKeywords: string[];
+  savedCinemaItems?: Array<Record<string, unknown>>;
 }
 
 export interface UserSecurity {
@@ -454,7 +455,19 @@ const STORAGE_KEYS = {
   SAVED_TRACKS: 'synq_v4_saved_tracks',
   SENTINELA_ALERTS: 'synq_v4_sentinela_alerts',
   DEVICE_ACCOUNT_IDS: 'synq_v4_device_accounts',
+  DELETED_BANNERS: 'synq_v4_deleted_banners',
 };
+
+function readDeletedBannerSet(): Set<string> {
+  return new Set(readJson<string[]>(STORAGE_KEYS.DELETED_BANNERS, []));
+}
+
+function setBannerDeletedState(userId: string, deleted: boolean): void {
+  const next = readDeletedBannerSet();
+  if (deleted) next.add(userId);
+  else next.delete(userId);
+  writeJson(STORAGE_KEYS.DELETED_BANNERS, Array.from(next).slice(-50));
+}
 
 export const OFFICIAL_CHANNEL_ID = 'synq-official';
 export const OFFICIAL_HANDLE = '@synq.official';
@@ -560,13 +573,67 @@ function readJson<T>(key: string, fallback: T): T {
   }
 }
 
+const IDB_MEDIA_DB = 'synq_media_vault_v1';
+const IDB_MEDIA_STORE = 'post_media';
+
+function openMediaVaultDb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(IDB_MEDIA_DB, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_MEDIA_STORE)) {
+          db.createObjectStore(IDB_MEDIA_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export async function savePostMediaToVault(postId: string, dataUrl: string): Promise<void> {
+  if (!postId || !dataUrl || dataUrl.length < 1024) return;
+  const db = await openMediaVaultDb();
+  if (!db) return;
+  try {
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(IDB_MEDIA_STORE, 'readwrite');
+      tx.objectStore(IDB_MEDIA_STORE).put(dataUrl, postId);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // ignore IndexedDB errors
+  }
+}
+
+export async function readPostMediaFromVault(postId: string): Promise<string | null> {
+  if (!postId) return null;
+  const db = await openMediaVaultDb();
+  if (!db) return null;
+  try {
+    return await new Promise<string | null>((resolve) => {
+      const tx = db.transaction(IDB_MEDIA_STORE, 'readonly');
+      const req = tx.objectStore(IDB_MEDIA_STORE).get(postId);
+      req.onsuccess = () => resolve(typeof req.result === 'string' ? req.result : null);
+      req.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  }
+}
+
 function writeJson<T>(key: string, value: T): void {
   const serialized = JSON.stringify(value);
   try {
     localStorage.setItem(key, serialized);
     return;
   } catch {
-    // Storage quota reached — evict expendable caches cleanly so accounts/banners always persist
+    // Storage quota reached — evict expendable caches cleanly so accounts/posts/videos always persist
   }
 
   try {
@@ -579,17 +646,48 @@ function writeJson<T>(key: string, value: T): void {
     // continue eviction
   }
 
-  if (key === STORAGE_KEYS.ACCOUNTS || key === STORAGE_KEYS.CHATS) {
-    try {
-      localStorage.removeItem(STORAGE_KEYS.HIGHLIGHTS);
-      const cachedStories = readJson<StoryItem[]>(STORAGE_KEYS.STORIES, []);
-      if (cachedStories.length > 4) {
-        localStorage.setItem(STORAGE_KEYS.STORIES, JSON.stringify(cachedStories.slice(0, 4)));
+  try {
+    localStorage.removeItem(STORAGE_KEYS.HIGHLIGHTS);
+    const cachedStories = readJson<StoryItem[]>(STORAGE_KEYS.STORIES, []);
+    if (cachedStories.length > 3) {
+      localStorage.setItem(STORAGE_KEYS.STORIES, JSON.stringify(cachedStories.slice(0, 3)));
+    }
+    if (key === STORAGE_KEYS.POSTS && Array.isArray(value)) {
+      const postList = value as unknown as Post[];
+      // Preserve the newest 2 posts completely intact (including video dataUrl), trim only older heavy media
+      for (const keepCount of [3, 1, 0]) {
+        const trimmed = postList.map((p, idx) => {
+          if (idx < keepCount || !p.media?.dataUrl || p.media.dataUrl.length < 180_000) return p;
+          return {
+            ...p,
+            media: {
+              ...p.media,
+              dataUrl: p.media.posterUrl || '',
+            },
+          };
+        });
+        try {
+          localStorage.setItem(key, JSON.stringify(trimmed));
+          return;
+        } catch {
+          // continue shrinking older entries
+        }
       }
+      // Last resort: keep metadata of newest 15 posts without large blobs so createPost never drops a post
+      const light = postList.slice(0, 20).map((p) =>
+        p.media?.dataUrl && p.media.dataUrl.length > 150_000
+          ? { ...p, media: { ...p.media, dataUrl: p.media.posterUrl || '' } }
+          : p
+      );
+      localStorage.setItem(key, JSON.stringify(light));
+      return;
+    }
+
+    if (key === STORAGE_KEYS.ACCOUNTS || key === STORAGE_KEYS.CHATS) {
       const cachedPosts = readJson<Post[]>(STORAGE_KEYS.POSTS, []);
-      if (cachedPosts.length > 6) {
+      if (cachedPosts.length > 4) {
         const trimmed = cachedPosts.map((p, idx) =>
-          idx < 6 || !p.media?.dataUrl
+          idx < 3 || !p.media?.dataUrl || p.media.dataUrl.length < 180_000
             ? p
             : {
                 ...p,
@@ -602,9 +700,9 @@ function writeJson<T>(key: string, value: T): void {
         localStorage.setItem(STORAGE_KEYS.POSTS, JSON.stringify(trimmed));
       }
       localStorage.setItem(key, serialized);
-    } catch {
-      // Final fallback failed
     }
+  } catch {
+    // Final fallback failed
   }
 }
 
@@ -723,41 +821,59 @@ export function hydrateFromCloudPayload(payload: {
   }
 
   let effectiveAccounts = getAccounts();
+  const purgedGhostIds = new Set<string>();
+  const deletedBanners = readDeletedBannerSet();
+
   if (Array.isArray(payload.accounts) && payload.accounts.length > 0) {
     const existingList = readJson<AuthUser[]>(STORAGE_KEYS.ACCOUNTS, []);
-    const existingMap = new Map(existingList.map((a) => [a.id, a]));
-    const remoteIds = new Set(payload.accounts.map((r) => r.id));
+    for (const acc of [...existingList, ...payload.accounts]) {
+      if (isLegacyGhostRecord(acc)) purgedGhostIds.add(acc.id);
+    }
+    const cleanExisting = existingList.filter((a) => !purgedGhostIds.has(a.id));
+    const existingMap = new Map(cleanExisting.map((a) => [a.id, a]));
+    const cleanRemoteAccounts = payload.accounts.filter((r) => !purgedGhostIds.has(r.id));
+    const remoteIds = new Set(cleanRemoteAccounts.map((r) => r.id));
 
     const currentId = getCurrentUserId();
     const returnId = getReturnOwnerId();
-    const mergedRemote = payload.accounts.map((remote) => {
+    if (currentId && purgedGhostIds.has(currentId)) {
+      setCurrentUserId(null);
+    }
+
+    const mergedRemote = cleanRemoteAccounts.map((remote) => {
       const local = existingMap.get(remote.id);
       const isSelf = remote.id === currentId || remote.id === returnId;
       const effectiveEmail = isSelf ? (remote.email || local?.email || '') : '';
-      const hasRealEmail = effectiveEmail.includes('@');
+      const resolvedBanner =
+        remote.banner && remote.banner.length > 0
+          ? remote.banner
+          : deletedBanners.has(remote.id)
+            ? ''
+            : (local?.banner || '');
       return enforceRoleInvariant({
         ...remote,
         email: effectiveEmail,
-        avatar: remote.avatar ?? local?.avatar,
-        banner: remote.banner ?? local?.banner,
+        avatar: remote.avatar || local?.avatar,
+        banner: resolvedBanner,
         bio: remote.bio || local?.bio || '',
-        isGhost: isGhostUser({
-          ...remote,
-          email: effectiveEmail || remote.email,
-          isGhost: hasRealEmail ? false : Boolean(remote.isGhost || local?.isGhost),
-        }),
-        followersList: dedupeIds([...(remote.followersList || []), ...(local?.followersList || [])]),
-        followingList:
+        isGhost: false,
+        followersList: dedupeIds(
+          [...(remote.followersList || []), ...(local?.followersList || [])].filter(
+            (id) => !purgedGhostIds.has(id)
+          )
+        ),
+        followingList: (
           Array.isArray(remote.followingList)
             ? dedupeIds(remote.followingList)
-            : dedupeIds(local?.followingList),
+            : dedupeIds(local?.followingList)
+        ).filter((id) => !purgedGhostIds.has(id)),
         security: isSelf ? (local?.security ?? remote.security) : undefined,
       });
     });
 
-    // Preserva contas oficiais (@synq.*) e contas locais Ghost/não-UUID que não vêm da tabela Supabase profiles
-    const preservedLocals = existingList
-      .filter((a) => !remoteIds.has(a.id) && (a.isOfficial || isOfficialAccountId(a.id) || a.id.startsWith('ghost-') || a.id.startsWith('usr-')))
+    // Preserva contas oficiais (@synq.*) e contas locais válidas que não vêm da tabela Supabase profiles
+    const preservedLocals = cleanExisting
+      .filter((a) => !remoteIds.has(a.id) && (a.isOfficial || isOfficialAccountId(a.id) || a.id.startsWith('usr-')))
       .map(enforceRoleInvariant);
 
     const combined = [...mergedRemote, ...preservedLocals];
@@ -780,42 +896,75 @@ export function hydrateFromCloudPayload(payload: {
   }
 
   if (Array.isArray(payload.posts)) {
-    const enriched = enrichPostsFromAccounts(payload.posts, effectiveAccounts);
+    const cleanPosts = payload.posts
+      .filter((p) => !purgedGhostIds.has(p.authorId))
+      .map((p) => ({
+        ...p,
+        comments: (p.comments || []).filter((c) => !purgedGhostIds.has(c.authorId)),
+      }));
+    const enriched = enrichPostsFromAccounts(cleanPosts, effectiveAccounts);
     writeJson(STORAGE_KEYS.POSTS, enriched);
   }
   if (Array.isArray(payload.stories)) {
     const byId = new Map(effectiveAccounts.map((a) => [a.id, a]));
-    const enrichedStories = payload.stories.map((s) => {
-      const author = byId.get(s.authorId);
-      if (!author) return s;
-      const tier = resolveBadgeTier(author);
-      return {
-        ...s,
-        authorName: author.name,
-        authorHandle: author.handle,
-        authorAvatar: author.avatar ?? s.authorAvatar,
-        authorBadgeTier: tier,
-        authorVerified: tier !== 'none',
-      };
-    });
+    const enrichedStories = payload.stories
+      .filter((s) => !purgedGhostIds.has(s.authorId))
+      .map((s) => {
+        const author = byId.get(s.authorId);
+        if (!author) return s;
+        const tier = resolveBadgeTier(author);
+        return {
+          ...s,
+          authorName: author.name,
+          authorHandle: author.handle,
+          authorAvatar: author.avatar ?? s.authorAvatar,
+          authorBadgeTier: tier,
+          authorVerified: tier !== 'none',
+        };
+      });
     writeJson(STORAGE_KEYS.STORIES, enrichedStories);
   }
-  if (Array.isArray(payload.highlights)) writeJson(STORAGE_KEYS.HIGHLIGHTS, payload.highlights);
+  if (Array.isArray(payload.highlights)) {
+    writeJson(
+      STORAGE_KEYS.HIGHLIGHTS,
+      payload.highlights.filter((h) => !purgedGhostIds.has(h.ownerId))
+    );
+  }
   if (Array.isArray(payload.chats)) {
+    const cleanChats = payload.chats
+      .filter((c) => c.isOfficial || c.isGroup || !purgedGhostIds.has(c.peerId))
+      .map((c) => ({
+        ...c,
+        participantIds: (c.participantIds || []).filter((id) => !purgedGhostIds.has(id)),
+      }));
     const dedupedChats = dedupeChatThreads(
-      payload.chats,
+      cleanChats,
       getCurrentUserId() ?? undefined,
       effectiveAccounts
     );
     writeJson(STORAGE_KEYS.CHATS, dedupedChats);
   }
-  if (Array.isArray(payload.chatNotes)) writeJson(STORAGE_KEYS.CHAT_NOTES, payload.chatNotes);
+  if (Array.isArray(payload.chatNotes)) {
+    writeJson(
+      STORAGE_KEYS.CHAT_NOTES,
+      payload.chatNotes.filter((n) => !purgedGhostIds.has(n.userId))
+    );
+  }
   if (Array.isArray(payload.reports)) writeJson(STORAGE_KEYS.REPORTS, payload.reports);
   if (Array.isArray(payload.requests)) writeJson(STORAGE_KEYS.REQUESTS, payload.requests);
   if (Array.isArray(payload.officialAnnouncements)) {
     writeJson(STORAGE_KEYS.OFFICIAL_ANNOUNCEMENTS, payload.officialAnnouncements);
   }
-  if (Array.isArray(payload.notifications)) writeJson(STORAGE_KEYS.NOTIFICATIONS, payload.notifications);
+  if (Array.isArray(payload.notifications)) {
+    writeJson(
+      STORAGE_KEYS.NOTIFICATIONS,
+      payload.notifications.filter(
+        (n) =>
+          !purgedGhostIds.has(String(n.actorId || '')) &&
+          !purgedGhostIds.has(String(n.recipientId || ''))
+      )
+    );
+  }
   if (Array.isArray(payload.sentinelaAlerts)) writeJson(STORAGE_KEYS.SENTINELA_ALERTS, payload.sentinelaAlerts);
 }
 
@@ -826,6 +975,7 @@ export function upsertSyncedAccount(
   const existing = getAccounts();
   const normalized = enforceRoleInvariant(user);
   const foundIdx = existing.findIndex((a) => a.id === normalized.id);
+  const deletedBanners = readDeletedBannerSet();
   const next =
     foundIdx >= 0
       ? existing.map((a) => {
@@ -838,11 +988,17 @@ export function upsertSyncedAccount(
             normalized.followingList.length > 0
               ? dedupeIds(normalized.followingList)
               : dedupeIds(a.followingList);
+          const resolvedBanner =
+            normalized.banner && normalized.banner.length > 0
+              ? normalized.banner
+              : deletedBanners.has(a.id)
+                ? ''
+                : (a.banner || '');
           return enforceRoleInvariant({
             ...a,
             ...normalized,
             avatar: normalized.avatar || a.avatar,
-            banner: normalized.banner || a.banner,
+            banner: resolvedBanner,
             bio: normalized.bio || a.bio,
             link: normalized.link || a.link,
             followersList,
@@ -855,7 +1011,7 @@ export function upsertSyncedAccount(
   saveAccounts(reconciled);
   if (options?.setAsCurrent !== false) {
     setCurrentUserId(normalized.id);
-    if (!normalized.isOfficial && !normalized.isGhost) {
+    if (!normalized.isOfficial) {
       rememberDeviceAccountId(normalized.id);
     }
   }
@@ -943,12 +1099,14 @@ export function resolveBadgeTier(user: Pick<AuthUser, 'badgeTier' | 'verified' |
   return 'none';
 }
 
-export function isGhostUser(user: Partial<AuthUser> | null | undefined): boolean {
+export function isLegacyGhostRecord(user: Partial<AuthUser> | null | undefined): boolean {
   if (!user || user.isOfficial || user.isFounder) return false;
-  const cleanEmail = (user.email || '').trim();
+  const cleanEmail = (user.email || '').trim().toLowerCase();
   const cleanHandle = (user.handle || '').trim().toLowerCase();
+  const cleanName = (user.name || '').trim();
   if (cleanHandle.startsWith('@ghost_')) return true;
   if (typeof user.id === 'string' && user.id.startsWith('ghost-')) return true;
+  if (!cleanEmail.includes('@') && /^fantasma\s/i.test(cleanName)) return true;
   if (cleanEmail.includes('@')) return false;
   return Boolean(user.isGhost);
 }
@@ -966,7 +1124,6 @@ export function isAnimatedMediaDataUrl(url: string | undefined): boolean {
 function enforceRoleInvariant(a: AuthUser): AuthUser {
   const founder = Boolean(a.isFounder) || isFounderEmail(a.email);
   const isOfficial = Boolean(a.isOfficial && isOfficialAccountId(a.id));
-  const ghost = !founder && !isOfficial && isGhostUser(a);
   const strictRole: 'owner' | 'moderator' | 'user' =
     founder || isOfficial ? 'owner' : a.role === 'moderator' ? 'moderator' : 'user';
   const tier = resolveBadgeTier({ ...a, isFounder: founder, isOfficial });
@@ -976,9 +1133,9 @@ function enforceRoleInvariant(a: AuthUser): AuthUser {
       isOfficial && (!a.avatar || a.avatar.includes('album_starboy'))
         ? OFFICIAL_AVATAR
         : a.avatar,
-    banner: ghost && isAnimatedMediaDataUrl(a.banner) ? undefined : a.banner,
-    bioSong: ghost ? undefined : a.bioSong,
-    isGhost: ghost,
+    banner: a.banner,
+    bioSong: a.bioSong,
+    isGhost: false,
     role: strictRole,
     isFounder: founder,
     badgeTier: tier,
@@ -1060,7 +1217,7 @@ export function buildNewUser(input: {
     verified: badgeTier !== 'none',
     isOfficial,
     authorizedUserIds: isOfficial ? [] : undefined,
-    isGhost: Boolean(input.isGhost),
+    isGhost: false,
     suspended: false,
     lastSessionIp: getSessionIp(),
     settings: { ...DEFAULT_USER_SETTINGS },
@@ -1147,7 +1304,18 @@ export function dedupeAccounts(accounts: AuthUser[], preferredUserId?: string): 
 export function getAccounts(): AuthUser[] {
   const raw = readJson<AuthUser[]>(STORAGE_KEYS.ACCOUNTS, []);
   let changed = false;
-  const next = [...raw];
+  const ghostIds = raw.filter(isLegacyGhostRecord).map((a) => a.id);
+  const next = raw.filter((a) => !isLegacyGhostRecord(a));
+  if (ghostIds.length > 0) {
+    changed = true;
+    const currentId = getCurrentUserId();
+    if (currentId && ghostIds.includes(currentId)) {
+      setCurrentUserId(null);
+    }
+    for (const gid of ghostIds) {
+      purgeUserContent(gid);
+    }
+  }
   for (const preset of OFFICIAL_PRESETS) {
     if (!next.some((a) => a.id === preset.id)) {
       next.push(
@@ -1218,7 +1386,7 @@ function rememberDeviceAccountId(id: string): void {
 export function getDeviceKnownAccounts(): AuthUser[] {
   const ids = new Set(readJson<string[]>(STORAGE_KEYS.DEVICE_ACCOUNT_IDS, []));
   if (ids.size === 0) return [];
-  return getAccounts().filter((a) => ids.has(a.id) && !a.isOfficial && !a.isGhost);
+  return getAccounts().filter((a) => ids.has(a.id) && !a.isOfficial && !isLegacyGhostRecord(a));
 }
 
 export function getCurrentUser(): AuthUser | null {
@@ -1231,8 +1399,7 @@ export function registerOrSignIn(input: {
   name: string;
   handle: string;
   email?: string;
-  isGhost?: boolean;
-  method?: 'Account' | 'Ghost ID';
+  method?: 'Account';
 }): AuthUser {
   const accounts = getAccounts();
   const normalizedHandle = input.handle.trim().startsWith('@')
@@ -1272,7 +1439,6 @@ export function registerOrSignIn(input: {
       name: input.name,
       handle: normalizedHandle,
       email: cleanEmail,
-      isGhost: input.isGhost,
     });
     saveAccounts([...accounts, existing]);
   } else {
@@ -1280,13 +1446,13 @@ export function registerOrSignIn(input: {
   }
 
   setCurrentUserId(existing.id);
-  if (!existing.isOfficial && !existing.isGhost) {
+  if (!existing.isOfficial) {
     rememberDeviceAccountId(existing.id);
   }
   recordLoginActivity({
     userId: existing.id,
     handle: existing.handle,
-    method: input.method ?? (input.isGhost ? 'Ghost ID' : 'Account'),
+    method: input.method ?? 'Account',
   });
   return enforceRoleInvariant(existing);
 }
@@ -1597,17 +1763,13 @@ export function updateUser(userId: string, patch: Partial<AuthUser>): AuthUser |
       candidateHandle && !a.isOfficial && candidateHandle.startsWith('@synq.')
         ? a.handle
         : (patch.handle ?? a.handle);
-    const ghost = isGhostUser(a);
     const safePatch: Partial<AuthUser> = { ...patch };
-    if ('banner' in safePatch && !safePatch.banner) {
-      safePatch.banner = undefined;
-    }
-    if (ghost) {
-      if ('bioSong' in safePatch) {
-        safePatch.bioSong = undefined;
-      }
-      if (typeof safePatch.banner === 'string' && isAnimatedMediaDataUrl(safePatch.banner)) {
-        safePatch.banner = a.banner && !isAnimatedMediaDataUrl(a.banner) ? a.banner : undefined;
+    if ('banner' in safePatch) {
+      if (!safePatch.banner) {
+        safePatch.banner = undefined;
+        setBannerDeletedState(userId, true);
+      } else {
+        setBannerDeletedState(userId, false);
       }
     }
     const merged = enforceRoleInvariant({
@@ -1627,12 +1789,6 @@ export function updateUser(userId: string, patch: Partial<AuthUser>): AuthUser |
     const { security: _ignoredSec, ...cloudPatch } = patch;
     if ('banner' in cloudPatch && !cloudPatch.banner) {
       cloudPatch.banner = '';
-    }
-    if (isGhostUser(u)) {
-      if ('bioSong' in cloudPatch) delete cloudPatch.bioSong;
-      if (typeof cloudPatch.banner === 'string' && isAnimatedMediaDataUrl(cloudPatch.banner)) {
-        delete cloudPatch.banner;
-      }
     }
     if (Object.keys(cloudPatch).length > 0) {
       void cloudUpdateProfile(userId, cloudPatch);
@@ -2157,6 +2313,32 @@ export function deleteAccountPermanently(
   return next;
 }
 
+export async function deleteOwnAccountAsync(userId: string): Promise<{ ok: boolean; error?: string }> {
+  const accounts = getAccounts();
+  const target = accounts.find((a) => a.id === userId);
+  if (!target || target.isOfficial || isFounderUser(target)) {
+    return { ok: false, error: 'Contas Fundador/Oficial não podem ser excluídas.' };
+  }
+  const cloudRes = await cloudDeleteOwnAccount(userId);
+  if (!cloudRes.ok) {
+    return cloudRes;
+  }
+  const remaining = accounts
+    .filter((a) => a.id !== userId)
+    .map((a) =>
+      a.isOfficial
+        ? { ...a, authorizedUserIds: (a.authorizedUserIds ?? []).filter((id) => id !== userId) }
+        : a
+    );
+  saveAccounts(remaining);
+  purgeUserContent(userId);
+  const devIds = readJson<string[]>(STORAGE_KEYS.DEVICE_ACCOUNT_IDS, []).filter((id) => id !== userId);
+  writeJson(STORAGE_KEYS.DEVICE_ACCOUNT_IDS, devIds);
+  setReturnOwnerId(null);
+  setCurrentUserId(null);
+  return { ok: true };
+}
+
 export function deleteOwnAccount(userId: string): boolean {
   const accounts = getAccounts();
   const target = accounts.find((a) => a.id === userId);
@@ -2172,6 +2354,8 @@ export function deleteOwnAccount(userId: string): boolean {
     );
   saveAccounts(remaining);
   purgeUserContent(userId);
+  const devIds = readJson<string[]>(STORAGE_KEYS.DEVICE_ACCOUNT_IDS, []).filter((id) => id !== userId);
+  writeJson(STORAGE_KEYS.DEVICE_ACCOUNT_IDS, devIds);
   setReturnOwnerId(null);
   setCurrentUserId(null);
   void cloudDeleteOwnAccount(userId);
@@ -2280,6 +2464,9 @@ export function createPost(input: {
     comments: [],
     createdAt: Date.now(),
   };
+  if (created.media?.dataUrl) {
+    void savePostMediaToVault(created.id, created.media.dataUrl);
+  }
   writeJson(STORAGE_KEYS.POSTS, [created, ...posts]);
   void cloudCreatePost(created);
   return created;
@@ -3148,7 +3335,7 @@ export function getLoginActivity(): LoginActivityEntry[] {
 export function recordLoginActivity(input: {
   userId: string;
   handle: string;
-  method: 'Account' | 'Ghost ID' | 'Official Switch';
+  method: 'Account' | 'Official Switch';
 }): void {
   const list = getLoginActivity();
   const entry: LoginActivityEntry = {
@@ -3317,7 +3504,7 @@ export function banSentinelaActors(callerUserId: string, alertId: string): Senti
 // Auto EXIF Metadata Stripper via HTML5 <canvas> (respects user's EXIF & Data Saver settings)
 export function prepareFile(
   file: File,
-  options?: { stripExif?: boolean; dataSaver?: boolean }
+  options?: { stripExif?: boolean; dataSaver?: boolean; maxWidth?: number; quality?: number }
 ): Promise<PreparedMedia> {
   const activeSettings = getCurrentUser()?.settings;
   const stripExif = options?.stripExif ?? activeSettings?.stripExifOnUpload !== false;
@@ -3338,27 +3525,171 @@ export function prepareFile(
     }
 
     if (isVideo) {
-      if (file.size <= 8 * 1024 * 1024) {
+      if (file.size > 48 * 1024 * 1024) {
+        reject(new Error('O vídeo excede 48 MB. Escolha um vídeo menor ou recorte até 30 segundos.'));
+        return;
+      }
+
+      const objectUrl = URL.createObjectURL(file);
+      const vidEl = document.createElement('video');
+      vidEl.muted = true;
+      vidEl.playsInline = true;
+      vidEl.preload = 'auto';
+      vidEl.src = objectUrl;
+
+      const readRawVideoDataUrl = (onDone: (res: PreparedMedia) => void, posterUrl?: string) => {
         const reader = new FileReader();
         reader.onload = () => {
-          resolve({
+          URL.revokeObjectURL(objectUrl);
+          onDone({
             kind: 'video',
             dataUrl: String(reader.result),
+            posterUrl,
             mimeType: file.type || 'video/mp4',
             name: file.name,
           });
         };
-        reader.onerror = () => reject(new Error('Falha ao ler o arquivo de vídeo.'));
+        reader.onerror = () => {
+          URL.revokeObjectURL(objectUrl);
+          reject(new Error('Falha ao ler o arquivo de vídeo.'));
+        };
         reader.readAsDataURL(file);
-      } else {
-        const url = URL.createObjectURL(file);
-        resolve({
-          kind: 'video',
-          dataUrl: url,
-          mimeType: file.type || 'video/mp4',
-          name: file.name,
-        });
-      }
+      };
+
+      const finishWithPoster = async () => {
+        let posterUrl: string | undefined;
+        try {
+          if (vidEl.videoWidth > 0 && vidEl.videoHeight > 0) {
+            const pW = Math.min(480, vidEl.videoWidth);
+            const pH = Math.max(1, Math.round((vidEl.videoHeight / vidEl.videoWidth) * pW));
+            const pCanvas = document.createElement('canvas');
+            pCanvas.width = pW;
+            pCanvas.height = pH;
+            const pCtx = pCanvas.getContext('2d');
+            if (pCtx) {
+              pCtx.drawImage(vidEl, 0, 0, pW, pH);
+              posterUrl = pCanvas.toDataURL('image/jpeg', 0.72);
+            }
+          }
+        } catch {
+          posterUrl = undefined;
+        }
+
+        // Small videos (<= 2.5MB) fit cleanly inside localStorage + cloud payload as-is
+        if (file.size <= 2.5 * 1024 * 1024) {
+          readRawVideoDataUrl(resolve, posterUrl);
+          return;
+        }
+
+        // Larger smartphone videos: transcode cleanly to compact portable WebM/MP4 (~750kbps)
+        const canCapture =
+          typeof MediaRecorder !== 'undefined' &&
+          (typeof (vidEl as unknown as { captureStream?: () => MediaStream }).captureStream === 'function' ||
+            typeof HTMLCanvasElement.prototype.captureStream === 'function');
+
+        if (canCapture && vidEl.videoWidth > 0 && vidEl.duration > 0) {
+          try {
+            const maxW = 540;
+            const scale = Math.min(1, maxW / vidEl.videoWidth);
+            const outW = Math.max(240, Math.round(vidEl.videoWidth * scale));
+            const outH = Math.max(240, Math.round(vidEl.videoHeight * scale));
+            const c = document.createElement('canvas');
+            c.width = outW;
+            c.height = outH;
+            const ctx = c.getContext('2d');
+            if (ctx) {
+              const canvasStream = c.captureStream(24);
+              const vidCapture = (vidEl as unknown as { captureStream?: () => MediaStream }).captureStream?.();
+              const audioTrack = vidCapture?.getAudioTracks?.()[0];
+              if (audioTrack) canvasStream.addTrack(audioTrack);
+
+              const recMime = MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')
+                ? 'video/webm;codecs=vp8,opus'
+                : MediaRecorder.isTypeSupported('video/webm')
+                  ? 'video/webm'
+                  : '';
+              const rec = new MediaRecorder(canvasStream, {
+                ...(recMime ? { mimeType: recMime } : {}),
+                videoBitsPerSecond: 720_000,
+              });
+              const chunks: Blob[] = [];
+              rec.ondataavailable = (ev) => {
+                if (ev.data.size > 0) chunks.push(ev.data);
+              };
+              const compressedUrl = await new Promise<string>((resCompress, rejCompress) => {
+                let raf = 0;
+                const drawLoop = () => {
+                  if (vidEl.ended || vidEl.paused) return;
+                  ctx.drawImage(vidEl, 0, 0, outW, outH);
+                  raf = requestAnimationFrame(drawLoop);
+                };
+                rec.onstop = () => {
+                  cancelAnimationFrame(raf);
+                  const outBlob = new Blob(chunks, { type: rec.mimeType || 'video/webm' });
+                  if (outBlob.size === 0 || outBlob.size > 3.6 * 1024 * 1024) {
+                    rejCompress(new Error('compressed_too_large'));
+                    return;
+                  }
+                  const fr = new FileReader();
+                  fr.onload = () => resCompress(String(fr.result));
+                  fr.onerror = () => rejCompress(new Error('read_failed'));
+                  fr.readAsDataURL(outBlob);
+                };
+                vidEl.currentTime = 0;
+                vidEl.muted = false;
+                vidEl.volume = 0.01;
+                rec.start(250);
+                void vidEl.play().then(() => {
+                  drawLoop();
+                  const maxMs = Math.min(26_000, Math.max(1500, vidEl.duration * 1000 + 250));
+                  window.setTimeout(() => {
+                    try {
+                      vidEl.pause();
+                      if (rec.state !== 'inactive') rec.stop();
+                    } catch {
+                      // ignore
+                    }
+                  }, maxMs);
+                }).catch(() => rejCompress(new Error('play_failed')));
+                vidEl.onended = () => {
+                  if (rec.state !== 'inactive') rec.stop();
+                };
+              });
+
+              URL.revokeObjectURL(objectUrl);
+              resolve({
+                kind: 'video',
+                dataUrl: compressedUrl,
+                posterUrl,
+                mimeType: 'video/webm',
+                name: file.name.replace(/\.[^.]+$/, '.webm'),
+              });
+              return;
+            }
+          } catch {
+            // Fall through safely to direct read up to 4.5MB
+          }
+        }
+
+        if (file.size <= 4.5 * 1024 * 1024) {
+          readRawVideoDataUrl(resolve, posterUrl);
+          return;
+        }
+        URL.revokeObjectURL(objectUrl);
+        reject(new Error('Não foi possível comprimir este vídeo abaixo de 4 MB neste navegador. Tente um vídeo mais curto (até 25s).'));
+      };
+
+      vidEl.onloadeddata = () => {
+        void finishWithPoster();
+      };
+      vidEl.onerror = () => {
+        if (file.size <= 4.2 * 1024 * 1024) {
+          readRawVideoDataUrl(resolve);
+        } else {
+          URL.revokeObjectURL(objectUrl);
+          reject(new Error('Formato de vídeo não suportado para compressão neste navegador. Tente MP4/WebM menor que 4 MB.'));
+        }
+      };
       return;
     }
 
@@ -3379,7 +3710,7 @@ export function prepareFile(
 
       const img = new Image();
       img.onload = () => {
-        const maxDim = dataSaver ? 800 : 1280;
+        const maxDim = options?.maxWidth ?? (dataSaver ? 800 : 1280);
         let { width, height } = img;
         if (width > maxDim || height > maxDim) {
           const ratio = Math.min(maxDim / width, maxDim / height);
@@ -3412,7 +3743,7 @@ export function prepareFile(
         }
 
         const outMime = keepPng ? 'image/png' : 'image/jpeg';
-        const jpegQuality = dataSaver ? 0.72 : 0.85;
+        const jpegQuality = options?.quality ?? (dataSaver ? 0.72 : 0.85);
         const outUrl =
           outMime === 'image/png'
             ? canvas.toDataURL('image/png')

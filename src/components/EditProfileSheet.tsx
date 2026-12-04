@@ -2,8 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import { Camera, Check, Link2, Lock, Music2, Plus, Smile, Trash2, X } from 'lucide-react';
 import {
   DEFAULT_USER_SETTINGS,
-  isAnimatedMediaDataUrl,
-  isGhostUser,
   prepareFile,
   updateUser,
   type AuthUser,
@@ -41,7 +39,6 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
   const [bannerBusy, setBannerBusy] = useState(false);
   const [musicPickerOpen, setMusicPickerOpen] = useState(false);
 
-  const isGhost = isGhostUser(user);
   const avatarRef = useRef<HTMLInputElement>(null);
   const bannerRef = useRef<HTMLInputElement>(null);
   const badgeRef = useRef<HTMLInputElement>(null);
@@ -86,27 +83,9 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
     const file = e.target.files?.[0];
     if (!file) return;
     setBannerError('');
-    const lowerName = file.name.toLowerCase();
-    const isAnimatedFile =
-      file.type === 'image/gif' ||
-      lowerName.endsWith('.gif') ||
-      file.type.startsWith('video/');
-    if (isGhost && isAnimatedFile) {
-      setBannerError(
-        'Banner animado (GIF) é exclusivo para contas cadastradas. Crie uma conta gratuita para usar.'
-      );
-      if (bannerRef.current) bannerRef.current.value = '';
-      return;
-    }
     setBannerBusy(true);
     try {
-      const prepared = await prepareFile(file, isGhost ? { stripExif: true } : undefined);
-      if (isGhost && isAnimatedMediaDataUrl(prepared.dataUrl)) {
-        setBannerError(
-          'Banner animado (GIF) é exclusivo para contas cadastradas. Crie uma conta gratuita para usar.'
-        );
-        return;
-      }
+      const prepared = await prepareFile(file, { maxWidth: 1200, quality: 0.78 });
       setBanner(prepared.dataUrl);
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : 'Não foi possível carregar o banner.');
@@ -164,9 +143,9 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
         text: statusText.trim(),
       },
       link: safeLink,
-      bioSong: isGhost ? undefined : bioSong,
+      bioSong,
       avatar,
-      banner: isGhost && isAnimatedMediaDataUrl(banner) ? user.banner : banner,
+      banner: banner || '',
       badges,
       settings: {
         ...DEFAULT_USER_SETTINGS,
@@ -174,13 +153,17 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
         privateAccount,
       },
     });
-    if (next) onSaved(next);
+    if (!next) {
+      setBannerError('Não foi possível salvar suas alterações no momento. Tente usar uma capa menor.');
+      return;
+    }
+    onSaved(next);
     onClose();
   };
 
   return (
     <>
-      <Sheet open={open} onClose={onClose} title="Editar perfil" maxHeight="90vh">
+      <Sheet open={open} onClose={onClose} title="Editar perfil" maxHeight="90dvh">
         <div className="space-y-5 p-4 pb-8">
           <div className="relative mb-10">
             <div className="relative h-28 overflow-hidden rounded-xl bg-surface-2 hairline">
@@ -233,17 +216,12 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
             <input
               ref={bannerRef}
               type="file"
-              accept={isGhost ? 'image/jpeg,image/png,image/webp' : 'image/*'}
+              accept="image/*"
               className="hidden"
               onChange={pickBanner}
             />
             <input ref={avatarRef} type="file" accept="image/*" className="hidden" onChange={pickAvatar} />
           </div>
-          {isGhost && (
-            <p className="-mt-2 text-[11px] text-text-3">
-              Ghost ID: apenas capa estática (banner animado GIF exige conta cadastrada).
-            </p>
-          )}
           {bannerError && <p className="-mt-2 text-xs text-down">{bannerError}</p>}
 
           <div className="grid grid-cols-2 gap-3">
@@ -326,7 +304,7 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
                 <Music2 size={14} />
                 Música da Bio
               </span>
-              {!isGhost && bioSong && (
+              {bioSong && (
                 <button
                   type="button"
                   onClick={() => setBioSong(undefined)}
@@ -337,12 +315,7 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
               )}
             </div>
 
-            {isGhost ? (
-              <div className="flex items-center gap-2.5 rounded-xl bg-surface-3 px-3 py-3 text-xs text-text-3">
-                <Lock size={14} className="shrink-0 text-text-3" />
-                <span>Música na Bio indisponível no Ghost ID. Crie uma conta gratuita para usar.</span>
-              </div>
-            ) : bioSong ? (
+            {bioSong ? (
               <div className="flex items-center justify-between gap-3 rounded-xl bg-surface-3 p-2.5">
                 <div className="flex min-w-0 items-center gap-2.5">
                   <img
@@ -474,7 +447,7 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
       </Sheet>
 
       <MusicPickerSheet
-        open={musicPickerOpen && !isGhost}
+        open={musicPickerOpen}
         onClose={() => setMusicPickerOpen(false)}
         onSelect={(track) => setBioSong(track)}
         title="Selecionar música da bio"

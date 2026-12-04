@@ -6,6 +6,21 @@ import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
 import { fetchLiveMarkets, runCryptoGeminiAnalysis } from './server/api-handler.ts';
+import {
+  advanceCinemaRoundInState,
+  applyVoteToCinemaState,
+  buildEmptyCinemaState,
+  buildWatchPartySyncFromScreening,
+  fetchCinemaCatalog,
+  healCinemaStateIfNeeded,
+  nominateCandidateToCinemaState,
+  resolveCinemaTrailerLive,
+  runAutonomousCinemaCuration,
+  tickCinemaStateSync,
+  type CinemaCandidate,
+  type CinemaCategory,
+  type CinemaState,
+} from './server/cinema-engine.ts';
 
 dotenv.config();
 
@@ -77,6 +92,7 @@ interface CloudDbState {
   notifications: Array<Record<string, unknown>>;
   sentinelaAlerts: Array<Record<string, unknown>>;
   watchParties: Record<string, Record<string, unknown>>;
+  cinemaState?: CinemaState;
   sessions: Record<string, { userId: string; expiresAt: number }>;
 }
 
@@ -170,6 +186,7 @@ function enforceAccountInvariant(acc: ServerAccountRecord): ServerAccountRecord 
     verified: founder || official ? true : badgeTier !== 'none',
     isFounder: founder,
     isOfficial: official,
+    isGhost: false,
     suspended: founder || official ? false : Boolean(acc.suspended),
     banned: founder || official ? false : Boolean(acc.banned),
     suspendedReason: founder || official ? undefined : acc.suspendedReason,
@@ -256,19 +273,99 @@ function loadDb(): CloudDbState {
     const raw = fs.readFileSync(DB_FILE, 'utf8');
     const parsed = JSON.parse(raw) as Partial<CloudDbState>;
     const base = createInitialDb();
-    const accounts = Array.isArray(parsed.accounts) ? parsed.accounts : [];
+    const rawAccounts = Array.isArray(parsed.accounts) ? parsed.accounts : [];
+    const isGhostServerAccount = (acc: Partial<ServerAccountRecord>): boolean => {
+      if (!acc || acc.isOfficial || isOfficialId(acc.id || '') || isFounderEmail(acc.email)) return false;
+      const cleanEmail = String(acc.email || '').trim().toLowerCase();
+      const cleanHandle = String(acc.handle || '').trim().toLowerCase();
+      const cleanName = String(acc.name || '').trim();
+      if (acc.isGhost) return true;
+      if (typeof acc.id === 'string' && acc.id.startsWith('ghost-')) return true;
+      if (cleanHandle.startsWith('@ghost_')) return true;
+      if (!cleanEmail.includes('@') && /^fantasma\s/i.test(cleanName)) return true;
+      return false;
+    };
+    const ghostIds = new Set(rawAccounts.filter(isGhostServerAccount).map((a) => String(a.id)));
+    const accounts = rawAccounts.filter((a) => !ghostIds.has(String(a.id)));
     for (const preset of OFFICIAL_PRESETS) {
       if (!accounts.some((a) => a.id === preset.id)) {
         accounts.push(buildOfficialAccount(preset));
       }
     }
-    return {
+    const cleanSessions: Record<string, { userId: string; expiresAt: number }> = {};
+    for (const [tok, sess] of Object.entries(parsed.sessions || {})) {
+      if (sess && typeof sess === 'object' && !ghostIds.has(String(sess.userId || ''))) {
+        cleanSessions[tok] = {
+          userId: String(sess.userId),
+          expiresAt: Number(sess.expiresAt || Date.now() + 7 * 24 * 60 * 60 * 1000),
+        };
+      }
+    }
+    const scrubbed: CloudDbState = {
       ...base,
       ...parsed,
-      accounts: accounts.map(enforceAccountInvariant),
-      sessions: parsed.sessions || {},
+      accounts: accounts.map((a) => ({
+        ...enforceAccountInvariant(a),
+        followersList: Array.isArray(a.followersList)
+          ? a.followersList.filter((id) => !ghostIds.has(id))
+          : [],
+        followingList: Array.isArray(a.followingList)
+          ? a.followingList.filter((id) => !ghostIds.has(id))
+          : [],
+      })),
+      posts: Array.isArray(parsed.posts)
+        ? parsed.posts
+            .filter((p) => !ghostIds.has(String(p.authorId || '')))
+            .map((p) => ({
+              ...p,
+              comments: Array.isArray(p.comments)
+                ? (p.comments as Array<Record<string, unknown>>).filter(
+                    (c) => !ghostIds.has(String(c.authorId || ''))
+                  )
+                : [],
+            }))
+        : [],
+      stories: Array.isArray(parsed.stories)
+        ? parsed.stories.filter((s) => !ghostIds.has(String(s.authorId || '')))
+        : [],
+      highlights: Array.isArray(parsed.highlights)
+        ? parsed.highlights.filter((h) => !ghostIds.has(String(h.ownerId || '')))
+        : [],
+      chats: Array.isArray(parsed.chats)
+        ? parsed.chats.filter((c) => {
+            const chat = c as Record<string, unknown>;
+            if (chat.isOfficial) return true;
+            const peerId = String(chat.peerId || '');
+            const participants = Array.isArray(chat.participantIds) ? (chat.participantIds as string[]) : [];
+            if (!chat.isGroup && (ghostIds.has(peerId) || participants.some((id) => ghostIds.has(id)))) {
+              return false;
+            }
+            return true;
+          })
+        : base.chats,
+      chatNotes: Array.isArray(parsed.chatNotes)
+        ? parsed.chatNotes.filter((n) => !ghostIds.has(String(n.userId || '')))
+        : [],
+      notifications: Array.isArray(parsed.notifications)
+        ? parsed.notifications.filter(
+            (n) =>
+              !ghostIds.has(String(n.actorId || '')) &&
+              !ghostIds.has(String(n.recipientId || ''))
+          )
+        : [],
+      sessions: cleanSessions,
       watchParties: parsed.watchParties || {},
     };
+    if (ghostIds.size > 0) {
+      try {
+        const tmpFile = `${DB_FILE}.${process.pid}.tmp`;
+        fs.writeFileSync(tmpFile, JSON.stringify(scrubbed, null, 2), 'utf8');
+        fs.renameSync(tmpFile, DB_FILE);
+      } catch {
+        // ignore write failure on read-only mount
+      }
+    }
+    return scrubbed;
   } catch {
     return createInitialDb();
   }
@@ -563,6 +660,173 @@ async function startServer() {
     res.json(result.data);
   });
 
+  // Autonomous FREE Gemini AI Cinema (Posters, Live Trailers, Timed Voting & Auto-Screening)
+  const syncCinemaScreeningToWatchParty = (state: CinemaState) => {
+    const wpSync = buildWatchPartySyncFromScreening(state.nowScreening);
+    if (!wpSync) return;
+    const prevRoom = db.watchParties[wpSync.roomId] || {};
+    const nextRoom = {
+      ...prevRoom,
+      roomId: wpSync.roomId,
+      title: wpSync.title,
+      videoUrl: wpSync.videoUrl,
+      playing: true,
+      currentTime: 0,
+      roomShutdown: false,
+      updatedAt: Date.now(),
+    };
+    db.watchParties[wpSync.roomId] = nextRoom;
+    broadcastWs({ type: 'watch_party_update', roomId: wpSync.roomId, state: nextRoom });
+  };
+
+  app.get('/api/cinema/state', async (_req, res) => {
+    let state = db.cinemaState || buildEmptyCinemaState();
+    const ticked = tickCinemaStateSync(state);
+    state = ticked.state;
+    if (ticked.advanced) {
+      db.cinemaState = state;
+      syncCinemaScreeningToWatchParty(state);
+      persistDb();
+      broadcastWs({ type: 'cinema_update', cinema: state });
+    }
+    if (state.candidates.length === 0) {
+      const curated = await runAutonomousCinemaCuration(state, false);
+      if (curated.state) {
+        db.cinemaState = curated.state;
+        syncCinemaScreeningToWatchParty(curated.state);
+        persistDb();
+        broadcastWs({ type: 'cinema_update', cinema: curated.state });
+        res.json({ state: curated.state });
+        return;
+      }
+      res.status(curated.status || 503).json({
+        error: curated.error || 'Não foi possível iniciar a programação Cinema IA.',
+        state,
+      });
+      return;
+    }
+    const healed = await healCinemaStateIfNeeded(state);
+    state = healed.state;
+    if (healed.changed) {
+      db.cinemaState = state;
+      syncCinemaScreeningToWatchParty(state);
+      persistDb();
+      broadcastWs({ type: 'cinema_update', cinema: state });
+    }
+    db.cinemaState = state;
+    res.json({ state });
+  });
+
+  app.post('/api/cinema/curate', async (_req, res) => {
+    const baseState = db.cinemaState || buildEmptyCinemaState();
+    const curated = await runAutonomousCinemaCuration(baseState, true);
+    if (curated.error || !curated.state) {
+      res.status(curated.status || 503).json({
+        error: curated.error || 'Falha ao buscar novos lançamentos com a IA.',
+      });
+      return;
+    }
+    db.cinemaState = curated.state;
+    syncCinemaScreeningToWatchParty(curated.state);
+    persistDb();
+    broadcastWs({ type: 'cinema_update', cinema: curated.state });
+    res.json({ state: curated.state });
+  });
+
+  app.post('/api/cinema/vote', (req, res) => {
+    const { user: caller } = getRequestAuth(req);
+    const body = (req.body || {}) as { candidateId?: string; userId?: string };
+    const candidateId = String(body.candidateId || '').trim();
+    const voterId = caller?.id || String(body.userId || '').trim();
+    if (!candidateId || !voterId) {
+      res.status(400).json({ error: 'Faça login para registrar seu voto.' });
+      return;
+    }
+    const baseState = db.cinemaState || buildEmptyCinemaState();
+    const ticked = tickCinemaStateSync(baseState);
+    const nextState = applyVoteToCinemaState(ticked.state, candidateId, voterId);
+    db.cinemaState = nextState;
+    if (ticked.advanced) syncCinemaScreeningToWatchParty(nextState);
+    persistDb();
+    broadcastWs({ type: 'cinema_update', cinema: nextState });
+    res.json({ state: nextState });
+  });
+
+  app.post('/api/cinema/advance', (_req, res) => {
+    const baseState = db.cinemaState || buildEmptyCinemaState();
+    const { nextState, changedScreening } = advanceCinemaRoundInState(baseState);
+    db.cinemaState = nextState;
+    if (changedScreening) syncCinemaScreeningToWatchParty(nextState);
+    persistDb();
+    broadcastWs({ type: 'cinema_update', cinema: nextState });
+    res.json({ state: nextState });
+  });
+
+  app.get('/api/cinema/catalog', async (req, res) => {
+    const query = typeof req.query.q === 'string' ? req.query.q : '';
+    const rawCat = typeof req.query.category === 'string' ? req.query.category : 'all';
+    const category: 'all' | 'Grátis' | CinemaCategory =
+      rawCat === 'Filme' || rawCat === 'Série' || rawCat === 'Anime' || rawCat === 'Grátis'
+        ? rawCat
+        : 'all';
+    const cursor = typeof req.query.cursor === 'string' ? req.query.cursor : undefined;
+    const page = Number(req.query.page || 1) || 1;
+    const dubbedOnly = req.query.dubbed === 'strict';
+    const catalog = await fetchCinemaCatalog({ query, category, cursor, page, dubbedOnly });
+    res.json(catalog);
+  });
+
+  app.post('/api/cinema/resolve-trailer', async (req, res) => {
+    const body = (req.body || {}) as {
+      title?: string;
+      category?: CinemaCategory;
+      existingYoutubeId?: string;
+      preferDubbed?: boolean;
+      mode?: 'trailer' | 'full';
+      forceReplace?: boolean;
+    };
+    const title = String(body.title || '').trim();
+    if (!title) {
+      res.status(400).json({ error: 'Título obrigatório para buscar trailer.' });
+      return;
+    }
+    const resolved = await resolveCinemaTrailerLive({
+      title,
+      category: body.category,
+      existingYoutubeId: body.existingYoutubeId,
+      preferDubbed: body.preferDubbed !== false,
+      mode: body.mode === 'full' ? 'full' : 'trailer',
+      forceReplace: Boolean(body.forceReplace),
+    });
+    res.json(resolved);
+  });
+
+  app.post('/api/cinema/nominate', async (req, res) => {
+    const { user: caller } = getRequestAuth(req);
+    const body = (req.body || {}) as {
+      candidate?: Partial<CinemaCandidate>;
+      userId?: string;
+      autoScreen?: boolean;
+    };
+    const voterId = caller?.id || String(body.userId || '').trim();
+    if (!body.candidate?.title) {
+      res.status(400).json({ error: 'Título inválido para indicação.' });
+      return;
+    }
+    const baseState = db.cinemaState || buildEmptyCinemaState();
+    const { nextState, candidate, changedScreening } = await nominateCandidateToCinemaState(
+      baseState,
+      body.candidate,
+      voterId,
+      Boolean(body.autoScreen)
+    );
+    db.cinemaState = nextState;
+    if (changedScreening) syncCinemaScreeningToWatchParty(nextState);
+    persistDb();
+    broadcastWs({ type: 'cinema_update', cinema: nextState });
+    res.json({ state: nextState, candidate });
+  });
+
   // Bootstrap full synced state
   app.get('/api/bootstrap', (req, res) => {
     const { user: caller } = getRequestAuth(req);
@@ -819,12 +1083,16 @@ async function startServer() {
       }
 
       const cleanEmail = (sbUser.email || '').trim().toLowerCase();
+      if (sbUser.is_anonymous && !cleanEmail) {
+        res.status(410).json({ error: 'Modo ID Fantasma foi desativado permanentemente.' });
+        return;
+      }
       const founder = isFounderEmail(cleanEmail);
-      const isGhost = Boolean(sbUser.is_anonymous && !cleanEmail);
       const rawHandle =
         handle ||
         String(sbUser.user_metadata?.username || '') ||
-        (isGhost ? `@ghost_${sbUser.id.slice(0, 6)}` : cleanEmail.split('@')[0] || 'user');
+        cleanEmail.split('@')[0] ||
+        'user';
       let normHandle = normalizeHandle(rawHandle);
       if (normHandle === OFFICIAL_HANDLE || normHandle.startsWith('@synq.')) {
         normHandle = `@u_${sbUser.id.slice(0, 6)}`;
@@ -832,7 +1100,7 @@ async function startServer() {
       const displayName =
         (name || '').trim() ||
         String(sbUser.user_metadata?.display_name || '').trim() ||
-        (founder ? 'Fundador SYNQ' : isGhost ? `Fantasma ${sbUser.id.slice(0, 6).toUpperCase()}` : normHandle.slice(1));
+        (founder ? 'Fundador SYNQ' : normHandle.slice(1));
 
       let existing = db.accounts.find(
         (a) =>
@@ -899,7 +1167,7 @@ async function startServer() {
           passwordHash,
           banner: '',
           bio: '',
-          statusBubble: { emoji: isGhost ? '👻' : '🌑', text: '' },
+          statusBubble: { emoji: '🌑', text: '' },
           link: '',
           spotifyActivity: EMPTY_SPOTIFY_ACTIVITY,
           connections: DEFAULT_CONNECTIONS,
@@ -911,7 +1179,7 @@ async function startServer() {
           verified: founder,
           isFounder: founder,
           isOfficial: false,
-          isGhost,
+          isGhost: false,
           lastSessionIp: getClientIp(req),
           settings: {},
           createdAt: Date.now(),
@@ -944,38 +1212,8 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  const handleGhostAuth = (req: Request, res: Response) => {
-    const code = crypto.randomBytes(3).toString('hex');
-    const created = enforceAccountInvariant({
-      id: `ghost-${crypto.randomUUID().slice(0, 10)}`,
-      name: `Fantasma ${code.toUpperCase()}`,
-      handle: `@ghost_${code}`,
-      email: '',
-      banner: '',
-      bio: '',
-      statusBubble: { emoji: '👻', text: '' },
-      link: '',
-      spotifyActivity: EMPTY_SPOTIFY_ACTIVITY,
-      connections: DEFAULT_CONNECTIONS,
-      badges: [],
-      followersList: [],
-      followingList: [],
-      role: 'user',
-      badgeTier: 'none',
-      verified: false,
-      isFounder: false,
-      isOfficial: false,
-      isGhost: true,
-      lastSessionIp: getClientIp(req),
-      settings: {},
-      createdAt: Date.now(),
-    });
-    db.accounts.push(created);
-    persistDb();
-    const token = createSession(created.id);
-    setSessionCookie(req, res, token);
-    broadcastWs({ type: 'sync_state', scope: 'profiles' });
-    res.json({ user: sanitizeAccountForClient(created, { includePrivate: true }), token });
+  const handleGhostAuth = (_req: Request, res: Response) => {
+    res.status(410).json({ error: 'Modo ID Fantasma foi desativado permanentemente.' });
   };
   app.post('/api/auth/ghost', handleGhostAuth);
   app.post('/api/auth/ghost/', handleGhostAuth);
@@ -1753,7 +1991,7 @@ async function startServer() {
       }
       persistDb();
       broadcastWs({ type: 'sync_state', scope: 'profiles' });
-      res.json({ accounts: db.accounts.map((a) => sanitizeAccountForClient(a)) });
+      res.json({ accounts: db.accounts.map((a) => sanitizeAccountForClient(a)), persistedCloud: true });
       return;
     }
 
@@ -1767,7 +2005,7 @@ async function startServer() {
       });
       persistDb();
       broadcastWs({ type: 'sync_state', scope: 'profiles' });
-      res.json({ accounts: db.accounts.map((a) => sanitizeAccountForClient(a)) });
+      res.json({ accounts: db.accounts.map((a) => sanitizeAccountForClient(a)), persistedCloud: true });
       return;
     }
 
@@ -1792,7 +2030,7 @@ async function startServer() {
       );
       persistDb();
       broadcastWs({ type: 'sync_state', scope: 'profiles' });
-      res.json({ accounts: db.accounts.map((a) => sanitizeAccountForClient(a)) });
+      res.json({ accounts: db.accounts.map((a) => sanitizeAccountForClient(a)), persistedCloud: true });
       return;
     }
 
@@ -1816,7 +2054,7 @@ async function startServer() {
       );
       persistDb();
       broadcastWs({ type: 'sync_state', scope: 'profiles' });
-      res.json({ accounts: db.accounts.map((a) => sanitizeAccountForClient(a)) });
+      res.json({ accounts: db.accounts.map((a) => sanitizeAccountForClient(a)), persistedCloud: true });
       return;
     }
 
@@ -1839,7 +2077,7 @@ async function startServer() {
       );
       persistDb();
       broadcastWs({ type: 'sync_state', scope: 'profiles' });
-      res.json({ accounts: db.accounts.map((a) => sanitizeAccountForClient(a)) });
+      res.json({ accounts: db.accounts.map((a) => sanitizeAccountForClient(a)), persistedCloud: true });
       return;
     }
 
@@ -1877,7 +2115,7 @@ async function startServer() {
         }));
       persistDb();
       broadcastWs({ type: 'sync_state', scope: 'all' });
-      res.json({ accounts: db.accounts.map((a) => sanitizeAccountForClient(a)) });
+      res.json({ accounts: db.accounts.map((a) => sanitizeAccountForClient(a)), persistedCloud: true });
       return;
     }
 

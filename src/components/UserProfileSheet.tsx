@@ -192,7 +192,7 @@ export function UserProfileSheet({
       open={open}
       onClose={onClose}
       title={liveAccount.handle}
-      maxHeight="90vh"
+      maxHeight="90dvh"
       zIndexClass={zIndexClass}
     >
       <div className="pb-8">
@@ -580,13 +580,13 @@ export function UserProfileSheet({
                     setModMode((m) => (m === 'warn' ? null : 'warn'));
                     setModReason('');
                   }}
-                  className={`flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                  className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition touch-manipulation ${
                     modMode === 'warn'
                       ? 'bg-amber-400 text-black'
                       : 'bg-surface-3 text-amber-200 hover:bg-amber-500/20'
                   }`}
                 >
-                  <AlertTriangle size={13} />
+                  <AlertTriangle size={14} />
                   Aviso
                 </button>
 
@@ -610,9 +610,9 @@ export function UserProfileSheet({
                         },
                       });
                     }}
-                    className="flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl bg-up/20 px-2.5 py-1.5 text-[11px] font-semibold text-up hover:bg-up/30"
+                    className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-up/20 px-3 py-2 text-xs font-semibold text-up touch-manipulation hover:bg-up/30"
                   >
-                    <UserCheck size={13} />
+                    <UserCheck size={14} />
                     Reativar
                   </button>
                 ) : (
@@ -623,13 +623,13 @@ export function UserProfileSheet({
                       setModMode((m) => (m === 'suspend' ? null : 'suspend'));
                       setModReason('');
                     }}
-                    className={`flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                    className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition touch-manipulation ${
                       modMode === 'suspend'
                         ? 'bg-amber-500 text-black'
                         : 'bg-surface-3 text-text hover:text-white'
                     }`}
                   >
-                    <Clock size={13} />
+                    <Clock size={14} />
                     Suspender
                   </button>
                 )}
@@ -654,9 +654,9 @@ export function UserProfileSheet({
                         },
                       });
                     }}
-                    className="flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl bg-up/20 px-2.5 py-1.5 text-[11px] font-semibold text-up hover:bg-up/30"
+                    className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-up/20 px-3 py-2 text-xs font-semibold text-up touch-manipulation hover:bg-up/30"
                   >
-                    <UserCheck size={13} />
+                    <UserCheck size={14} />
                     Desbanir
                   </button>
                 ) : (
@@ -667,13 +667,13 @@ export function UserProfileSheet({
                       setModMode((m) => (m === 'ban' ? null : 'ban'));
                       setModReason('');
                     }}
-                    className={`flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                    className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition touch-manipulation ${
                       modMode === 'ban'
                         ? 'bg-down text-white'
                         : 'bg-down/15 text-down hover:bg-down/25'
                     }`}
                   >
-                    <Ban size={13} />
+                    <Ban size={14} />
                     Banir
                   </button>
                 )}
@@ -685,26 +685,26 @@ export function UserProfileSheet({
                     setModMode((m) => (m === 'delete' ? null : 'delete'));
                     setModReason('');
                   }}
-                  className={`flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                  className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition touch-manipulation ${
                     modMode === 'delete'
                       ? 'bg-down text-white'
                       : 'bg-down/15 text-down hover:bg-down/25'
                   }`}
                 >
-                  <Trash2 size={13} />
+                  <Trash2 size={14} />
                   Excluir Conta
                 </button>
               </div>
 
               {modMode === 'warn' && (
-                <div className="space-y-2 rounded-xl bg-[#0B0B0D] p-2.5 hairline">
+                <div className="space-y-2.5 rounded-xl bg-[#0B0B0D] p-3 hairline">
                   <div className="flex flex-wrap gap-1.5">
                     {WARN_PRESETS.map((preset) => (
                       <button
                         key={preset}
                         type="button"
                         onClick={() => setModReason(preset)}
-                        className="rounded-lg bg-surface-2 px-2 py-1 text-[10px] text-text-2 hover:text-white hairline"
+                        className="rounded-lg bg-surface-2 px-2.5 py-1.5 text-[11px] text-text-2 touch-manipulation hover:text-white hairline"
                       >
                         {preset}
                       </button>
@@ -714,13 +714,13 @@ export function UserProfileSheet({
                     value={modReason}
                     onChange={(e) => setModReason(e.target.value)}
                     placeholder="Digite o aviso oficial para o usuário..."
-                    className="w-full rounded-lg bg-surface-2 px-3 py-2 text-xs text-white outline-none placeholder:text-text-3 hairline"
+                    className="min-h-[42px] w-full rounded-lg bg-surface-2 px-3 py-2 text-xs text-white outline-none placeholder:text-text-3 hairline"
                   />
                   <div className="flex gap-2">
                     <button
                       type="button"
                       onClick={() => setModMode(null)}
-                      className="flex-1 rounded-lg bg-surface-2 py-1.5 text-[11px] text-text-2"
+                      className="min-h-[44px] flex-1 rounded-xl bg-surface-2 py-2 text-xs font-medium text-text-2 touch-manipulation"
                     >
                       Cancelar
                     </button>
@@ -746,7 +746,7 @@ export function UserProfileSheet({
                           },
                         });
                       }}
-                      className="flex-1 rounded-lg bg-amber-400 py-1.5 text-[11px] font-bold text-black disabled:opacity-40"
+                      className="min-h-[44px] flex-1 rounded-xl bg-amber-400 py-2 text-xs font-bold text-black touch-manipulation disabled:opacity-40"
                     >
                       Enviar Aviso
                     </button>
@@ -755,8 +755,8 @@ export function UserProfileSheet({
               )}
 
               {(modMode === 'suspend' || modMode === 'ban') && (
-                <div className="space-y-2 rounded-xl bg-[#0B0B0D] p-2.5 hairline">
-                  <p className="text-[11px] font-semibold text-white">
+                <div className="space-y-2.5 rounded-xl bg-[#0B0B0D] p-3 hairline">
+                  <p className="text-xs font-semibold text-white">
                     {modMode === 'ban'
                       ? `Banir ${liveAccount.handle} permanentemente`
                       : `Suspender ${liveAccount.handle}`}
@@ -765,13 +765,13 @@ export function UserProfileSheet({
                     value={modReason}
                     onChange={(e) => setModReason(e.target.value)}
                     placeholder="Motivo (opcional)"
-                    className="w-full rounded-lg bg-surface-2 px-3 py-2 text-xs text-white outline-none placeholder:text-text-3 hairline"
+                    className="min-h-[42px] w-full rounded-lg bg-surface-2 px-3 py-2 text-xs text-white outline-none placeholder:text-text-3 hairline"
                   />
                   <div className="flex gap-2">
                     <button
                       type="button"
                       onClick={() => setModMode(null)}
-                      className="flex-1 rounded-lg bg-surface-2 py-1.5 text-[11px] text-text-2"
+                      className="min-h-[44px] flex-1 rounded-xl bg-surface-2 py-2 text-xs font-medium text-text-2 touch-manipulation"
                     >
                       Cancelar
                     </button>
@@ -824,7 +824,7 @@ export function UserProfileSheet({
                           );
                         }
                       }}
-                      className={`flex-1 rounded-lg py-1.5 text-[11px] font-bold ${
+                      className={`min-h-[44px] flex-1 rounded-xl py-2 text-xs font-bold touch-manipulation ${
                         modMode === 'ban' ? 'bg-down text-white' : 'bg-amber-500 text-black'
                       }`}
                     >
@@ -835,15 +835,15 @@ export function UserProfileSheet({
               )}
 
               {modMode === 'delete' && (
-                <div className="space-y-2 rounded-xl bg-down/10 p-2.5 hairline">
-                  <p className="text-[11px] font-semibold text-down">
+                <div className="space-y-2.5 rounded-xl bg-down/10 p-3 hairline">
+                  <p className="text-xs font-semibold text-down">
                     Excluir {liveAccount.handle} permanentemente? Todos os posts, comentários e mensagens serão removidos.
                   </p>
                   <div className="flex gap-2">
                     <button
                       type="button"
                       onClick={() => setModMode(null)}
-                      className="flex-1 rounded-lg bg-surface-2 py-1.5 text-[11px] text-white"
+                      className="min-h-[44px] flex-1 rounded-xl bg-surface-2 py-2 text-xs font-medium text-white touch-manipulation"
                     >
                       Cancelar
                     </button>
@@ -868,7 +868,7 @@ export function UserProfileSheet({
                           },
                         });
                       }}
-                      className="flex-1 rounded-lg bg-down py-1.5 text-[11px] font-bold text-white"
+                      className="min-h-[44px] flex-1 rounded-xl bg-down py-2 text-xs font-bold text-white touch-manipulation"
                     >
                       Confirmar Exclusão
                     </button>

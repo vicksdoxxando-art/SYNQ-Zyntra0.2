@@ -27,7 +27,6 @@ import {
   createGroupThread,
   deleteChatNote,
   getBrandName,
-  isGhostUser,
   OFFICIAL_AVATAR,
   prepareFile,
   upsertChatNote,
@@ -175,7 +174,6 @@ export function ChatView({
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
-  const isGhost = isGhostUser(user);
   const [notifPerm, setNotifPerm] = useState<DevicePermissionState>(() =>
     getDeviceNotificationPermission()
   );
@@ -607,7 +605,7 @@ export function ChatView({
                   </div>
                 </div>
 
-                {!chat.isOfficial && !isGhost && (
+                {!chat.isOfficial && (
                   <button
                     type="button"
                     onClick={() => onOpenWatchParty(chat.id, displayName, undefined, false)}
@@ -723,25 +721,23 @@ export function ChatView({
             </div>
 
             <div className="flex items-center gap-0.5">
-              {/* Watch Together Cinema Room icon (hidden for Ghost ID) */}
-              {!isGhost && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onOpenWatchParty(
-                      activeThread.id,
-                      activeThread.customNickname || activeThread.peerName,
-                      undefined,
-                      Boolean(activeThread.isOfficial)
-                    )
-                  }
-                  aria-label="Sala de Cinema Watch Party"
-                  title="Assistir Juntos"
-                  className="flex h-9 w-9 items-center justify-center rounded-full text-up hover:bg-white/5"
-                >
-                  <Film size={18} />
-                </button>
-              )}
+              {/* Watch Together Cinema Room icon */}
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenWatchParty(
+                    activeThread.id,
+                    activeThread.customNickname || activeThread.peerName,
+                    undefined,
+                    Boolean(activeThread.isOfficial)
+                  )
+                }
+                aria-label="Sala de Cinema Watch Party"
+                title="Assistir Juntos"
+                className="flex h-9 w-9 items-center justify-center rounded-full text-up hover:bg-white/5"
+              >
+                <Film size={18} />
+              </button>
 
               <button
                 type="button"
@@ -816,9 +812,7 @@ export function ChatView({
           <div className="flex-1 space-y-2.5 overflow-y-auto px-3.5 py-3">
             {activeThread.messages.length === 0 && (
               <p className="py-10 text-center text-xs text-text-3">
-                {isGhost
-                  ? 'Diga olá para iniciar a conversa.'
-                  : 'Diga olá ou toque no ícone de cinema acima para iniciar uma Watch Party.'}
+                Diga olá ou toque no ícone de cinema acima para iniciar uma Watch Party.
               </p>
             )}
             {activeThread.messages.map((msg) => {

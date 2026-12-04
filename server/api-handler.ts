@@ -1,6 +1,21 @@
 import crypto from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import {
+  advanceCinemaRoundInState,
+  applyVoteToCinemaState,
+  buildEmptyCinemaState,
+  buildWatchPartySyncFromScreening,
+  fetchCinemaCatalog,
+  healCinemaStateIfNeeded,
+  nominateCandidateToCinemaState,
+  resolveCinemaTrailerLive,
+  runAutonomousCinemaCuration,
+  tickCinemaStateSync,
+  type CinemaCandidate,
+  type CinemaCategory,
+  type CinemaState,
+} from './cinema-engine.ts';
 
 const FOUNDER_EMAIL = 'vandalizmu@gmail.com';
 const OFFICIAL_HANDLE = '@synq.official';
@@ -1144,7 +1159,7 @@ export async function runCryptoGeminiAnalysis(body: {
         const qb = b.quant?.quantScore ?? 50;
         return qb - qa;
       });
-      const compactList = enriched.slice(0, 28).map(compactAssetForPrompt);
+      const compactList = enriched.slice(0, 18).map(compactAssetForPrompt);
       const cacheKey = `${category}:${compactList
         .slice(0, 6)
         .map((c) => `${c.id}:${Math.round(c.change24hPct)}`)
@@ -1220,6 +1235,10 @@ export async function runCryptoGeminiAnalysis(body: {
         enriched.find((a) => a.id === parsed.bestAssetId) ||
         enriched.find((a) => a.symbol.toLowerCase() === String(parsed.bestSymbol || '').toLowerCase()) ||
         enriched[0];
+      const safeCriteria = Array.isArray(parsed.criteriaMatched)
+        ? parsed.criteriaMatched.map((c) => String(c)).filter(Boolean)
+        : [];
+      const safeRunnerUps = Array.isArray(parsed.runnerUps) ? parsed.runnerUps : [];
       const resultPayload = {
         ...parsed,
         bestAssetId: chosen.id,
@@ -1227,6 +1246,12 @@ export async function runCryptoGeminiAnalysis(body: {
         bestName: chosen.name,
         score: clamp(Math.round(Number(parsed.score || chosen.quant?.quantScore || 50)), 1, 99),
         probAltaPct: clamp(Math.round(Number(parsed.probAltaPct || chosen.quant?.probAltaPct || 50)), 5, 95),
+        riskLevel: String(parsed.riskLevel || 'Moderado'),
+        marketRegime: String(parsed.marketRegime || 'Direcional'),
+        headlinePtBr: String(parsed.headlinePtBr || `${chosen.symbol} selecionado pelo modelo quantitativo.`),
+        reasoningPtBr: String(parsed.reasoningPtBr || ''),
+        criteriaMatched: safeCriteria,
+        runnerUps: safeRunnerUps,
         quantMetrics: chosen.quant,
       };
       if (aiBestPickCache.size > 30) {
@@ -1328,6 +1353,7 @@ export async function runCryptoGeminiAnalysis(body: {
       clamp(Number.isFinite(rawConf) ? 0.55 * quant.confidencePct + 0.45 * rawConf : quant.confidencePct, 25, 94)
     );
 
+    const safeSignals = Array.isArray(parsed.keySignals) ? parsed.keySignals : [];
     const probResult = {
       ...parsed,
       symbol: target.symbol,
@@ -1335,6 +1361,12 @@ export async function runCryptoGeminiAnalysis(body: {
       probLateralPct,
       probQuedaPct,
       confidencePct,
+      horizon: String(parsed.horizon || '24h'),
+      riskLevel: String(parsed.riskLevel || 'Moderado'),
+      bullScenarioPtBr: String(parsed.bullScenarioPtBr || 'Continuidade de fluxo comprador e rompimento de resistência.'),
+      bearScenarioPtBr: String(parsed.bearScenarioPtBr || 'Realização de lucros e recuo para suporte de liquidez.'),
+      rationalePtBr: String(parsed.rationalePtBr || ''),
+      keySignals: safeSignals,
       quantMetrics: quant,
     };
     if (aiProbCache.size > 60) {
@@ -1413,16 +1445,13 @@ function buildUserFromSupabase(
     .trim()
     .toLowerCase();
   const founder = cleanEmail === FOUNDER_EMAIL || Boolean(profileRow?.is_founder);
-  const isGhost = Boolean(!founder && !cleanEmail && (sbUser.is_anonymous || sbUser.id.startsWith('ghost-')));
   const metaHandle = String(profileRow?.username || sbUser.user_metadata?.username || '').trim();
   const handle = metaHandle
     ? normalizeHandle(metaHandle)
-    : isGhost
-      ? `@ghost_${sbUser.id.slice(0, 6)}`
-      : normalizeHandle(cleanEmail.split('@')[0] || 'user');
+    : normalizeHandle(cleanEmail.split('@')[0] || 'user');
   const name =
     String(profileRow?.display_name || sbUser.user_metadata?.display_name || '').trim() ||
-    (founder ? 'Fundador SYNQ' : isGhost ? `Fantasma ${sbUser.id.slice(0, 6).toUpperCase()}` : handle.slice(1));
+    (founder ? 'Fundador SYNQ' : handle.slice(1));
 
   const remoteTier = String(profileRow?.badge_tier || '');
   const badgeTier = founder
@@ -1443,7 +1472,7 @@ function buildUserFromSupabase(
     bio: profileRow?.bio ? String(profileRow.bio) : '',
     statusBubble:
       (profileRow?.status_bubble as Record<string, unknown>) || {
-        emoji: isGhost ? '👻' : '🌑',
+        emoji: '🌑',
         text: '',
       },
     link: profileRow?.link ? String(profileRow.link) : '',
@@ -1467,7 +1496,7 @@ function buildUserFromSupabase(
     verified: badgeTier !== 'none',
     isFounder: founder,
     isOfficial: false,
-    isGhost,
+    isGhost: false,
     suspended: founder ? false : Boolean(profileRow?.suspended || profileRow?.banned),
     banned: founder ? false : Boolean(profileRow?.banned),
     suspendedReason:
@@ -1624,6 +1653,215 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
     return;
   }
 
+  if (pathname.startsWith('/api/cinema/')) {
+    const serviceKey =
+      process.env.SUPABASE_SERVICE_ROLE_KEY ||
+      process.env.SUPABASE_SECRET_KEY ||
+      '';
+    const authHeader = String(req.headers.authorization || '');
+    const callerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+
+    const loadRemoteCinema = async (): Promise<CinemaState | null> => {
+      try {
+        const resCinema = await fetch(
+          `${SUPABASE_URL}/rest/v1/cinema_state?select=state&id=eq.global&limit=1`,
+          {
+            headers: {
+              apikey: serviceKey || SUPABASE_KEY,
+              Authorization: `Bearer ${serviceKey || callerToken || SUPABASE_KEY}`,
+            },
+          }
+        );
+        if (resCinema.ok) {
+          const rows = (await resCinema.json()) as Array<{ state?: CinemaState }>;
+          if (rows[0]?.state && Array.isArray(rows[0].state.candidates)) {
+            return rows[0].state;
+          }
+        }
+      } catch {
+        // fallback cleanly to in-memory cache
+      }
+      return null;
+    };
+
+    const saveRemoteCinema = async (stateToSave: CinemaState, syncScreening = false): Promise<void> => {
+      (globalThis as Record<string, unknown>).__synqCinemaState = stateToSave;
+      const writeToken = serviceKey || callerToken;
+      if (!writeToken) return;
+      try {
+        await fetch(`${SUPABASE_URL}/rest/v1/cinema_state`, {
+          method: 'POST',
+          headers: {
+            apikey: serviceKey || SUPABASE_KEY,
+            Authorization: `Bearer ${writeToken}`,
+            'Content-Type': 'application/json',
+            Prefer: 'resolution=merge-duplicates',
+          },
+          body: JSON.stringify({
+            id: 'global',
+            state: stateToSave,
+            updated_at: new Date().toISOString(),
+          }),
+        }).catch(() => undefined);
+
+        if (syncScreening && stateToSave.nowScreening) {
+          const wpSync = buildWatchPartySyncFromScreening(stateToSave.nowScreening);
+          if (wpSync) {
+            await fetch(`${SUPABASE_URL}/rest/v1/watch_party_rooms`, {
+              method: 'POST',
+              headers: {
+                apikey: serviceKey || SUPABASE_KEY,
+                Authorization: `Bearer ${writeToken}`,
+                'Content-Type': 'application/json',
+                Prefer: 'resolution=merge-duplicates',
+              },
+              body: JSON.stringify({
+                room_id: wpSync.roomId,
+                video_url: wpSync.videoUrl,
+                title: wpSync.title,
+                playing: true,
+                playback_time: 0,
+                room_shutdown: false,
+                updated_at: new Date().toISOString(),
+              }),
+            }).catch(() => undefined);
+          }
+        }
+      } catch {
+        // non-fatal remote save
+      }
+    };
+
+    const gCache = (globalThis as Record<string, unknown>).__synqCinemaState as CinemaState | undefined;
+    let currentState = (await loadRemoteCinema()) || gCache || buildEmptyCinemaState();
+    const ticked = tickCinemaStateSync(currentState);
+    currentState = ticked.state;
+    if (ticked.advanced) {
+      await saveRemoteCinema(currentState, true);
+    }
+
+    if (pathname === '/api/cinema/state' && method === 'GET') {
+      if (currentState.candidates.length === 0) {
+        const curated = await runAutonomousCinemaCuration(currentState, false);
+        if (curated.state) {
+          currentState = curated.state;
+          await saveRemoteCinema(currentState, true);
+          sendJson(res, 200, { state: currentState });
+          return;
+        }
+        sendJson(res, curated.status || 503, { error: curated.error || 'Falha ao iniciar Cinema IA.', state: currentState });
+        return;
+      }
+      const healed = await healCinemaStateIfNeeded(currentState);
+      currentState = healed.state;
+      if (healed.changed) {
+        await saveRemoteCinema(currentState, true);
+      }
+      sendJson(res, 200, { state: currentState });
+      return;
+    }
+
+    if (pathname === '/api/cinema/curate' && method === 'POST') {
+      const curated = await runAutonomousCinemaCuration(currentState, true);
+      if (curated.error || !curated.state) {
+        sendJson(res, curated.status || 503, { error: curated.error || 'Falha ao atualizar programação.' });
+        return;
+      }
+      currentState = curated.state;
+      await saveRemoteCinema(currentState, false);
+      sendJson(res, 200, { state: currentState });
+      return;
+    }
+
+    if (pathname === '/api/cinema/vote' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const candidateId = String(body.candidateId || '').trim();
+      let voterId = String(body.userId || '').trim();
+      if (callerToken) {
+        const sbUser = await fetchSupabaseUser(callerToken);
+        if (sbUser?.id) voterId = sbUser.id;
+      }
+      if (!candidateId || !voterId) {
+        sendJson(res, 400, { error: 'Faça login para votar na programação do Cinema.' });
+        return;
+      }
+      currentState = applyVoteToCinemaState(currentState, candidateId, voterId);
+      await saveRemoteCinema(currentState, false);
+      sendJson(res, 200, { state: currentState });
+      return;
+    }
+
+    if (pathname === '/api/cinema/advance' && method === 'POST') {
+      const { nextState, changedScreening } = advanceCinemaRoundInState(currentState);
+      currentState = nextState;
+      await saveRemoteCinema(currentState, changedScreening);
+      sendJson(res, 200, { state: currentState });
+      return;
+    }
+
+    if (pathname === '/api/cinema/catalog' && method === 'GET') {
+      const urlObj = new URL(req.url || '/api/cinema/catalog', 'http://localhost');
+      const query = urlObj.searchParams.get('q') || '';
+      const rawCat = urlObj.searchParams.get('category') || 'all';
+      const category: 'all' | 'Grátis' | CinemaCategory =
+        rawCat === 'Filme' || rawCat === 'Série' || rawCat === 'Anime' || rawCat === 'Grátis'
+          ? rawCat
+          : 'all';
+      const cursor = urlObj.searchParams.get('cursor') || undefined;
+      const page = Number(urlObj.searchParams.get('page') || 1) || 1;
+      const dubbedOnly = urlObj.searchParams.get('dubbed') === 'strict';
+      const catalog = await fetchCinemaCatalog({ query, category, cursor, page, dubbedOnly });
+      sendJson(res, 200, catalog);
+      return;
+    }
+
+    if (pathname === '/api/cinema/resolve-trailer' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const title = String(body.title || '').trim();
+      if (!title) {
+        sendJson(res, 400, { error: 'Título obrigatório para buscar trailer.' });
+        return;
+      }
+      const rawCat = String(body.category || 'Filme');
+      const category: CinemaCategory =
+        rawCat === 'Anime' || rawCat === 'Série' ? rawCat : 'Filme';
+      const resolved = await resolveCinemaTrailerLive({
+        title,
+        category,
+        existingYoutubeId: typeof body.existingYoutubeId === 'string' ? body.existingYoutubeId : undefined,
+        preferDubbed: body.preferDubbed !== false,
+        mode: body.mode === 'full' ? 'full' : 'trailer',
+        forceReplace: Boolean(body.forceReplace),
+      });
+      sendJson(res, 200, resolved);
+      return;
+    }
+
+    if (pathname === '/api/cinema/nominate' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const candidateInput = (body.candidate || {}) as Partial<CinemaCandidate>;
+      if (!candidateInput.title) {
+        sendJson(res, 400, { error: 'Título inválido para indicação.' });
+        return;
+      }
+      let voterId = String(body.userId || '').trim();
+      if (callerToken) {
+        const sbUser = await fetchSupabaseUser(callerToken);
+        if (sbUser?.id) voterId = sbUser.id;
+      }
+      const { nextState, candidate, changedScreening } = await nominateCandidateToCinemaState(
+        currentState,
+        candidateInput,
+        voterId,
+        Boolean(body.autoScreen)
+      );
+      currentState = nextState;
+      await saveRemoteCinema(currentState, changedScreening);
+      sendJson(res, 200, { state: currentState, candidate });
+      return;
+    }
+  }
+
   if (pathname === '/api/auth/me') {
     const authHeader = String(req.headers.authorization || '');
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
@@ -1651,6 +1889,10 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
     const sbUser = await fetchSupabaseUser(accessToken);
     if (!sbUser) {
       sendJson(res, 401, { error: 'Sessão Supabase inválida ou expirada.' });
+      return;
+    }
+    if (!sbUser.email) {
+      sendJson(res, 410, { error: 'Modo ID Fantasma foi desativado permanentemente.' });
       return;
     }
     const profileRow = await fetchSupabaseProfile(sbUser.id, accessToken);
@@ -1786,44 +2028,7 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
   }
 
   if (pathname === '/api/auth/ghost' && method === 'POST') {
-    try {
-      const sbRes = await fetch(`${SUPABASE_URL}/auth/v1/signup`, {
-        method: 'POST',
-        headers: {
-          apikey: SUPABASE_KEY,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({}),
-      });
-      if (sbRes.ok) {
-        const sbData = (await sbRes.json()) as {
-          access_token?: string;
-          refresh_token?: string;
-          user?: { id: string; is_anonymous?: boolean };
-        };
-        if (sbData.user && sbData.access_token) {
-          sendJson(res, 200, {
-            user: buildUserFromSupabase({ ...sbData.user, is_anonymous: true }),
-            token: sbData.access_token,
-            refreshToken: sbData.refresh_token || '',
-          });
-          return;
-        }
-      }
-    } catch {
-      // Fallback below
-    }
-
-    const code = crypto.randomBytes(3).toString('hex');
-    const id = `ghost-${crypto.randomUUID().slice(0, 10)}`;
-    sendJson(res, 200, {
-      user: buildUserFromSupabase({
-        id,
-        is_anonymous: true,
-        user_metadata: { username: `@ghost_${code}`, display_name: `Fantasma ${code.toUpperCase()}` },
-      }),
-      token: '',
-    });
+    sendJson(res, 410, { error: 'Modo ID Fantasma foi desativado permanentemente.' });
     return;
   }
 
@@ -1924,7 +2129,14 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
       if (r.ok) {
         const rows = (await r.json()) as Array<Record<string, unknown>>;
         const profiles = rows
-          .filter((row) => row.is_founder || (!row.suspended && !row.banned))
+          .filter((row) => {
+            if (!(row.is_founder || (!row.suspended && !row.banned))) return false;
+            const handle = String(row.username || '').trim().toLowerCase();
+            const dName = String(row.display_name || '').trim();
+            if (handle.startsWith('@ghost_') || String(row.id || '').startsWith('ghost-')) return false;
+            if (!row.is_founder && /^fantasma\s/i.test(dName)) return false;
+            return true;
+          })
           .map((row) => ({
             id: String(row.id),
             name: String(row.display_name || row.username || 'Usuário'),
@@ -2023,36 +2235,52 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
       }
     }
 
-    if (serviceKey && isUuid) {
+    const writeAuthToken = serviceKey || token;
+    const writeApiKey = serviceKey || SUPABASE_KEY;
+
+    if (isUuid && writeAuthToken) {
       const adminHeaders = {
-        apikey: serviceKey,
-        Authorization: `Bearer ${serviceKey}`,
+        apikey: writeApiKey,
+        Authorization: `Bearer ${writeAuthToken}`,
         'Content-Type': 'application/json',
         Prefer: 'return=representation',
       };
 
       if (action === 'delete_user') {
         try {
-          const targetProfile = await fetchSupabaseProfile(targetId, serviceKey);
+          const targetProfile = await fetchSupabaseProfile(targetId, writeAuthToken);
           const targetEmail = String(targetProfile?.email || '').trim().toLowerCase();
-          if (targetEmail && targetEmail !== FOUNDER_EMAIL) {
+          if (targetEmail !== FOUNDER_EMAIL) {
             await fetch(`${SUPABASE_URL}/rest/v1/account_bans`, {
               method: 'POST',
               headers: {
-                apikey: serviceKey,
-                Authorization: `Bearer ${serviceKey}`,
+                apikey: writeApiKey,
+                Authorization: `Bearer ${writeAuthToken}`,
                 'Content-Type': 'application/json',
                 Prefer: 'resolution=merge-duplicates',
               },
               body: JSON.stringify({
-                user_id: targetId,
-                email: targetEmail,
+                id: targetId,
+                email: targetEmail || null,
+                action_type: 'deleted',
                 reason: String(payload.reason || 'Conta excluída pela administração.'),
               }),
             }).catch(() => undefined);
           }
 
           await Promise.all([
+            fetch(`${SUPABASE_URL}/rest/v1/likes?user_id=eq.${encodeURIComponent(targetId)}`, {
+              method: 'DELETE',
+              headers: adminHeaders,
+            }).catch(() => undefined),
+            fetch(`${SUPABASE_URL}/rest/v1/comments?author_id=eq.${encodeURIComponent(targetId)}`, {
+              method: 'DELETE',
+              headers: adminHeaders,
+            }).catch(() => undefined),
+            fetch(`${SUPABASE_URL}/rest/v1/follows?or=(follower_id.eq.${encodeURIComponent(targetId)},following_id.eq.${encodeURIComponent(targetId)})`, {
+              method: 'DELETE',
+              headers: adminHeaders,
+            }).catch(() => undefined),
             fetch(`${SUPABASE_URL}/rest/v1/posts?author_id=eq.${encodeURIComponent(targetId)}`, {
               method: 'DELETE',
               headers: adminHeaders,
@@ -2061,7 +2289,7 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
               method: 'DELETE',
               headers: adminHeaders,
             }).catch(() => undefined),
-            fetch(`${SUPABASE_URL}/rest/v1/highlights?author_id=eq.${encodeURIComponent(targetId)}`, {
+            fetch(`${SUPABASE_URL}/rest/v1/highlights?owner_id=eq.${encodeURIComponent(targetId)}`, {
               method: 'DELETE',
               headers: adminHeaders,
             }).catch(() => undefined),
@@ -2075,13 +2303,15 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
             `${SUPABASE_URL}/rest/v1/profiles?id=eq.${encodeURIComponent(targetId)}&is_founder=eq.false`,
             { method: 'DELETE', headers: adminHeaders }
           );
-          await fetch(`${SUPABASE_URL}/auth/v1/admin/users/${encodeURIComponent(targetId)}`, {
-            method: 'DELETE',
-            headers: {
-              apikey: serviceKey,
-              Authorization: `Bearer ${serviceKey}`,
-            },
-          }).catch(() => undefined);
+          if (serviceKey) {
+            await fetch(`${SUPABASE_URL}/auth/v1/admin/users/${encodeURIComponent(targetId)}`, {
+              method: 'DELETE',
+              headers: {
+                apikey: serviceKey,
+                Authorization: `Bearer ${serviceKey}`,
+              },
+            }).catch(() => undefined);
+          }
 
           if (delProfile.ok) {
             sendJson(res, 200, { ok: true, persistedCloud: true });
@@ -2137,25 +2367,31 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
             }
           );
           if (patchRes.ok) {
-            if (action === 'ban_user' || action === 'suspend_user') {
-              const targetProfile = await fetchSupabaseProfile(targetId, serviceKey);
+            if (action === 'ban_user') {
+              const targetProfile = await fetchSupabaseProfile(targetId, writeAuthToken);
               const targetEmail = String(targetProfile?.email || '').trim().toLowerCase();
-              if (action === 'ban_user' && targetEmail) {
+              if (targetEmail !== FOUNDER_EMAIL) {
                 await fetch(`${SUPABASE_URL}/rest/v1/account_bans`, {
                   method: 'POST',
                   headers: {
-                    apikey: serviceKey,
-                    Authorization: `Bearer ${serviceKey}`,
+                    apikey: writeApiKey,
+                    Authorization: `Bearer ${writeAuthToken}`,
                     'Content-Type': 'application/json',
                     Prefer: 'resolution=merge-duplicates',
                   },
                   body: JSON.stringify({
-                    user_id: targetId,
-                    email: targetEmail,
+                    id: targetId,
+                    email: targetEmail || null,
+                    action_type: 'banned',
                     reason: String(payload.reason || 'Conta banida permanentemente pela administração.'),
                   }),
                 }).catch(() => undefined);
               }
+            } else if (action === 'suspend_user' && !payload.suspended) {
+              await fetch(
+                `${SUPABASE_URL}/rest/v1/account_bans?id=eq.${encodeURIComponent(targetId)}`,
+                { method: 'DELETE', headers: adminHeaders }
+              ).catch(() => undefined);
             }
             sendJson(res, 200, { ok: true, persistedCloud: true });
             return;
@@ -2168,6 +2404,143 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
 
     sendJson(res, 200, { ok: true, skippedCloud: true });
     return;
+  }
+
+  // Delete own account (or Founder deleting a non-founder account)
+  if (pathname.startsWith('/api/profiles/') && method === 'DELETE') {
+    const targetId = decodeURIComponent(pathname.slice('/api/profiles/'.length).replace(/\/+$/, ''));
+    const authHeader = String(req.headers.authorization || '');
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!token) {
+      sendJson(res, 401, { error: 'Sessão inválida para excluir conta.' });
+      return;
+    }
+    const sbUser = await fetchSupabaseUser(token);
+    if (!sbUser) {
+      sendJson(res, 401, { error: 'Sessão expirada.' });
+      return;
+    }
+    const callerEmail = (sbUser.email || '').trim().toLowerCase();
+    const callerIsFounder = callerEmail === FOUNDER_EMAIL;
+    if (sbUser.id !== targetId && !callerIsFounder) {
+      sendJson(res, 403, { error: 'Sem permissão para excluir esta conta.' });
+      return;
+    }
+
+    const serviceKey =
+      process.env.SUPABASE_SERVICE_ROLE_KEY ||
+      process.env.SUPABASE_SECRET_KEY ||
+      '';
+    const writeToken = serviceKey || token;
+    const writeKey = serviceKey || SUPABASE_KEY;
+
+    const targetProfile = await fetchSupabaseProfile(targetId, writeToken);
+    const targetEmail = String(targetProfile?.email || (sbUser.id === targetId ? callerEmail : '')).trim().toLowerCase();
+    if (targetProfile?.is_founder || targetProfile?.is_official || targetEmail === FOUNDER_EMAIL) {
+      sendJson(res, 403, { error: 'Contas Fundador ou Oficiais são protegidas contra exclusão.' });
+      return;
+    }
+
+    if (sbUser.id === targetId) {
+      try {
+        const rpcRes = await fetch(`${SUPABASE_URL}/rest/v1/rpc/delete_own_account`, {
+          method: 'POST',
+          headers: {
+            apikey: SUPABASE_KEY,
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: '{}',
+        });
+        if (rpcRes.ok) {
+          sendJson(res, 200, { ok: true, persistedCloud: true });
+          return;
+        }
+      } catch {
+        // fall through to cascade delete
+      }
+    }
+
+    const adminHeaders = {
+      apikey: writeKey,
+      Authorization: `Bearer ${writeToken}`,
+      'Content-Type': 'application/json',
+      Prefer: 'return=representation',
+    };
+
+    try {
+      await fetch(`${SUPABASE_URL}/rest/v1/account_bans`, {
+        method: 'POST',
+        headers: {
+          apikey: writeKey,
+          Authorization: `Bearer ${writeToken}`,
+          'Content-Type': 'application/json',
+          Prefer: 'resolution=merge-duplicates',
+        },
+        body: JSON.stringify({
+          id: targetId,
+          email: targetEmail || null,
+          action_type: 'deleted',
+          reason: sbUser.id === targetId ? 'Conta excluída pelo próprio usuário.' : 'Conta excluída pela administração.',
+        }),
+      }).catch(() => undefined);
+
+      await Promise.all([
+        fetch(`${SUPABASE_URL}/rest/v1/likes?user_id=eq.${encodeURIComponent(targetId)}`, {
+          method: 'DELETE',
+          headers: adminHeaders,
+        }).catch(() => undefined),
+        fetch(`${SUPABASE_URL}/rest/v1/comments?author_id=eq.${encodeURIComponent(targetId)}`, {
+          method: 'DELETE',
+          headers: adminHeaders,
+        }).catch(() => undefined),
+        fetch(`${SUPABASE_URL}/rest/v1/follows?or=(follower_id.eq.${encodeURIComponent(targetId)},following_id.eq.${encodeURIComponent(targetId)})`, {
+          method: 'DELETE',
+          headers: adminHeaders,
+        }).catch(() => undefined),
+        fetch(`${SUPABASE_URL}/rest/v1/posts?author_id=eq.${encodeURIComponent(targetId)}`, {
+          method: 'DELETE',
+          headers: adminHeaders,
+        }).catch(() => undefined),
+        fetch(`${SUPABASE_URL}/rest/v1/stories?author_id=eq.${encodeURIComponent(targetId)}`, {
+          method: 'DELETE',
+          headers: adminHeaders,
+        }).catch(() => undefined),
+        fetch(`${SUPABASE_URL}/rest/v1/highlights?owner_id=eq.${encodeURIComponent(targetId)}`, {
+          method: 'DELETE',
+          headers: adminHeaders,
+        }).catch(() => undefined),
+        fetch(`${SUPABASE_URL}/rest/v1/chat_notes?user_id=eq.${encodeURIComponent(targetId)}`, {
+          method: 'DELETE',
+          headers: adminHeaders,
+        }).catch(() => undefined),
+      ]);
+
+      const delProfile = await fetch(
+        `${SUPABASE_URL}/rest/v1/profiles?id=eq.${encodeURIComponent(targetId)}&is_founder=eq.false`,
+        { method: 'DELETE', headers: adminHeaders }
+      );
+
+      if (serviceKey) {
+        await fetch(`${SUPABASE_URL}/auth/v1/admin/users/${encodeURIComponent(targetId)}`, {
+          method: 'DELETE',
+          headers: {
+            apikey: serviceKey,
+            Authorization: `Bearer ${serviceKey}`,
+          },
+        }).catch(() => undefined);
+      }
+
+      if (delProfile.ok) {
+        sendJson(res, 200, { ok: true, persistedCloud: true });
+        return;
+      }
+      sendJson(res, 500, { error: 'Execute o script supabase/schema.sql no Supabase para habilitar exclusão na nuvem.' });
+      return;
+    } catch {
+      sendJson(res, 500, { error: 'Erro ao excluir conta na nuvem.' });
+      return;
+    }
   }
 
   // Graceful acknowledgement for state-sync endpoints handled primarily via Supabase client on Vercel
