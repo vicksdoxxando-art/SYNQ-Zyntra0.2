@@ -80,6 +80,7 @@ interface SettingsSheetProps {
   onSettingsUpdated: () => void;
   onLockNow: () => void;
   onLogout: () => void;
+  onOpenLegal?: () => void;
 }
 
 function ToggleRow({
@@ -136,6 +137,7 @@ export function SettingsSheet({
   onSettingsUpdated,
   onLockNow,
   onLogout,
+  onOpenLegal,
 }: SettingsSheetProps) {
   const [tab, setTab] = useState<'basic' | 'advanced'>('basic');
   const [devicePerm, setDevicePerm] = useState<DevicePermissionState>(() =>
@@ -634,6 +636,23 @@ export function SettingsSheet({
 
             {/* Support & Session */}
             <div className="divide-y divide-white/[0.06] overflow-hidden rounded-2xl bg-surface-2 hairline">
+              {onOpenLegal && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenLegal();
+                  }}
+                  className="flex w-full items-center justify-between gap-2.5 px-4 py-3.5 text-left text-sm font-medium text-white hover:bg-white/5"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <ShieldCheck size={16} className="text-up" />
+                    Privacidade, Termos &amp; Cookies
+                  </span>
+                  <span className="text-[10px] font-semibold text-text-3">GESTOR OF · M2 DIGITAN</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => {

@@ -47,6 +47,21 @@ const RTC_CONFIG: RTCConfiguration = {
     { urls: 'stun:stun1.l.google.com:19302' },
     { urls: 'stun:stun.cloudflare.com:3478' },
     { urls: 'stun:global.stun.twilio.com:3478' },
+    {
+      urls: 'turn:openrelay.metered.ca:80',
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
+    {
+      urls: 'turn:openrelay.metered.ca:443',
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
+    {
+      urls: 'turn:openrelay.metered.ca:443?transport=tcp',
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
   ],
   iceCandidatePoolSize: 4,
 };
@@ -380,12 +395,18 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
       void renegotiateRef.current?.();
     };
 
+    let acceptRetryInterval: number | null = null;
+    let receivedOffer = false;
+
     const handleSignal = async (signal: CallSignalPayload) => {
       if (!active || signal.callId !== call.callId) return;
 
       if (signal.type === 'call:ringing') {
         setMediaNotice('Chamando no dispositivo do contato…');
       } else if (signal.type === 'call:accept') {
+        if (peerAccepted && pc.signalingState === 'stable' && initialSignalingReadyRef.current) {
+          return;
+        }
         peerAccepted = true;
         activePeerIdRef.current = signal.fromId;
         if (inviteInterval) {
@@ -401,6 +422,11 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
         initialSignalingReadyRef.current = true;
         await sendOffer(signal.fromId);
       } else if (signal.type === 'call:offer' && signal.sdp) {
+        receivedOffer = true;
+        if (acceptRetryInterval) {
+          window.clearInterval(acceptRetryInterval);
+          acceptRetryInterval = null;
+        }
         activePeerIdRef.current = signal.fromId;
         const offerCollision = makingOfferRef.current || pc.signalingState !== 'stable';
         ignoreOfferRef.current = !isPolite && offerCollision;
@@ -415,7 +441,7 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
           await pc.setLocalDescription();
           if (pc.localDescription) {
             await sendCallSignal(
-              { callId: call.callId },
+              { inboxUserId: signal.fromId, callId: call.callId },
               {
                 type: 'call:answer',
                 callId: call.callId,
@@ -602,16 +628,31 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
           }
         }, 35_000);
       } else {
-        await sendCallSignal(
-          { inboxUserId: call.peerId, callId: call.callId },
-          {
-            type: 'call:accept',
-            callId: call.callId,
-            fromId: call.currentUserId,
-            toId: call.peerId,
-            video: call.video,
+        const sendAcceptSignal = () =>
+          sendCallSignal(
+            { inboxUserId: call.peerId, callId: call.callId },
+            {
+              type: 'call:accept',
+              callId: call.callId,
+              fromId: call.currentUserId,
+              toId: call.peerId,
+              video: call.video,
+            }
+          );
+
+        await sendAcceptSignal();
+        let retries = 0;
+        acceptRetryInterval = window.setInterval(() => {
+          if (!active || receivedOffer || retries >= 6) {
+            if (acceptRetryInterval) {
+              window.clearInterval(acceptRetryInterval);
+              acceptRetryInterval = null;
+            }
+            return;
           }
-        );
+          retries += 1;
+          void sendAcceptSignal();
+        }, 1500);
       }
     };
 
@@ -622,6 +663,7 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
       initialSignalingReadyRef.current = false;
       renegotiateRef.current = null;
       if (inviteInterval) window.clearInterval(inviteInterval);
+      if (acceptRetryInterval) window.clearInterval(acceptRetryInterval);
       if (ringTimeout) window.clearTimeout(ringTimeout);
       if (!endedByRemoteRef.current) {
         const recipients = call.groupPeerIds?.length

@@ -5,7 +5,12 @@ import path from 'node:path';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
-import { fetchLiveMarkets, runCryptoGeminiAnalysis } from './server/api-handler.ts';
+import {
+  fetchLiveMarkets,
+  pushCallSignalMailbox,
+  readCallSignalMailbox,
+  runCryptoGeminiAnalysis,
+} from './server/api-handler.ts';
 import {
   advanceCinemaRoundInState,
   applyVoteToCinemaState,
@@ -14,6 +19,7 @@ import {
   fetchCinemaCatalog,
   healCinemaStateIfNeeded,
   nominateCandidateToCinemaState,
+  probeCinemaAddonStreams,
   resolveCinemaTrailerLive,
   runAutonomousCinemaCuration,
   tickCinemaStateSync,
@@ -78,6 +84,15 @@ interface ServerAccountRecord {
   createdAt: number;
 }
 
+interface AdminAuditLogEntry {
+  id: string;
+  actorId: string;
+  actorHandle: string;
+  action: string;
+  targetUserId?: string;
+  ts: number;
+}
+
 interface CloudDbState {
   brandName: string;
   accounts: ServerAccountRecord[];
@@ -94,6 +109,135 @@ interface CloudDbState {
   watchParties: Record<string, Record<string, unknown>>;
   cinemaState?: CinemaState;
   sessions: Record<string, { userId: string; expiresAt: number }>;
+  adminAuditLogs?: AdminAuditLogEntry[];
+}
+
+const TTL_24H_MS = 24 * 60 * 60 * 1000;
+const ALLOWED_CALL_SIGNAL_TYPES = new Set([
+  'call:invite',
+  'call:ringing',
+  'call:accept',
+  'call:reject',
+  'call:end',
+  'call:offer',
+  'call:answer',
+  'call:ice',
+  'call:media-state',
+]);
+const DANGEROUS_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function stripUnsafeObjectKeys<T>(input: T, depth = 0): T {
+  if (depth > 12 || input === null || typeof input !== 'object') return input;
+  if (Array.isArray(input)) {
+    return input.map((item) => stripUnsafeObjectKeys(item, depth + 1)) as unknown as T;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
+    if (DANGEROUS_PROTO_KEYS.has(k)) continue;
+    out[k] = stripUnsafeObjectKeys(v, depth + 1);
+  }
+  return out as T;
+}
+
+function sanitizeSafeMediaOrUrl(
+  raw: unknown,
+  opts?: { allowDataMedia?: boolean; allowRelativeAssets?: boolean; maxLen?: number }
+): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const maxLen = opts?.maxLen ?? 12_000_000;
+  if (trimmed.length > maxLen) return undefined;
+  if (opts?.allowDataMedia && trimmed === '__vault__') return trimmed;
+  if (opts?.allowRelativeAssets && trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return trimmed;
+  }
+  if (/^data:/i.test(trimmed)) {
+    if (!opts?.allowDataMedia) return undefined;
+    if (
+      /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(trimmed) ||
+      /^data:video\/(mp4|webm|quicktime|x-m4v);base64,/i.test(trimmed) ||
+      /^data:audio\/(mpeg|mp3|wav|ogg|webm|mp4|aac);base64,/i.test(trimmed)
+    ) {
+      return trimmed;
+    }
+    return undefined;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function sanitizePreparedMediaPayload(raw: unknown): Record<string, unknown> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const m = raw as Record<string, unknown>;
+  const kind = m.kind === 'video' ? 'video' : m.kind === 'audio' ? 'audio' : 'image';
+  const dataUrl = sanitizeSafeMediaOrUrl(m.dataUrl, {
+    allowDataMedia: true,
+    allowRelativeAssets: true,
+  });
+  if (!dataUrl) return undefined;
+  const posterUrl = sanitizeSafeMediaOrUrl(m.posterUrl, {
+    allowDataMedia: true,
+    allowRelativeAssets: true,
+  });
+  return {
+    kind,
+    dataUrl,
+    ...(posterUrl ? { posterUrl } : {}),
+    mimeType: String(m.mimeType || (kind === 'video' ? 'video/mp4' : 'image/jpeg')).slice(0, 64),
+    name: String(m.name || 'media').slice(0, 120),
+  };
+}
+
+function sanitizeMusicTrackPayload(raw: unknown): Record<string, unknown> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const t = raw as Record<string, unknown>;
+  const title = String(t.title || '').trim().slice(0, 120);
+  const artist = String(t.artist || '').trim().slice(0, 120);
+  if (!title && !artist) return undefined;
+  const cover = sanitizeSafeMediaOrUrl(t.cover, { allowRelativeAssets: true, maxLen: 2048 }) || '';
+  const previewUrl = sanitizeSafeMediaOrUrl(t.previewUrl, { maxLen: 2048 });
+  return {
+    id: String(t.id || `trk-${Date.now()}`).slice(0, 80),
+    title,
+    artist,
+    cover,
+    ...(previewUrl ? { previewUrl } : {}),
+    durationSec: Math.max(5, Math.min(300, Number(t.durationSec) || 30)),
+    startSec: Math.max(0, Math.min(300, Number(t.startSec) || 0)),
+  };
+}
+
+function isChatParticipant(chat: Record<string, unknown>, userId: string): boolean {
+  if (chat.ownerId === userId || chat.peerId === userId) return true;
+  if (Array.isArray(chat.participantIds) && chat.participantIds.includes(userId)) return true;
+  return false;
+}
+
+function filterChatsForCaller(
+  chats: Array<Record<string, unknown>>,
+  callerId?: string
+): Array<Record<string, unknown>> {
+  return chats.filter((c) => {
+    if (c.isOfficial || c.id === 'thread-official') return true;
+    if (!callerId) return false;
+    return isChatParticipant(c, callerId);
+  });
+}
+
+function detectCsamContentServer(raw: string): boolean {
+  const normalized = String(raw || '').toLowerCase();
+  if (!normalized) return false;
+  return /(\bcsam\b|\bcp\b.{0,12}(porn|child|kid|minor|loli)|\bchild\s*porn|\bpedofil|\bunderage\s*(porn|sex|nude)|\blolicon\b|\bshotacon\b)/i.test(
+    normalized
+  );
 }
 
 const OFFICIAL_PRESETS = [
@@ -301,6 +445,7 @@ function loadDb(): CloudDbState {
         };
       }
     }
+    const nowTs = Date.now();
     const scrubbed: CloudDbState = {
       ...base,
       ...parsed,
@@ -326,7 +471,11 @@ function loadDb(): CloudDbState {
             }))
         : [],
       stories: Array.isArray(parsed.stories)
-        ? parsed.stories.filter((s) => !ghostIds.has(String(s.authorId || '')))
+        ? parsed.stories.filter(
+            (s) =>
+              !ghostIds.has(String(s.authorId || '')) &&
+              nowTs - Number(s.createdAt || nowTs) < TTL_24H_MS
+          )
         : [],
       highlights: Array.isArray(parsed.highlights)
         ? parsed.highlights.filter((h) => !ghostIds.has(String(h.ownerId || '')))
@@ -344,7 +493,11 @@ function loadDb(): CloudDbState {
           })
         : base.chats,
       chatNotes: Array.isArray(parsed.chatNotes)
-        ? parsed.chatNotes.filter((n) => !ghostIds.has(String(n.userId || '')))
+        ? parsed.chatNotes.filter(
+            (n) =>
+              !ghostIds.has(String(n.userId || '')) &&
+              nowTs - Number(n.updatedAt || nowTs) < TTL_24H_MS
+          )
         : [],
       notifications: Array.isArray(parsed.notifications)
         ? parsed.notifications.filter(
@@ -355,6 +508,7 @@ function loadDb(): CloudDbState {
         : [],
       sessions: cleanSessions,
       watchParties: parsed.watchParties || {},
+      adminAuditLogs: Array.isArray(parsed.adminAuditLogs) ? parsed.adminAuditLogs.slice(-200) : [],
     };
     if (ghostIds.size > 0) {
       try {
@@ -369,6 +523,23 @@ function loadDb(): CloudDbState {
   } catch {
     return createInitialDb();
   }
+}
+
+function pruneExpiredEphemeralData(): boolean {
+  const cutoff = Date.now() - TTL_24H_MS;
+  const prevStories = db.stories.length;
+  const prevNotes = db.chatNotes.length;
+  db.stories = db.stories.filter((s) => Number(s.createdAt || 0) >= cutoff);
+  db.chatNotes = db.chatNotes.filter((n) => Number(n.updatedAt || 0) >= cutoff);
+  const changed = db.stories.length !== prevStories || db.chatNotes.length !== prevNotes;
+  if (changed) {
+    try {
+      persistDb();
+    } catch {
+      // non-fatal
+    }
+  }
+  return changed;
 }
 
 let db: CloudDbState = loadDb();
@@ -524,6 +695,20 @@ function requireAuth(req: Request, res: Response, next: NextFunction) {
     res.status(401).json({ error: 'Sessão inválida ou expirada.' });
     return;
   }
+  if (
+    (user.suspended || user.banned) &&
+    !isFounderEmail(user.email) &&
+    !['GET', 'HEAD', 'OPTIONS'].includes(req.method) &&
+    req.path !== '/api/profiles/ack-warning' &&
+    req.path !== '/api/auth/logout'
+  ) {
+    res.status(403).json({
+      error: user.banned
+        ? 'Esta conta foi banida permanentemente.'
+        : 'Sua conta está suspensa e não pode realizar alterações.',
+    });
+    return;
+  }
   if (viaCookie && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
     const requestedWith = req.headers['x-requested-with'];
     const origin = req.headers.origin || '';
@@ -555,11 +740,113 @@ function isFounderOrOfficialCaller(caller: ServerAccountRecord, accounts: Server
 }
 
 function isModeratorOrFounderCaller(caller: ServerAccountRecord, accounts: ServerAccountRecord[]): boolean {
+  if (caller.suspended || caller.banned) return false;
   if (isFounderOrOfficialCaller(caller, accounts)) return true;
-  return caller.role === 'moderator' && !caller.suspended && !caller.banned;
+  return caller.role === 'moderator';
 }
 
-const wss = new WebSocketServer({ noServer: true });
+function recordAdminAuditLog(entry: Omit<AdminAuditLogEntry, 'id' | 'ts'>): void {
+  const list = Array.isArray(db.adminAuditLogs) ? db.adminAuditLogs : [];
+  list.push({
+    ...entry,
+    id: `aud-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+    ts: Date.now(),
+  });
+  db.adminAuditLogs = list.slice(-200);
+}
+
+const rateLimitStore = new Map<string, number[]>();
+
+function createRateLimiter(options: { windowMs: number; max: number; keyPrefix: string }) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const now = Date.now();
+    const ip = getClientIp(req);
+    const key = `${options.keyPrefix}:${ip}`;
+    const prev = (rateLimitStore.get(key) || []).filter((ts) => now - ts < options.windowMs);
+    if (prev.length >= options.max) {
+      const oldest = prev[0] || now;
+      const retryAfterSec = Math.max(1, Math.ceil((options.windowMs - (now - oldest)) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSec));
+      res.status(429).json({
+        error: `Muitas solicitações. Aguarde ${retryAfterSec}s antes de tentar novamente.`,
+      });
+      return;
+    }
+    prev.push(now);
+    if (rateLimitStore.size > 4000) {
+      rateLimitStore.clear();
+    }
+    rateLimitStore.set(key, prev);
+    next();
+  };
+}
+
+const failedAuthLockouts = new Map<string, { count: number; lockedUntil: number }>();
+
+function checkAuthLockout(req: Request, identifier: string): number {
+  const now = Date.now();
+  const key = `${getClientIp(req)}:${identifier.toLowerCase()}`;
+  const entry = failedAuthLockouts.get(key);
+  if (!entry) return 0;
+  if (entry.lockedUntil > now) {
+    return Math.ceil((entry.lockedUntil - now) / 1000);
+  }
+  return 0;
+}
+
+function recordFailedAuthAttempt(req: Request, identifier: string): void {
+  const now = Date.now();
+  const key = `${getClientIp(req)}:${identifier.toLowerCase()}`;
+  const cur = failedAuthLockouts.get(key);
+  const count = (cur?.count || 0) + 1;
+  let lockedUntil = 0;
+  if (count >= 5) {
+    const backoffMs = Math.min(15 * 60_000, 15_000 * 2 ** (count - 5));
+    lockedUntil = now + backoffMs;
+  }
+  if (failedAuthLockouts.size > 2000) {
+    failedAuthLockouts.clear();
+  }
+  failedAuthLockouts.set(key, { count, lockedUntil });
+}
+
+function clearFailedAuthAttempts(req: Request, identifier: string): void {
+  failedAuthLockouts.delete(`${getClientIp(req)}:${identifier.toLowerCase()}`);
+}
+
+const supabaseTokenVerifyCache = new Map<string, { userId: string; exp: number }>();
+
+async function resolveCallerOrSupabase(req: Request): Promise<ServerAccountRecord | { id: string; isExternalSupabase: true } | null> {
+  const { user } = getRequestAuth(req);
+  if (user) return user;
+  const authHeader = req.headers.authorization || '';
+  if (!authHeader.startsWith('Bearer ')) return null;
+  const rawToken = authHeader.slice(7).trim();
+  if (!rawToken || !SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) return null;
+  const cached = supabaseTokenVerifyCache.get(rawToken);
+  if (cached && cached.exp > Date.now()) {
+    return db.accounts.find((a) => a.id === cached.userId) ?? { id: cached.userId, isExternalSupabase: true };
+  }
+  try {
+    const sbRes = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+      headers: {
+        apikey: SUPABASE_PUBLISHABLE_KEY,
+        Authorization: `Bearer ${rawToken}`,
+      },
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!sbRes.ok) return null;
+    const sbUser = (await sbRes.json()) as { id?: string };
+    if (!sbUser?.id) return null;
+    if (supabaseTokenVerifyCache.size > 1000) supabaseTokenVerifyCache.clear();
+    supabaseTokenVerifyCache.set(rawToken, { userId: sbUser.id, exp: Date.now() + 60_000 });
+    return db.accounts.find((a) => a.id === sbUser.id) ?? { id: sbUser.id, isExternalSupabase: true };
+  } catch {
+    return null;
+  }
+}
+
+const wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
 
 function broadcastWs(payload: Record<string, unknown>) {
   const msg = JSON.stringify(payload);
@@ -573,7 +860,33 @@ function broadcastWs(payload: Record<string, unknown>) {
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+
+  // Security Headers Middleware (XSS, MIME sniffing, referrer & clickjacking protection compatible with AI Studio iframe)
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'geolocation=(), payment=(), usb=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    res.setHeader(
+      'Content-Security-Policy',
+      "base-uri 'self'; object-src 'none'; frame-ancestors 'self' https://aistudio.google.com https://*.google.com https://*.googleusercontent.com *;"
+    );
+    next();
+  });
+
   app.use(express.json({ limit: '16mb' }));
+  app.use((req, _res, next) => {
+    if (req.body && typeof req.body === 'object') {
+      req.body = stripUnsafeObjectKeys(req.body);
+    }
+    next();
+  });
+
+  const authRateLimit = createRateLimiter({ windowMs: 60_000, max: 20, keyPrefix: 'auth' });
+  const adminRateLimit = createRateLimiter({ windowMs: 60_000, max: 40, keyPrefix: 'admin' });
+  const callSignalRateLimit = createRateLimiter({ windowMs: 10_000, max: 60, keyPrefix: 'calls' });
+  const publicApiRateLimit = createRateLimiter({ windowMs: 60_000, max: 120, keyPrefix: 'pub' });
 
   app.get('/api/health', (_req, res) => {
     res.json({
@@ -596,6 +909,13 @@ async function startServer() {
       state,
       error,
     }).replace(/</g, '\\u003c');
+
+    const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    const safeHost = /^[a-z0-9.-]+(:\d{1,5})?$/i.test(rawHost) ? rawHost : '';
+    const rawProto = String(req.headers['x-forwarded-proto'] || (req.secure ? 'https' : 'http')).split(',')[0].trim().toLowerCase();
+    const safeProto = rawProto === 'http' || rawProto === 'https' ? rawProto : 'https';
+    const targetOrigin = safeHost ? `${safeProto}://${safeHost}` : '';
+    const targetOriginJson = JSON.stringify(targetOrigin).replace(/</g, '\\u003c');
 
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.send(`<!doctype html>
@@ -621,7 +941,8 @@ async function startServer() {
   <script>
     try {
       if (window.opener && !window.opener.closed) {
-        window.opener.postMessage(${payloadJson}, '*');
+        var dest = ${targetOriginJson} || window.location.origin;
+        window.opener.postMessage(${payloadJson}, dest);
       }
     } catch (e) {}
     setTimeout(function(){ try { window.close(); } catch (e) {} }, 350);
@@ -633,7 +954,7 @@ async function startServer() {
   app.get('/api/oauth/spotify/callback/', handleSpotifyOAuthCallback);
 
   // Live Crypto Markets (CoinGecko + CoinCap + DexScreener memecoins & real-time search)
-  app.get('/api/crypto/markets', async (req, res) => {
+  app.get('/api/crypto/markets', publicApiRateLimit, async (req, res) => {
     const mode = typeof req.query.mode === 'string' ? req.query.mode : 'all';
     const q = typeof req.query.q === 'string' ? req.query.q : '';
     try {
@@ -645,8 +966,8 @@ async function startServer() {
     }
   });
 
-  // Server-side Gemini AI Crypto Filter & Probabilities
-  app.post('/api/crypto/ai-analyze', async (req, res) => {
+  // Server-side Gemini AI Crypto Filter & Probabilities (with key-free quant fallback)
+  app.post('/api/crypto/ai-analyze', publicApiRateLimit, async (req, res) => {
     const result = await runCryptoGeminiAnalysis((req.body || {}) as {
       action?: string;
       category?: string;
@@ -658,6 +979,91 @@ async function startServer() {
       return;
     }
     res.json(result.data);
+  });
+
+  // Bidirectional WebRTC HTTP signaling mailbox (authenticated & validated for PC <-> Mobile calls)
+  app.post('/api/calls/signal', callSignalRateLimit, async (req, res) => {
+    const caller = await resolveCallerOrSupabase(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Sessão inválida para sinalização de chamadas.' });
+      return;
+    }
+    if (!('isExternalSupabase' in caller) && (caller.suspended || caller.banned)) {
+      res.status(403).json({ error: 'Conta suspensa.' });
+      return;
+    }
+    const body = (req.body || {}) as { signal?: Record<string, unknown> } & Record<string, unknown>;
+    const rawSignal = (body.signal || body) as Record<string, unknown>;
+    if (
+      !rawSignal ||
+      typeof rawSignal !== 'object' ||
+      typeof rawSignal.type !== 'string' ||
+      !ALLOWED_CALL_SIGNAL_TYPES.has(rawSignal.type)
+    ) {
+      res.status(400).json({ error: 'Tipo de sinal de chamada inválido.' });
+      return;
+    }
+    const callId = String(rawSignal.callId || '').trim().slice(0, 96);
+    const toId = String(rawSignal.toId || '').trim().slice(0, 96);
+    const toUserId = String(rawSignal.toUserId || toId || '').trim().slice(0, 96);
+    if (!callId || !toId) {
+      res.status(400).json({ error: 'Identificadores da chamada inválidos.' });
+      return;
+    }
+    const sanitizedSignal: Record<string, unknown> = {
+      signalId:
+        typeof rawSignal.signalId === 'string'
+          ? rawSignal.signalId.slice(0, 96)
+          : `sig-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      type: rawSignal.type,
+      callId,
+      fromId: caller.id,
+      ...(typeof rawSignal.fromName === 'string' ? { fromName: rawSignal.fromName.slice(0, 80) } : {}),
+      ...(typeof rawSignal.fromHandle === 'string' ? { fromHandle: rawSignal.fromHandle.slice(0, 60) } : {}),
+      ...(sanitizeSafeMediaOrUrl(rawSignal.fromAvatar, { allowDataMedia: true, allowRelativeAssets: true, maxLen: 200_000 })
+        ? { fromAvatar: rawSignal.fromAvatar }
+        : {}),
+      toId,
+      toUserId,
+      video: Boolean(rawSignal.video),
+      ...(typeof rawSignal.chatId === 'string' ? { chatId: rawSignal.chatId.slice(0, 96) } : {}),
+      ...(typeof rawSignal.reason === 'string' ? { reason: rawSignal.reason.slice(0, 80) } : {}),
+      ...(rawSignal.sdp && typeof rawSignal.sdp === 'object' ? { sdp: rawSignal.sdp } : {}),
+      ...(rawSignal.candidate && typeof rawSignal.candidate === 'object' ? { candidate: rawSignal.candidate } : {}),
+      ...(typeof rawSignal.camOn === 'boolean' ? { camOn: rawSignal.camOn } : {}),
+      ...(typeof rawSignal.screenSharing === 'boolean' ? { screenSharing: rawSignal.screenSharing } : {}),
+      ...(typeof rawSignal.muted === 'boolean' ? { muted: rawSignal.muted } : {}),
+      ts: Date.now(),
+    };
+
+    const entry = pushCallSignalMailbox(sanitizedSignal);
+    broadcastWs({ type: 'call_signal', signal: sanitizedSignal });
+    res.json({ ok: true, id: entry.id, ts: entry.ts });
+  });
+
+  app.get('/api/calls/signal', callSignalRateLimit, async (req, res) => {
+    const caller = await resolveCallerOrSupabase(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Sessão inválida.' });
+      return;
+    }
+    const requestedUserId = typeof req.query.userId === 'string' ? req.query.userId.trim() : undefined;
+    const callId = typeof req.query.callId === 'string' ? req.query.callId.trim() : undefined;
+    if (requestedUserId && requestedUserId !== caller.id) {
+      res.status(403).json({ error: 'Sem permissão para ler chamadas de outro usuário.' });
+      return;
+    }
+    const since = Number(req.query.since || 0) || 0;
+    const rawSignals = readCallSignalMailbox({
+      userId: callId ? undefined : caller.id,
+      callId,
+      since,
+    });
+    const signals = rawSignals.filter((item) => {
+      const s = item.signal;
+      return s.toId === caller.id || s.toUserId === caller.id || s.fromId === caller.id;
+    });
+    res.json({ signals, now: Date.now() });
   });
 
   // Autonomous FREE Gemini AI Cinema (Posters, Live Trailers, Timed Voting & Auto-Screening)
@@ -766,7 +1172,11 @@ async function startServer() {
     const query = typeof req.query.q === 'string' ? req.query.q : '';
     const rawCat = typeof req.query.category === 'string' ? req.query.category : 'all';
     const category: 'all' | 'Grátis' | CinemaCategory =
-      rawCat === 'Filme' || rawCat === 'Série' || rawCat === 'Anime' || rawCat === 'Grátis'
+      rawCat === 'Filme' ||
+      rawCat === 'Série' ||
+      rawCat === 'Anime' ||
+      rawCat === 'Ao Vivo' ||
+      rawCat === 'Grátis'
         ? rawCat
         : 'all';
     const cursor = typeof req.query.cursor === 'string' ? req.query.cursor : undefined;
@@ -779,8 +1189,10 @@ async function startServer() {
   app.post('/api/cinema/resolve-trailer', async (req, res) => {
     const body = (req.body || {}) as {
       title?: string;
+      originalTitle?: string;
       category?: CinemaCategory;
       existingYoutubeId?: string;
+      existingImdbId?: string;
       preferDubbed?: boolean;
       mode?: 'trailer' | 'full';
       forceReplace?: boolean;
@@ -792,8 +1204,13 @@ async function startServer() {
     }
     const resolved = await resolveCinemaTrailerLive({
       title,
+      originalTitle: body.originalTitle,
       category: body.category,
       existingYoutubeId: body.existingYoutubeId,
+      existingImdbId: body.existingImdbId,
+      existingTmdbId: typeof (body as { existingTmdbId?: unknown }).existingTmdbId === 'string'
+        ? String((body as { existingTmdbId?: unknown }).existingTmdbId)
+        : undefined,
       preferDubbed: body.preferDubbed !== false,
       mode: body.mode === 'full' ? 'full' : 'trailer',
       forceReplace: Boolean(body.forceReplace),
@@ -801,7 +1218,23 @@ async function startServer() {
     res.json(resolved);
   });
 
-  app.post('/api/cinema/nominate', async (req, res) => {
+  app.get('/api/cinema/probe-streams', publicApiRateLimit, async (req, res) => {
+    const imdbId = typeof req.query.imdbId === 'string' ? req.query.imdbId.trim() : '';
+    const tmdbId = typeof req.query.tmdbId === 'string' ? req.query.tmdbId.trim() : '';
+    const rawCat = typeof req.query.category === 'string' ? req.query.category : 'Filme';
+    const category: CinemaCategory =
+      rawCat === 'Série' || rawCat === 'Anime' ? rawCat : 'Filme';
+    const season = Number(req.query.season || 1) || 1;
+    const episode = Number(req.query.episode || 1) || 1;
+    if (!/^tt\d{5,12}$/i.test(imdbId) && !/^\d{1,12}$/.test(tmdbId)) {
+      res.status(400).json({ error: 'ID de mídia inválido.', imdbId: '', tmdbId: null, recommendedId: null, streams: [] });
+      return;
+    }
+    const probed = await probeCinemaAddonStreams({ imdbId, tmdbId, category, season, episode });
+    res.json(probed);
+  });
+
+  app.post('/api/cinema/nominate', publicApiRateLimit, async (req, res) => {
     const { user: caller } = getRequestAuth(req);
     const body = (req.body || {}) as {
       candidate?: Partial<CinemaCandidate>;
@@ -827,8 +1260,9 @@ async function startServer() {
     res.json({ state: nextState, candidate });
   });
 
-  // Bootstrap full synced state
+  // Bootstrap full synced state (strictly privacy-filtered by authenticated caller + 24h TTL pruned)
   app.get('/api/bootstrap', (req, res) => {
+    pruneExpiredEphemeralData();
     const { user: caller } = getRequestAuth(req);
     const canSeeModeration = Boolean(caller && isFounderOrOfficialCaller(caller, db.accounts));
     const accountsRaw = db.accounts.map((a) =>
@@ -882,18 +1316,28 @@ async function startServer() {
       };
     });
 
+    const visibleChats = filterChatsForCaller(db.chats, caller?.id);
+    const visibleNotifications = caller
+      ? db.notifications.filter(
+          (n) =>
+            n.recipientId === caller.id ||
+            n.actorId === caller.id ||
+            (canSeeModeration && !n.recipientId)
+        )
+      : [];
+
     res.json({
       brandName: db.brandName,
       accounts,
       posts,
       stories: db.stories,
       highlights: db.highlights,
-      chats: db.chats,
+      chats: visibleChats,
       chatNotes: db.chatNotes,
       reports: canSeeModeration ? db.reports : [],
       requests: db.requests,
       officialAnnouncements: db.officialAnnouncements,
-      notifications: caller ? db.notifications : [],
+      notifications: visibleNotifications,
       sentinelaAlerts: canSeeModeration ? db.sentinelaAlerts : [],
     });
   });
@@ -908,8 +1352,8 @@ async function startServer() {
     res.json({ user: sanitizeAccountForClient(user, { includePrivate: true }), token });
   });
 
-  // Auth: Register or Login with Email + Password (with Founder lock for vandalizmu@gmail.com)
-  app.post('/api/auth/register', async (req, res) => {
+  // Auth: Register or Login with Email + Password (with Founder lock + rate-limit + lockout)
+  app.post('/api/auth/register', authRateLimit, async (req, res) => {
     const { name, handle, email, password } = req.body as {
       name?: string;
       handle?: string;
@@ -921,6 +1365,11 @@ async function startServer() {
     const cleanPass = (password || '').trim();
     if (!cleanEmail || !cleanEmail.includes('@')) {
       res.status(400).json({ error: 'Informe um e-mail válido.' });
+      return;
+    }
+    const lockSec = checkAuthLockout(req, cleanEmail);
+    if (lockSec > 0) {
+      res.status(429).json({ error: `Muitas tentativas inválidas. Aguarde ${lockSec}s.` });
       return;
     }
     if (cleanPass.length < 6) {
@@ -937,9 +1386,14 @@ async function startServer() {
     // Check if account already exists by email
     const existingByEmail = db.accounts.find((a) => !a.isOfficial && a.email.toLowerCase() === cleanEmail);
     if (existingByEmail) {
+      if (existingByEmail.banned && !isFounderEmail(existingByEmail.email)) {
+        res.status(403).json({ error: existingByEmail.suspendedReason || 'Esta conta foi banida permanentemente.' });
+        return;
+      }
       if (existingByEmail.passwordHash) {
         const ok = await verifyPassword(cleanPass, existingByEmail.passwordHash);
         if (!ok) {
+          recordFailedAuthAttempt(req, cleanEmail);
           res.status(401).json({
             error: 'Este e-mail já está cadastrado. Use Entrar ou clique em "Esqueceu a senha?".',
             code: 'EMAIL_EXISTS',
@@ -949,6 +1403,7 @@ async function startServer() {
       } else {
         existingByEmail.passwordHash = await hashPassword(cleanPass);
       }
+      clearFailedAuthAttempts(req, cleanEmail);
       existingByEmail.lastSessionIp = getClientIp(req);
       const updated = enforceAccountInvariant(existingByEmail);
       db.accounts = db.accounts.map((a) => (a.id === updated.id ? updated : a));
@@ -971,7 +1426,7 @@ async function startServer() {
     const passwordHash = await hashPassword(cleanPass);
     const created = enforceAccountInvariant({
       id: `usr-${crypto.randomUUID().slice(0, 12)}`,
-      name: (name || '').trim() || (founder ? 'Fundador SYNQ' : cleanEmail.split('@')[0]),
+      name: ((name || '').trim() || (founder ? 'Fundador SYNQ' : cleanEmail.split('@')[0])).slice(0, 60),
       handle: normHandle,
       email: cleanEmail,
       passwordHash,
@@ -1002,12 +1457,18 @@ async function startServer() {
     res.json({ user: sanitizeAccountForClient(created, { includePrivate: true }), token });
   });
 
-  app.post('/api/auth/login', async (req, res) => {
+  app.post('/api/auth/login', authRateLimit, async (req, res) => {
     const { identifier, password } = req.body as { identifier?: string; password?: string };
     const rawId = (identifier || '').trim().toLowerCase();
     const cleanPass = (password || '').trim();
     if (!rawId || !cleanPass) {
       res.status(400).json({ error: 'Informe seu e-mail (ou @usuário) e senha.' });
+      return;
+    }
+
+    const lockSec = checkAuthLockout(req, rawId);
+    if (lockSec > 0) {
+      res.status(429).json({ error: `Muitas tentativas incorretas. Aguarde ${lockSec}s.` });
       return;
     }
 
@@ -1019,6 +1480,7 @@ async function startServer() {
     );
 
     if (!target) {
+      recordFailedAuthAttempt(req, rawId);
       res.status(401).json({
         error: 'Conta não encontrada. Se for seu primeiro acesso neste servidor, clique em "Criar Conta".',
         code: 'ACCOUNT_NOT_FOUND',
@@ -1029,6 +1491,7 @@ async function startServer() {
     if (target.passwordHash) {
       const ok = await verifyPassword(cleanPass, target.passwordHash);
       if (!ok) {
+        recordFailedAuthAttempt(req, rawId);
         res.status(401).json({ error: 'Senha incorreta.', code: 'INVALID_PASSWORD' });
         return;
       }
@@ -1036,6 +1499,7 @@ async function startServer() {
       target.passwordHash = await hashPassword(cleanPass);
     }
 
+    clearFailedAuthAttempts(req, rawId);
     target.lastSessionIp = getClientIp(req);
     const updated = enforceAccountInvariant(target);
     db.accounts = db.accounts.map((a) => (a.id === updated.id ? updated : a));
@@ -1047,7 +1511,7 @@ async function startServer() {
   });
 
   // Bridge verified Supabase Auth session to Express cloud session
-  app.post('/api/auth/supabase-bridge', async (req, res) => {
+  app.post('/api/auth/supabase-bridge', authRateLimit, async (req, res) => {
     const { accessToken, password, name, handle } = req.body as {
       accessToken?: string;
       password?: string;
@@ -1256,7 +1720,7 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // Update profile (owner/self only; Founder invariant enforced)
+  // Update profile (owner/self only; strict field allowlist — prevents privilege escalation)
   app.put('/api/profiles/:id', requireAuth, (req, res) => {
     const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
     const targetId = String(req.params.id);
@@ -1266,27 +1730,86 @@ async function startServer() {
       return;
     }
 
-    const patch = (req.body || {}) as Partial<ServerAccountRecord>;
+    const rawPatch = (req.body || {}) as Partial<ServerAccountRecord>;
     let updated: ServerAccountRecord | null = null;
     db.accounts = db.accounts.map((a) => {
       if (a.id !== targetId) return a;
-      const candidateHandle = patch.handle ? normalizeHandle(patch.handle) : a.handle;
+      const candidateHandle =
+        typeof rawPatch.handle === 'string' && rawPatch.handle.trim()
+          ? normalizeHandle(rawPatch.handle)
+          : a.handle;
       const safeHandle = !a.isOfficial && candidateHandle.startsWith('@synq.') ? a.handle : candidateHandle;
       const nextEmail = isFounderEmail(a.email)
         ? FOUNDER_EMAIL
-        : patch.email !== undefined && isFounderEmail(patch.email)
-          ? a.email
-          : (patch.email ?? a.email);
+        : typeof rawPatch.email === 'string' && !isFounderEmail(rawPatch.email)
+          ? rawPatch.email.trim().toLowerCase().slice(0, 120)
+          : a.email;
+      const safeAvatar =
+        rawPatch.avatar === ''
+          ? undefined
+          : sanitizeSafeMediaOrUrl(rawPatch.avatar, {
+              allowDataMedia: true,
+              allowRelativeAssets: true,
+            }) ?? a.avatar;
+      const safeBanner =
+        rawPatch.banner === ''
+          ? ''
+          : sanitizeSafeMediaOrUrl(rawPatch.banner, {
+              allowDataMedia: true,
+              allowRelativeAssets: true,
+            }) ?? a.banner;
+      const safeLink =
+        rawPatch.link === ''
+          ? ''
+          : typeof rawPatch.link === 'string'
+            ? sanitizeSafeMediaOrUrl(
+                /^https?:\/\//i.test(rawPatch.link.trim()) ? rawPatch.link.trim() : `https://${rawPatch.link.trim()}`,
+                { maxLen: 500 }
+              ) ?? a.link
+            : a.link;
+      const safeName =
+        typeof rawPatch.name === 'string' && rawPatch.name.trim()
+          ? rawPatch.name.trim().slice(0, 60)
+          : a.name;
+      const safeBio =
+        typeof rawPatch.bio === 'string' ? rawPatch.bio.slice(0, 320) : a.bio;
+      const safeSettings =
+        rawPatch.settings && typeof rawPatch.settings === 'object'
+          ? { ...(a.settings || {}), ...(rawPatch.settings as Record<string, unknown>) }
+          : a.settings;
+
       const merged = enforceAccountInvariant({
         ...a,
-        ...patch,
-        id: a.id,
-        passwordHash: a.passwordHash,
+        name: safeName,
         handle: a.isOfficial ? a.handle : safeHandle,
         email: nextEmail,
+        bio: safeBio,
+        link: safeLink,
+        avatar: safeAvatar,
+        banner: safeBanner,
+        statusBubble:
+          rawPatch.statusBubble && typeof rawPatch.statusBubble === 'object'
+            ? rawPatch.statusBubble
+            : a.statusBubble,
+        bioSong: rawPatch.bioSong !== undefined ? rawPatch.bioSong : a.bioSong,
+        spotifyActivity:
+          rawPatch.spotifyActivity !== undefined ? rawPatch.spotifyActivity : a.spotifyActivity,
+        connections: Array.isArray(rawPatch.connections) ? rawPatch.connections : a.connections,
+        settings: safeSettings,
+        // Never allow client self-patching of privileged fields
+        id: a.id,
+        passwordHash: a.passwordHash,
         role: a.role,
         badgeTier: a.badgeTier,
         verified: a.verified,
+        isFounder: a.isFounder,
+        isOfficial: a.isOfficial,
+        authorizedUserIds: a.authorizedUserIds,
+        suspended: a.suspended,
+        banned: a.banned,
+        suspendedReason: a.suspendedReason,
+        warningMessage: a.warningMessage,
+        warningAt: a.warningAt,
       });
       updated = merged;
       return merged;
@@ -1390,10 +1913,24 @@ async function startServer() {
   // Posts, Likes, Saves, Comments
   app.post('/api/posts', requireAuth, (req, res) => {
     const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
-    const body = req.body as Record<string, unknown>;
+    const body = (req.body || {}) as Record<string, unknown>;
+    const cleanId =
+      typeof body.id === 'string' && /^post-[a-zA-Z0-9_-]{4,64}$/.test(body.id)
+        ? body.id
+        : `post-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+    const safeKind = body.kind === 'reel' ? 'reel' : body.kind === 'photo' ? 'photo' : 'note';
+    const safeMedia = sanitizePreparedMediaPayload(body.media);
+    const safeMusic = sanitizeMusicTrackPayload(body.music);
+    const safeTags = Array.isArray(body.tags)
+      ? body.tags.map((t) => String(t).trim().slice(0, 40)).filter(Boolean).slice(0, 12)
+      : [];
     const post = {
-      ...body,
-      id: typeof body.id === 'string' ? body.id : `post-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      id: cleanId,
+      kind: safeKind,
+      caption: String(body.caption || '').slice(0, 2200),
+      ...(safeMedia ? { media: safeMedia } : {}),
+      ...(safeMusic ? { music: safeMusic } : {}),
+      tags: safeTags,
       authorId: authUser.id,
       authorName: authUser.name,
       authorHandle: authUser.handle,
@@ -1407,7 +1944,7 @@ async function startServer() {
       comments: [],
       createdAt: Date.now(),
     };
-    db.posts = [post, ...db.posts];
+    db.posts = [post, ...db.posts.filter((p) => p.id !== post.id)];
     persistDb();
     broadcastWs({ type: 'sync_state', scope: 'posts' });
     res.json({ post, posts: db.posts });
@@ -1552,13 +2089,26 @@ async function startServer() {
     res.json({ posts: db.posts });
   });
 
-  // Stories & Highlights
+  // Stories & Highlights (Stories auto-expire after 24h; Highlights stay permanent with owner checks)
   app.post('/api/stories', requireAuth, (req, res) => {
+    pruneExpiredEphemeralData();
     const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
-    const body = req.body as Record<string, unknown>;
+    const body = (req.body || {}) as Record<string, unknown>;
+    const safeMedia = sanitizePreparedMediaPayload(body.media);
+    if (!safeMedia) {
+      res.status(400).json({ error: 'Mídia de story inválida.' });
+      return;
+    }
+    const safeMusic = sanitizeMusicTrackPayload(body.music);
+    const storyId =
+      typeof body.id === 'string' && /^story-[a-zA-Z0-9_-]{4,64}$/.test(body.id)
+        ? body.id
+        : `story-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
     const story = {
-      ...body,
-      id: typeof body.id === 'string' ? body.id : `story-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      id: storyId,
+      caption: String(body.caption || '').slice(0, 500),
+      media: safeMedia,
+      ...(safeMusic ? { music: safeMusic } : {}),
       authorId: authUser.id,
       authorName: authUser.name,
       authorHandle: authUser.handle,
@@ -1568,7 +2118,7 @@ async function startServer() {
       createdAt: Date.now(),
       viewedByIds: [],
     };
-    db.stories = [story, ...db.stories];
+    db.stories = [story, ...db.stories.filter((s) => s.id !== storyId)];
     persistDb();
     broadcastWs({ type: 'sync_state', scope: 'stories' });
     res.json({ story, stories: db.stories });
@@ -1591,7 +2141,7 @@ async function startServer() {
     const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
     const storyId = String(req.params.id);
     const target = db.stories.find((s) => s.id === storyId);
-    if (target && target.authorId !== authUser.id && !isFounderEmail(authUser.email) && authUser.role !== 'moderator' && !authUser.isOfficial) {
+    if (target && target.authorId !== authUser.id && !isModeratorOrFounderCaller(authUser, db.accounts)) {
       res.status(403).json({ error: 'Sem permissão.' });
       return;
     }
@@ -1602,46 +2152,133 @@ async function startServer() {
   });
 
   app.post('/api/highlights', requireAuth, (req, res) => {
-    const body = req.body as Record<string, unknown>;
-    db.highlights = [body, ...db.highlights];
+    const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
+    const body = (req.body || {}) as Record<string, unknown>;
+    const hlId =
+      typeof body.id === 'string' && /^hl-[a-zA-Z0-9_-]{4,64}$/.test(body.id)
+        ? body.id
+        : `hl-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+    const rawItems = Array.isArray(body.items) ? (body.items as Array<Record<string, unknown>>) : [];
+    const safeItems = rawItems
+      .map((item) => {
+        const safeMedia = sanitizePreparedMediaPayload(item.media);
+        if (!safeMedia) return null;
+        return {
+          id: String(item.id || `hl-item-${Date.now()}`).slice(0, 80),
+          authorId: authUser.id,
+          authorName: authUser.name,
+          authorHandle: authUser.handle,
+          authorAvatar: authUser.avatar,
+          authorVerified: Boolean(authUser.verified || authUser.isOfficial),
+          authorBadgeTier: authUser.badgeTier,
+          caption: String(item.caption || '').slice(0, 500),
+          media: safeMedia,
+          createdAt: Number(item.createdAt) || Date.now(),
+          viewedByIds: [],
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+    const safeCover =
+      sanitizeSafeMediaOrUrl(body.coverUrl, { allowDataMedia: true, allowRelativeAssets: true }) ||
+      safeItems[0]?.media.posterUrl ||
+      safeItems[0]?.media.dataUrl ||
+      '';
+    const created = {
+      id: hlId,
+      ownerId: authUser.id,
+      title: String(body.title || 'Destaque').trim().slice(0, 50) || 'Destaque',
+      coverUrl: safeCover,
+      items: safeItems,
+    };
+    db.highlights = [created, ...db.highlights.filter((h) => h.id !== hlId)];
     persistDb();
     broadcastWs({ type: 'sync_state', scope: 'highlights' });
     res.json({ highlights: db.highlights });
   });
 
   app.delete('/api/highlights/:id', requireAuth, (req, res) => {
+    const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
     const id = String(req.params.id);
+    const target = db.highlights.find((h) => h.id === id);
+    if (target && target.ownerId !== authUser.id && !isModeratorOrFounderCaller(authUser, db.accounts)) {
+      res.status(403).json({ error: 'Sem permissão para excluir este destaque.' });
+      return;
+    }
     db.highlights = db.highlights.filter((h) => h.id !== id);
     persistDb();
     broadcastWs({ type: 'sync_state', scope: 'highlights' });
     res.json({ highlights: db.highlights });
   });
 
-  // Chats, Messages & Notes (Realtime via WS)
+  // Chats, Messages & Notes (Realtime via WS, strict participant authorization & cross-device sync)
   app.post('/api/chats/dm', requireAuth, (req, res) => {
     const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
-    const peerId = String(req.body?.peerId || '');
-    const requestedChatId = typeof req.body?.chatId === 'string' && req.body.chatId.trim() ? req.body.chatId.trim() : '';
-    const peer = db.accounts.find((a) => a.id === peerId);
+    const peerId = String(req.body?.peerId || '').trim();
+    if (!peerId) {
+      res.status(400).json({ error: 'Destinatário obrigatório.' });
+      return;
+    }
+    const requestedChatId =
+      typeof req.body?.chatId === 'string' && req.body.chatId.trim() ? req.body.chatId.trim() : '';
+    const peerSnapshot =
+      req.body?.peer && typeof req.body.peer === 'object'
+        ? (req.body.peer as { name?: string; handle?: string; avatar?: string })
+        : undefined;
+
+    let peer = db.accounts.find((a) => a.id === peerId);
+    if (!peer && peerSnapshot && !isOfficialId(peerId)) {
+      const safeHandle = normalizeHandle(String(peerSnapshot.handle || 'user'));
+      peer = enforceAccountInvariant({
+        id: peerId,
+        name: String(peerSnapshot.name || safeHandle.slice(1)).slice(0, 60),
+        handle: safeHandle.startsWith('@synq.') ? `@u_${peerId.slice(0, 6)}` : safeHandle,
+        email: '',
+        avatar: sanitizeSafeMediaOrUrl(peerSnapshot.avatar, {
+          allowDataMedia: true,
+          allowRelativeAssets: true,
+        }),
+        banner: '',
+        bio: '',
+        statusBubble: { emoji: '🌑', text: '' },
+        link: '',
+        spotifyActivity: EMPTY_SPOTIFY_ACTIVITY,
+        connections: DEFAULT_CONNECTIONS,
+        badges: [],
+        followersList: [],
+        followingList: [],
+        role: 'user',
+        badgeTier: 'none',
+        verified: false,
+        settings: {},
+        createdAt: Date.now(),
+      });
+    }
     if (!peer) {
       res.status(404).json({ error: 'Usuário não encontrado.' });
       return;
     }
+    if (peer.suspended || peer.banned) {
+      res.status(403).json({ error: 'Esta conta não pode receber mensagens no momento.' });
+      return;
+    }
+
     const existing = db.chats.find(
       (c) =>
-        (requestedChatId && c.id === requestedChatId) ||
+        (requestedChatId && c.id === requestedChatId && isChatParticipant(c, authUser.id)) ||
         (!c.isGroup &&
+          !c.isOfficial &&
           Array.isArray(c.participantIds) &&
           c.participantIds.includes(authUser.id) &&
           c.participantIds.includes(peerId))
     );
     if (existing) {
-      res.json({ thread: existing, chats: db.chats });
+      res.json({ thread: existing, chats: filterChatsForCaller(db.chats, authUser.id) });
       return;
     }
     const sorted = [authUser.id, peer.id].sort();
     const created = {
-      id: requestedChatId || `dm-${sorted[0]}-${sorted[1]}`,
+      id: requestedChatId && requestedChatId.startsWith('dm-') ? requestedChatId : `dm-${sorted[0]}-${sorted[1]}`,
       isGroup: false,
       ownerId: authUser.id,
       participantIds: sorted,
@@ -1656,15 +2293,17 @@ async function startServer() {
     db.chats = [...db.chats, created];
     persistDb();
     broadcastWs({ type: 'sync_state', scope: 'chats' });
-    res.json({ thread: created, chats: db.chats });
+    res.json({ thread: created, chats: filterChatsForCaller(db.chats, authUser.id) });
   });
 
   app.post('/api/chats/group', requireAuth, (req, res) => {
     const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
-    const title = String(req.body?.title || '').trim() || 'Grupo Watch Party';
-    const memberIds = Array.isArray(req.body?.memberIds) ? (req.body.memberIds as string[]) : [];
+    const title = String(req.body?.title || '').trim().slice(0, 60) || 'Grupo Watch Party';
+    const memberIds = Array.isArray(req.body?.memberIds)
+      ? (req.body.memberIds as unknown[]).map((id) => String(id).trim()).filter(Boolean).slice(0, 50)
+      : [];
     const groupId =
-      typeof req.body?.id === 'string' && req.body.id.trim()
+      typeof req.body?.id === 'string' && /^grp-[a-zA-Z0-9_-]{4,64}$/.test(req.body.id.trim())
         ? req.body.id.trim()
         : `grp-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
     const participants = Array.from(new Set([authUser.id, ...memberIds]));
@@ -1683,19 +2322,71 @@ async function startServer() {
     db.chats = [...db.chats, created];
     persistDb();
     broadcastWs({ type: 'sync_state', scope: 'chats' });
-    res.json({ thread: created, chats: db.chats });
+    res.json({ thread: created, chats: filterChatsForCaller(db.chats, authUser.id) });
   });
 
   app.post('/api/chats/:id/messages', requireAuth, (req, res) => {
     const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
     const chatId = String(req.params.id);
     const { id, text, media } = req.body as { id?: string; text?: string; media?: unknown };
+    const cleanText = String(text || '').slice(0, 4000);
+    const safeMedia = sanitizePreparedMediaPayload(media);
+    if (!cleanText.trim() && !safeMedia) {
+      res.status(400).json({ error: 'Mensagem vazia.' });
+      return;
+    }
+
+    let targetChat = db.chats.find((c) => c.id === chatId);
+    if (!targetChat && chatId.startsWith('dm-')) {
+      const dmBody = chatId.slice(3);
+      const possibleOther = db.accounts.find(
+        (a) =>
+          a.id !== authUser.id &&
+          !a.isOfficial &&
+          (chatId === `dm-${[authUser.id, a.id].sort().join('-')}` || dmBody.includes(a.id))
+      );
+      if (possibleOther) {
+        const sorted = [authUser.id, possibleOther.id].sort();
+        targetChat = {
+          id: chatId,
+          isGroup: false,
+          ownerId: authUser.id,
+          participantIds: sorted,
+          peerId: possibleOther.id,
+          peerName: possibleOther.name,
+          peerHandle: possibleOther.handle,
+          peerAvatar: possibleOther.avatar,
+          statusText: 'Mensagem Direta',
+          unread: 0,
+          messages: [],
+        };
+        db.chats = [...db.chats, targetChat];
+      }
+    }
+
+    if (!targetChat) {
+      res.status(404).json({ error: 'Conversa não encontrada.' });
+      return;
+    }
+    if (targetChat.isOfficial || targetChat.id === 'thread-official') {
+      if (!authUser.isOfficial && !isFounderEmail(authUser.email)) {
+        res.status(403).json({ error: 'Apenas o Fundador ou contas oficiais publicam neste canal.' });
+        return;
+      }
+    } else if (!isChatParticipant(targetChat, authUser.id)) {
+      res.status(403).json({ error: 'Você não participa desta conversa.' });
+      return;
+    }
+
     const msg = {
-      id: typeof id === 'string' && id.trim() ? id.trim() : `msg-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      id:
+        typeof id === 'string' && /^msg-[a-zA-Z0-9_-]{4,64}$/.test(id.trim())
+          ? id.trim()
+          : `msg-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
       senderId: authUser.id,
       senderName: authUser.name,
-      text: String(text || ''),
-      media,
+      text: cleanText,
+      ...(safeMedia ? { media: safeMedia } : {}),
       createdAt: Date.now(),
     };
     db.chats = db.chats.map((c) => {
@@ -1706,16 +2397,79 @@ async function startServer() {
     });
     persistDb();
     broadcastWs({ type: 'sync_state', scope: 'chats', chatId });
-    res.json({ chats: db.chats, message: msg });
+    res.json({ chats: filterChatsForCaller(db.chats, authUser.id), message: msg });
+  });
+
+  app.delete('/api/chats/:id/messages/:msgId', requireAuth, (req, res) => {
+    const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
+    const chatId = String(req.params.id);
+    const msgId = String(req.params.msgId);
+    const targetChat = db.chats.find((c) => c.id === chatId);
+    if (!targetChat) {
+      res.json({ chats: filterChatsForCaller(db.chats, authUser.id) });
+      return;
+    }
+    const msgs = Array.isArray(targetChat.messages) ? targetChat.messages : [];
+    const targetMsg = msgs.find((m) => (m as { id?: string }).id === msgId) as
+      | { id?: string; senderId?: string }
+      | undefined;
+    if (!targetMsg) {
+      res.json({ chats: filterChatsForCaller(db.chats, authUser.id) });
+      return;
+    }
+    const canDelete =
+      targetMsg.senderId === authUser.id ||
+      targetChat.ownerId === authUser.id ||
+      isModeratorOrFounderCaller(authUser, db.accounts);
+    if (!canDelete) {
+      res.status(403).json({ error: 'Sem permissão para apagar esta mensagem.' });
+      return;
+    }
+    db.chats = db.chats.map((c) => {
+      if (c.id !== chatId) return c;
+      const currentMsgs = Array.isArray(c.messages) ? c.messages : [];
+      return {
+        ...c,
+        messages: currentMsgs.filter((m) => (m as { id?: string }).id !== msgId),
+      };
+    });
+    persistDb();
+    broadcastWs({ type: 'sync_state', scope: 'chats', chatId });
+    res.json({ chats: filterChatsForCaller(db.chats, authUser.id) });
   });
 
   app.patch('/api/chats/:id', requireAuth, (req, res) => {
+    const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
     const chatId = String(req.params.id);
-    const patch = req.body as Record<string, unknown>;
-    db.chats = db.chats.map((c) => (c.id === chatId ? { ...c, ...patch } : c));
+    const target = db.chats.find((c) => c.id === chatId);
+    if (!target) {
+      res.status(404).json({ error: 'Conversa não encontrada.' });
+      return;
+    }
+    if (target.isOfficial || target.id === 'thread-official') {
+      if (!authUser.isOfficial && !isFounderEmail(authUser.email)) {
+        res.status(403).json({ error: 'Canal oficial protegido.' });
+        return;
+      }
+    } else if (!isChatParticipant(target, authUser.id)) {
+      res.status(403).json({ error: 'Sem permissão para alterar esta conversa.' });
+      return;
+    }
+    const rawPatch = (req.body || {}) as Record<string, unknown>;
+    const allowedPatch: Record<string, unknown> = {};
+    if (typeof rawPatch.muted === 'boolean') allowedPatch.muted = rawPatch.muted;
+    if (typeof rawPatch.blocked === 'boolean') allowedPatch.blocked = rawPatch.blocked;
+    if (typeof rawPatch.customNickname === 'string') {
+      allowedPatch.customNickname = rawPatch.customNickname.trim().slice(0, 60) || undefined;
+    }
+    if (target.isGroup && typeof rawPatch.peerName === 'string' && rawPatch.peerName.trim()) {
+      allowedPatch.peerName = rawPatch.peerName.trim().slice(0, 60);
+    }
+
+    db.chats = db.chats.map((c) => (c.id === chatId ? { ...c, ...allowedPatch } : c));
     persistDb();
     broadcastWs({ type: 'sync_state', scope: 'chats' });
-    res.json({ chats: db.chats });
+    res.json({ chats: filterChatsForCaller(db.chats, authUser.id) });
   });
 
   app.delete('/api/chats/:id', requireAuth, (req, res) => {
@@ -1723,19 +2477,15 @@ async function startServer() {
     const chatId = String(req.params.id);
     const target = db.chats.find((c) => c.id === chatId);
     if (!target) {
-      res.json({ chats: db.chats });
+      res.json({ chats: filterChatsForCaller(db.chats, authUser.id) });
       return;
     }
     if (target.isOfficial || target.id === 'thread-official') {
       res.status(403).json({ error: 'O canal oficial não pode ser excluído.' });
       return;
     }
-    const participants = Array.isArray(target.participantIds) ? target.participantIds : [];
     const canDelete =
-      target.ownerId === authUser.id ||
-      participants.includes(authUser.id) ||
-      authUser.role === 'owner' ||
-      isFounderEmail(authUser.email);
+      isChatParticipant(target, authUser.id) || isFounderOrOfficialCaller(authUser, db.accounts);
     if (!canDelete) {
       res.status(403).json({ error: 'Sem permissão para excluir este chat.' });
       return;
@@ -1743,13 +2493,22 @@ async function startServer() {
     db.chats = db.chats.filter((c) => c.id !== chatId || c.isOfficial);
     persistDb();
     broadcastWs({ type: 'sync_state', scope: 'chats' });
-    res.json({ chats: db.chats });
+    res.json({ chats: filterChatsForCaller(db.chats, authUser.id) });
   });
 
   app.post('/api/notes', requireAuth, (req, res) => {
+    pruneExpiredEphemeralData();
     const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
+    const body = (req.body || {}) as Record<string, unknown>;
+    const cleanText = String(body.text || '').trim().slice(0, 80);
+    const safeMusic = sanitizeMusicTrackPayload(body.music);
+    if (!cleanText && !safeMusic) {
+      res.status(400).json({ error: 'Informe um texto ou música para a nota.' });
+      return;
+    }
     const note = {
-      ...(req.body as Record<string, unknown>),
+      text: cleanText,
+      ...(safeMusic ? { music: safeMusic } : {}),
       userId: authUser.id,
       handle: authUser.handle,
       name: authUser.name,
@@ -1770,7 +2529,7 @@ async function startServer() {
     res.json({ chatNotes: db.chatNotes });
   });
 
-  // Watch Party Synced Room (Realtime)
+  // Watch Party Synced Room (Realtime with safe field allowlist & public Cinema protection)
   app.get('/api/watch-party/:roomId', (req, res) => {
     const roomId = String(req.params.roomId);
     const room = db.watchParties[roomId] || {
@@ -1786,11 +2545,50 @@ async function startServer() {
   });
 
   app.put('/api/watch-party/:roomId', requireAuth, (req, res) => {
-    const roomId = String(req.params.roomId);
-    const nextState = {
-      ...(db.watchParties[roomId] || {}),
-      ...(req.body as Record<string, unknown>),
+    const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
+    const roomId = String(req.params.roomId).slice(0, 80);
+    const body = (req.body || {}) as Record<string, unknown>;
+    const prev = db.watchParties[roomId] || {};
+    const canModerate = isModeratorOrFounderCaller(authUser, db.accounts);
+
+    const safeVideoUrl =
+      body.videoUrl !== undefined
+        ? body.videoUrl === ''
+          ? ''
+          : sanitizeSafeMediaOrUrl(body.videoUrl, { allowDataMedia: false, maxLen: 2048 }) ??
+            String(prev.videoUrl || '')
+        : String(prev.videoUrl || '');
+    const safeTitle =
+      typeof body.title === 'string' && body.title.trim()
+        ? body.title.trim().slice(0, 120)
+        : String(prev.title || `Sala Cinema ${db.brandName}`);
+    const safeMessages = Array.isArray(body.messages)
+      ? (body.messages as Array<Record<string, unknown>>)
+          .slice(-60)
+          .map((m) => ({
+            id: String(m.id || `wpm-${Date.now()}`).slice(0, 64),
+            senderId: String(m.senderId || authUser.id).slice(0, 64),
+            senderName: String(m.senderName || authUser.name).slice(0, 60),
+            text: String(m.text || '').slice(0, 600),
+            createdAt: Number(m.createdAt) || Date.now(),
+          }))
+      : Array.isArray(prev.messages)
+        ? prev.messages
+        : [];
+
+    const nextState: Record<string, unknown> = {
+      ...prev,
       roomId,
+      ownerId: prev.ownerId || authUser.id,
+      videoUrl: roomId === 'cinema' && !canModerate ? String(prev.videoUrl || safeVideoUrl) : safeVideoUrl,
+      title: roomId === 'cinema' && !canModerate ? String(prev.title || safeTitle) : safeTitle,
+      playing: typeof body.playing === 'boolean' ? body.playing : Boolean(prev.playing),
+      currentTime: Math.max(0, Number(body.currentTime ?? prev.currentTime) || 0),
+      messages: safeMessages,
+      roomShutdown:
+        typeof body.roomShutdown === 'boolean' && canModerate
+          ? body.roomShutdown
+          : Boolean(prev.roomShutdown),
       updatedAt: Date.now(),
     };
     db.watchParties[roomId] = nextState;
@@ -1804,9 +2602,11 @@ async function startServer() {
     const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
     const created = {
       id: `req-${Date.now()}`,
-      title: String(req.body?.title || '').trim(),
-      category: req.body?.category || 'Movie',
-      note: String(req.body?.note || '').trim(),
+      title: String(req.body?.title || '').trim().slice(0, 120),
+      category: ['Movie', 'Series', 'Anime', 'Feature'].includes(String(req.body?.category))
+        ? String(req.body?.category)
+        : 'Movie',
+      note: String(req.body?.note || '').trim().slice(0, 400),
       authorId: authUser.id,
       authorHandle: authUser.handle,
       upvoterIds: [authUser.id],
@@ -1837,9 +2637,20 @@ async function startServer() {
   });
 
   app.post('/api/reports', requireAuth, (req, res) => {
+    const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
+    const body = (req.body || {}) as Record<string, unknown>;
+    const allowedTargetTypes = new Set(['post', 'reel', 'story', 'chat', 'user', 'watch_party']);
+    const targetType = allowedTargetTypes.has(String(body.targetType)) ? String(body.targetType) : 'user';
     const created = {
-      ...(req.body as Record<string, unknown>),
       id: `rep-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      targetType,
+      targetId: String(body.targetId || '').slice(0, 96),
+      targetUserId: typeof body.targetUserId === 'string' ? body.targetUserId.slice(0, 96) : undefined,
+      targetHandle: typeof body.targetHandle === 'string' ? body.targetHandle.slice(0, 60) : undefined,
+      reason: String(body.reason || 'Violação das diretrizes').trim().slice(0, 120),
+      details: String(body.details || '').trim().slice(0, 600),
+      reporterId: authUser.id,
+      reporterHandle: authUser.handle,
       createdAt: Date.now(),
       status: 'open',
     };
@@ -1855,12 +2666,15 @@ async function startServer() {
       res.status(403).json({ error: 'Apenas contas oficiais ou Fundador podem publicar anúncios.' });
       return;
     }
+    const safeVideo = req.body?.videoUrl
+      ? sanitizeSafeMediaOrUrl(req.body.videoUrl, { allowDataMedia: false, maxLen: 2048 })
+      : undefined;
     const created = {
       id: `ann-${Date.now()}`,
-      title: String(req.body?.title || '').trim(),
-      body: String(req.body?.body || '').trim(),
-      tag: req.body?.tag || 'Announcement',
-      videoUrl: req.body?.videoUrl ? String(req.body.videoUrl).trim() : undefined,
+      title: String(req.body?.title || '').trim().slice(0, 120),
+      body: String(req.body?.body || '').trim().slice(0, 2000),
+      tag: String(req.body?.tag || 'Announcement').slice(0, 40),
+      videoUrl: safeVideo,
       createdAt: Date.now(),
     };
     db.officialAnnouncements = [created, ...db.officialAnnouncements];
@@ -1870,32 +2684,81 @@ async function startServer() {
   });
 
   app.post('/api/chats/:id/read', requireAuth, (req, res) => {
+    const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
     const chatId = String(req.params.id);
+    const target = db.chats.find((c) => c.id === chatId);
+    if (target && !target.isOfficial && !isChatParticipant(target, authUser.id)) {
+      res.status(403).json({ error: 'Sem permissão para acessar este chat.' });
+      return;
+    }
     db.chats = db.chats.map((c) => (c.id === chatId ? { ...c, unread: 0 } : c));
     persistDb();
-    res.json({ chats: db.chats });
+    res.json({ chats: filterChatsForCaller(db.chats, authUser.id) });
   });
 
-  app.post('/api/notifications/read', requireAuth, (_req, res) => {
-    db.notifications = db.notifications.map((n) => ({ ...n, read: true }));
+  app.post('/api/notifications/read', requireAuth, (req, res) => {
+    const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
+    const canSeeModeration = isFounderOrOfficialCaller(authUser, db.accounts);
+    db.notifications = db.notifications.map((n) => {
+      if (n.recipientId === authUser.id || (canSeeModeration && !n.recipientId)) {
+        return { ...n, read: true };
+      }
+      return n;
+    });
     persistDb();
-    res.json({ notifications: db.notifications });
+    const callerNotifications = db.notifications.filter(
+      (n) =>
+        n.recipientId === authUser.id ||
+        n.actorId === authUser.id ||
+        (canSeeModeration && !n.recipientId)
+    );
+    res.json({ notifications: callerNotifications });
   });
 
   app.post('/api/sentinela/shutdown', requireAuth, (req, res) => {
-    const body = req.body as Record<string, unknown>;
+    const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
+    const body = (req.body || {}) as Record<string, unknown>;
+    const callerCanMod = isModeratorOrFounderCaller(authUser, db.accounts);
+    const roomId = String(body.roomId || '').trim().slice(0, 80);
+    const offendingLink = String(body.offendingLink || '').trim().slice(0, 2000);
+    const rawUploader =
+      body.uploader && typeof body.uploader === 'object'
+        ? (body.uploader as { uid?: unknown; handle?: unknown })
+        : undefined;
+    const candidateUid = typeof rawUploader?.uid === 'string' ? rawUploader.uid.slice(0, 96) : '';
+    const room = roomId ? db.watchParties[roomId] : undefined;
+    const serverConfirmedCsam =
+      detectCsamContentServer(offendingLink) ||
+      detectCsamContentServer(String(room?.videoUrl || '')) ||
+      detectCsamContentServer(String(room?.title || ''));
+
+    // Require moderator authority or independent server CSAM confirmation before shutting down rooms / suspending accounts
+    const isSelfOrRoomShutdown = Boolean(room && (room.ownerId === authUser.id || serverConfirmedCsam));
+    if (!callerCanMod && !serverConfirmedCsam && !isSelfOrRoomShutdown) {
+      res.status(403).json({
+        error: 'Alerta registrado para revisão da moderação. Nenhuma conta foi alterada sem verificação.',
+      });
+      return;
+    }
+
     const alertId = `sent-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
     const alert = {
-      ...body,
       id: alertId,
       code: 'CRITICAL_CSAM',
+      roomId: roomId || undefined,
+      offendingLink,
+      detectedBy: authUser.id,
+      uploader:
+        candidateUid && (callerCanMod || candidateUid === authUser.id || room?.ownerId === candidateUid)
+          ? { uid: candidateUid, handle: String(rawUploader?.handle || '').slice(0, 60) }
+          : undefined,
       timestamp: new Date().toISOString(),
       createdAt: Date.now(),
-      status: 'active_freeze',
+      status: serverConfirmedCsam || callerCanMod ? 'active_freeze' : 'pending_review',
     };
     db.sentinelaAlerts = [alert, ...db.sentinelaAlerts];
-    const roomId = String(body.roomId || '');
-    if (roomId) {
+
+    if (roomId && (callerCanMod || serverConfirmedCsam)) {
       db.watchParties[roomId] = {
         ...(db.watchParties[roomId] || {}),
         roomId,
@@ -1908,10 +2771,18 @@ async function startServer() {
       };
       broadcastWs({ type: 'watch_party_update', roomId, state: db.watchParties[roomId] });
     }
-    const uploader = body.uploader as { uid?: string } | undefined;
-    if (uploader?.uid && body.freezeUploader !== false) {
+
+    // Never allow an unprivileged user to freeze an arbitrary victimUid; require moderator OR verified own/room-owner match with server CSAM confirmation
+    const canSuspendUploader =
+      Boolean(alert.uploader?.uid) &&
+      body.freezeUploader !== false &&
+      (callerCanMod ||
+        (serverConfirmedCsam &&
+          (alert.uploader?.uid === authUser.id || (room && room.ownerId === alert.uploader?.uid))));
+
+    if (canSuspendUploader && alert.uploader?.uid) {
       db.accounts = db.accounts.map((a) => {
-        if (a.id !== uploader.uid || isFounderEmail(a.email) || a.isOfficial) return a;
+        if (a.id !== alert.uploader?.uid || isFounderEmail(a.email) || a.isOfficial) return a;
         return {
           ...a,
           suspended: true,
@@ -1921,11 +2792,11 @@ async function startServer() {
     }
     persistDb();
     broadcastWs({ type: 'sync_state', scope: 'all' });
-    res.json({ alert, sentinelaAlerts: db.sentinelaAlerts });
+    res.json({ alert, sentinelaAlerts: callerCanMod ? db.sentinelaAlerts : [] });
   });
 
-  // Founder & Moderator protected administrative endpoints
-  app.post('/api/admin/action', requireAuth, async (req, res) => {
+  // Founder & Moderator protected administrative endpoints (rate-limited + audit logged)
+  app.post('/api/admin/action', adminRateLimit, requireAuth, async (req, res) => {
     const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
     const callerIsFounder = isFounderOrOfficialCaller(authUser, db.accounts);
     if (!callerIsFounder && !isModeratorOrFounderCaller(authUser, db.accounts)) {
@@ -1934,6 +2805,12 @@ async function startServer() {
     }
 
     const { action, payload } = req.body as { action: string; payload?: Record<string, unknown> };
+    recordAdminAuditLog({
+      actorId: authUser.id,
+      actorHandle: authUser.handle,
+      action: String(action || 'unknown').slice(0, 64),
+      targetUserId: typeof payload?.targetUserId === 'string' ? payload.targetUserId.slice(0, 96) : undefined,
+    });
     const founderOnlyActions = new Set([
       'set_brand',
       'set_role',
@@ -2411,8 +3288,19 @@ export class ErrorOverlay {}
     ws.send(JSON.stringify({ type: 'connected', ts: Date.now() }));
     ws.on('message', (raw) => {
       try {
-        const parsed = JSON.parse(String(raw)) as { type?: string; signal?: unknown };
-        if (parsed.type === 'call_signal' && parsed.signal) {
+        const parsed = stripUnsafeObjectKeys(
+          JSON.parse(String(raw)) as { type?: string; signal?: Record<string, unknown> }
+        );
+        if (
+          parsed.type === 'call_signal' &&
+          parsed.signal &&
+          typeof parsed.signal === 'object' &&
+          typeof parsed.signal.type === 'string' &&
+          ALLOWED_CALL_SIGNAL_TYPES.has(parsed.signal.type) &&
+          typeof parsed.signal.callId === 'string' &&
+          typeof parsed.signal.toId === 'string'
+        ) {
+          pushCallSignalMailbox(parsed.signal);
           const payloadStr = JSON.stringify(parsed);
           wss.clients.forEach((client) => {
             if (client !== ws && client.readyState === WebSocket.OPEN) {

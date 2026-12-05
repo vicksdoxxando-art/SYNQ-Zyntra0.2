@@ -17,14 +17,21 @@ function buildClientPosterSpec(
   for (let i = 0; i < title.length; i += 1) {
     hash = (hash * 31 + title.charCodeAt(i)) >>> 0;
   }
-  const motif = category === 'Anime' ? 'mecha' : category === 'Série' ? 'noir' : motifs[hash % motifs.length];
+  const motif =
+    category === 'Ao Vivo'
+      ? 'cyber'
+      : category === 'Anime'
+        ? 'mecha'
+        : category === 'Série'
+          ? 'noir'
+          : motifs[hash % motifs.length];
   return {
     primaryColor: '#0F172A',
     secondaryColor: '#050507',
     accentColor: '#00D18F',
     motif,
     taglinePtBr: dubbedPtBr ? 'Dublado PT-BR disponível' : 'Catálogo ao vivo SYNQ Cinema',
-    badgeLabelPtBr: dubbedPtBr ? 'Dublado PT-BR' : category,
+    badgeLabelPtBr: category === 'Ao Vivo' ? 'AO VIVO' : dubbedPtBr ? 'Dublado PT-BR' : category,
   };
 }
 
@@ -41,6 +48,61 @@ export async function fetchDirectCinemaCatalogFallback(options: {
   const category = options.category || 'all';
   const query = (options.query || '').trim();
   const page = Math.max(1, options.page ?? 1);
+
+  if (category === 'Ao Vivo') {
+    const liveChannels: CinemaCandidate[] = [
+      {
+        id: 'live-pub-cartoons',
+        title: 'Canal Retrô Desenhos Clássicos 24h',
+        category: 'Ao Vivo',
+        releaseYear: 2026,
+        genre: 'Desenhos Infantis · 24h',
+        synopsisPtBr: 'Maratona contínua de desenhos animados clássicos diretamente no app SYNQ.',
+        trailerYoutubeId: '',
+        directVideoUrl: 'https://archive.org/download/Popeye_for_President/Popeye_for_President_512kb.mp4',
+        isFullStream: true,
+        isLiveChannel: true,
+        liveChannelGroup: 'Desenhos Infantis',
+        coverImageUrl: 'https://archive.org/services/img/Popeye_for_President',
+        backdropUrl: 'https://archive.org/services/img/Popeye_for_President',
+        dubbedPtBr: false,
+        languageLabel: 'AO VIVO · Desenhos Infantis',
+        aiScore: 90,
+        aiVerdictPtBr: 'Canal infantil aberto em streaming direto.',
+        posterSpec: buildClientPosterSpec('Desenhos Classicos', 'Ao Vivo', false),
+        voterIds: [],
+        votesCount: 0,
+      },
+      {
+        id: 'live-pub-scifi',
+        title: 'SYNQ Cine Sci-Fi & Cult 24h',
+        category: 'Ao Vivo',
+        releaseYear: 2026,
+        genre: 'Filmes ao Vivo · 24h',
+        synopsisPtBr: 'Sessão contínua gratuita de filmes cult completos sem necessidade de login.',
+        trailerYoutubeId: '',
+        directVideoUrl: 'https://archive.org/download/night_of_the_living_dead/night_of_the_living_dead_512kb.mp4',
+        isFullStream: true,
+        isLiveChannel: true,
+        liveChannelGroup: 'Filmes ao Vivo',
+        coverImageUrl: 'https://archive.org/services/img/night_of_the_living_dead',
+        backdropUrl: 'https://archive.org/services/img/night_of_the_living_dead',
+        dubbedPtBr: false,
+        languageLabel: 'AO VIVO · Filmes',
+        aiScore: 89,
+        aiVerdictPtBr: 'Sessão contínua no player nativo SYNQ.',
+        posterSpec: buildClientPosterSpec('SYNQ Cine Cult', 'Ao Vivo', false),
+        voterIds: [],
+        votesCount: 0,
+      },
+    ];
+    return {
+      items: liveChannels,
+      totalCount: liveChannels.length,
+      hasNextPage: false,
+      page,
+    };
+  }
 
   if (category === 'Grátis') {
     const openStreams: CinemaCandidate[] = [
@@ -148,22 +210,25 @@ export async function fetchDirectCinemaCatalogFallback(options: {
               const title = String(m.name || '').trim();
               const imdbId = String(m.imdb_id || m.id || '').trim();
               if (!title || !imdbId) return null;
+              const validImdb = /^tt\d{5,}$/i.test(imdbId) ? imdbId : undefined;
               const yr = String(m.year || m.releaseInfo || '').match(/\d{4}/)?.[0];
               return {
                 id: `cm-${imdbId}`,
                 title,
+                imdbId: validImdb,
                 category: cat,
                 releaseYear: Number(yr) || 2024,
                 genre: (m.genres || []).slice(0, 2).join(' · ') || cat,
                 synopsisPtBr: String(m.description || '').slice(0, 280),
                 trailerYoutubeId: '',
+                isFullStream: Boolean(validImdb),
                 coverImageUrl: m.poster || `https://images.metahub.space/poster/medium/${imdbId}/img`,
                 backdropUrl:
                   m.background || `https://images.metahub.space/background/medium/${imdbId}/img`,
                 dubbedPtBr: false,
-                languageLabel: 'PT-BR / EN',
+                languageLabel: validImdb ? 'Addon HD · PT-BR / EN' : 'PT-BR / EN',
                 aiScore: Math.round((Number(m.imdbRating) || 8.2) * 10),
-                aiVerdictPtBr: 'Catálogo Addon Cinemeta HD.',
+                aiVerdictPtBr: 'Player HD integrado via Addon SYNQ.',
                 posterSpec: buildClientPosterSpec(title, cat, false),
                 voterIds: [],
                 votesCount: 0,

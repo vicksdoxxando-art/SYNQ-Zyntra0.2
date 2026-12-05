@@ -59,6 +59,8 @@ const chatCreationPromises = new Map<string, Promise<void>>();
 const pendingChats = new Map<string, ChatThread>();
 const pendingMessages = new Map<string, ChatMessage[]>();
 const pendingDeletedChatIds = new Set<string>();
+const pendingDeletedMessageIds = new Set<string>();
+const DELETED_MESSAGES_KEY = 'synq_v4_deleted_messages';
 const badgeMutationKey = 'synq_v4_badge_overrides';
 const modMutationKey = 'synq_v4_mod_overrides';
 const deletedAccountsKey = 'synq_v4_deleted_accounts';
@@ -369,6 +371,28 @@ function addDeletedCommentId(commentId: string): void {
     const set = readDeletedCommentIds();
     set.add(commentId);
     localStorage.setItem(DELETED_COMMENTS_KEY, JSON.stringify(Array.from(set).slice(-200)));
+  } catch {
+    // ignore
+  }
+}
+
+function readDeletedMessageIds(): Set<string> {
+  try {
+    const raw = localStorage.getItem(DELETED_MESSAGES_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.filter((x): x is string => typeof x === 'string')) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function addDeletedMessageId(msgId: string): void {
+  pendingDeletedMessageIds.add(msgId);
+  try {
+    const set = readDeletedMessageIds();
+    set.add(msgId);
+    localStorage.setItem(DELETED_MESSAGES_KEY, JSON.stringify(Array.from(set).slice(-300)));
   } catch {
     // ignore
   }
@@ -1423,11 +1447,16 @@ async function runBootstrapFromCloud(): Promise<CloudBootstrapPayload | null> {
           }
 
           const localMatch = localChatsMap.get(chatId);
+          const deletedMsgSet = new Set([
+            ...Array.from(pendingDeletedMessageIds),
+            ...Array.from(readDeletedMessageIds()),
+          ]);
           const msgMap = new Map<string, ChatMessage>();
           for (const m of msgRows) {
             if (m.chat_id !== c.id) continue;
             const rec = m as Record<string, unknown>;
             const msgId = String(rec.id);
+            if (deletedMsgSet.has(msgId)) continue;
             msgMap.set(msgId, {
               id: msgId,
               senderId: String(rec.sender_id),
@@ -1438,7 +1467,7 @@ async function runBootstrapFromCloud(): Promise<CloudBootstrapPayload | null> {
             });
           }
           for (const pm of pendingMessages.get(chatId) || []) {
-            if (!msgMap.has(pm.id)) msgMap.set(pm.id, pm);
+            if (!deletedMsgSet.has(pm.id) && !msgMap.has(pm.id)) msgMap.set(pm.id, pm);
           }
 
           const messages = Array.from(msgMap.values()).sort((a, b) => a.createdAt - b.createdAt);
@@ -1493,40 +1522,45 @@ async function runBootstrapFromCloud(): Promise<CloudBootstrapPayload | null> {
 
         const chats: ChatThread[] = Array.from(remoteChatMap.values());
 
+        const cutoff24h = Date.now() - 24 * 60 * 60 * 1000;
         const stories: StoryItem[] | undefined = storiesRes.error
           ? undefined
-          : (storiesRes.data || []).map((s: Record<string, unknown>) => {
-              const author = accMap.get(String(s.author_id));
-              return {
-                id: String(s.id),
-                authorId: String(s.author_id),
-                authorName: author?.name || 'Usuário SYNQ',
-                authorHandle: author?.handle || '@synq',
-                authorAvatar: author?.avatar,
-                authorVerified: author?.verified,
-                authorBadgeTier: author?.badgeTier,
-                caption: String(s.caption || ''),
-                media: s.media as PreparedMedia,
-                music: (s.music as StoryItem['music']) || undefined,
-                viewedByIds: Array.isArray(s.viewed_by_ids) ? (s.viewed_by_ids as string[]) : [],
-                createdAt: new Date(String(s.created_at || Date.now())).getTime(),
-              };
-            });
+          : (storiesRes.data || [])
+              .map((s: Record<string, unknown>) => {
+                const author = accMap.get(String(s.author_id));
+                return {
+                  id: String(s.id),
+                  authorId: String(s.author_id),
+                  authorName: author?.name || 'Usuário SYNQ',
+                  authorHandle: author?.handle || '@synq',
+                  authorAvatar: author?.avatar,
+                  authorVerified: author?.verified,
+                  authorBadgeTier: author?.badgeTier,
+                  caption: String(s.caption || ''),
+                  media: s.media as PreparedMedia,
+                  music: (s.music as StoryItem['music']) || undefined,
+                  viewedByIds: Array.isArray(s.viewed_by_ids) ? (s.viewed_by_ids as string[]) : [],
+                  createdAt: new Date(String(s.created_at || Date.now())).getTime(),
+                };
+              })
+              .filter((s) => s.createdAt > cutoff24h);
 
         const chatNotes: ChatNote[] | undefined = notesRes.error
           ? undefined
-          : (notesRes.data || []).map((n: Record<string, unknown>) => {
-              const author = accMap.get(String(n.user_id));
-              return {
-                userId: String(n.user_id),
-                handle: author?.handle || '@synq',
-                name: author?.name || 'Usuário SYNQ',
-                avatar: author?.avatar,
-                text: String(n.text || ''),
-                music: (n.music as ChatNote['music']) || undefined,
-                updatedAt: new Date(String(n.updated_at || Date.now())).getTime(),
-              };
-            });
+          : (notesRes.data || [])
+              .map((n: Record<string, unknown>) => {
+                const author = accMap.get(String(n.user_id));
+                return {
+                  userId: String(n.user_id),
+                  handle: author?.handle || '@synq',
+                  name: author?.name || 'Usuário SYNQ',
+                  avatar: author?.avatar,
+                  text: String(n.text || ''),
+                  music: (n.music as ChatNote['music']) || undefined,
+                  updatedAt: new Date(String(n.updated_at || Date.now())).getTime(),
+                };
+              })
+              .filter((n) => n.updatedAt > cutoff24h);
 
         const payload: CloudBootstrapPayload = {
           accounts,
@@ -1553,13 +1587,22 @@ async function runBootstrapFromCloud(): Promise<CloudBootstrapPayload | null> {
         return undefined;
       }
     })();
+    const deletedMsgSet = new Set([
+      ...Array.from(pendingDeletedMessageIds),
+      ...Array.from(readDeletedMessageIds()),
+    ]);
     const hasAuthoritativeChats = Array.isArray(payload.chats) && payload.chats.length > 0;
     const filteredChats = hasAuthoritativeChats
-      ? payload.chats!.filter((c) => {
-          const msgs = Array.isArray(c.messages) ? c.messages : [];
-          const latestMsgAt = msgs.length > 0 ? msgs[msgs.length - 1].createdAt : 0;
-          return !isChatLocallyDeleted(c.id, activeUserId, latestMsgAt, c.isOfficial);
-        })
+      ? payload.chats!
+          .filter((c) => {
+            const msgs = Array.isArray(c.messages) ? c.messages : [];
+            const latestMsgAt = msgs.length > 0 ? msgs[msgs.length - 1].createdAt : 0;
+            return !isChatLocallyDeleted(c.id, activeUserId, latestMsgAt, c.isOfficial);
+          })
+          .map((c) => ({
+            ...c,
+            messages: (c.messages || []).filter((m) => !deletedMsgSet.has(m.id)),
+          }))
       : undefined;
     const nextPayload: CloudBootstrapPayload = {
       ...payload,
@@ -1802,6 +1845,45 @@ export async function cloudLogin(input: {
   }
 }
 
+async function snapshotCurrentSupabaseSessionToVault(): Promise<void> {
+  if (!isSupabaseConfigured || !supabase) return;
+  try {
+    const { data } = await supabase.auth.getSession();
+    const s = data?.session;
+    if (!s?.user?.id || !s.access_token) return;
+    const localMatch = readLocalAccountsCache().find((a) => a.id === s.user.id);
+    if (localMatch) {
+      upsertDeviceVaultEntry(localMatch, {
+        accessToken: s.access_token,
+        refreshToken: s.refresh_token || undefined,
+      });
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export async function cloudSignInWithOAuth(provider: 'google' | 'apple'): Promise<void> {
+  if (!isSupabaseConfigured || !supabase) {
+    throw new CloudAuthError(
+      `Login com ${provider === 'google' ? 'Google' : 'Apple'} requer Supabase Auth configurado.`,
+      'OAUTH_NOT_CONFIGURED'
+    );
+  }
+  await snapshotCurrentSupabaseSessionToVault();
+  const { error } = await supabase.auth.signInWithOAuth({
+    provider,
+    options: {
+      redirectTo: typeof window !== 'undefined' ? window.location.origin : undefined,
+      queryParams: provider === 'google' ? { prompt: 'select_account' } : undefined,
+    },
+  });
+  if (error) {
+    const translated = translateSupabaseAuthError(error.message);
+    throw new CloudAuthError(translated.text, translated.code);
+  }
+}
+
 export async function cloudSwitchDeviceAccount(targetUserId: string): Promise<{
   ok: boolean;
   user?: AuthUser;
@@ -1818,22 +1900,40 @@ export async function cloudSwitchDeviceAccount(targetUserId: string): Promise<{
     };
   }
 
-  if (isSupabaseConfigured && supabase && entry.accessToken && entry.refreshToken) {
+  await snapshotCurrentSupabaseSessionToVault();
+
+  if (isSupabaseConfigured && supabase) {
     try {
-      const { data, error } = await supabase.auth.setSession({
-        access_token: entry.accessToken,
-        refresh_token: entry.refreshToken,
-      });
-      if (!error && data.user && data.session) {
-        const bridged = await bridgeSupabaseSessionToExpress(data.session.access_token).catch(() => null);
-        const profileUser = await ensureSupabaseProfileRow(data.user);
+      const { data: currentData } = await supabase.auth.getSession();
+      const currentSession = currentData?.session;
+      if (currentSession?.user?.id === targetUserId && currentSession.access_token) {
+        const bridged = await bridgeSupabaseSessionToExpress(currentSession.access_token).catch(() => null);
+        const profileUser = await ensureSupabaseProfileRow(currentSession.user);
         const merged = mergeSupabaseAndBridgedUser(profileUser, bridged);
         upsertDeviceVaultEntry(merged, {
-          accessToken: data.session.access_token,
-          refreshToken: data.session.refresh_token,
+          accessToken: currentSession.access_token,
+          refreshToken: currentSession.refresh_token,
         });
         await bootstrapFromCloud();
         return { ok: true, user: merged };
+      }
+
+      if (entry.accessToken && entry.refreshToken) {
+        const { data, error } = await supabase.auth.setSession({
+          access_token: entry.accessToken,
+          refresh_token: entry.refreshToken,
+        });
+        if (!error && data.user && data.session) {
+          const bridged = await bridgeSupabaseSessionToExpress(data.session.access_token).catch(() => null);
+          const profileUser = await ensureSupabaseProfileRow(data.user);
+          const merged = mergeSupabaseAndBridgedUser(profileUser, bridged);
+          upsertDeviceVaultEntry(merged, {
+            accessToken: data.session.access_token,
+            refreshToken: data.session.refresh_token,
+          });
+          await bootstrapFromCloud();
+          return { ok: true, user: merged };
+        }
       }
     } catch (err) {
       if (err instanceof CloudAuthError && err.code === 'ACCOUNT_DELETED') {
@@ -1843,12 +1943,16 @@ export async function cloudSwitchDeviceAccount(targetUserId: string): Promise<{
     }
   }
 
-  if (entry.expressToken) {
+  const candidateToken = entry.expressToken || entry.accessToken;
+  if (candidateToken) {
     try {
-      setAuthToken(entry.expressToken);
+      setAuthToken(candidateToken);
       const meRes = await apiFetch<{ user: AuthUser | null; token?: string | null }>('/api/auth/me');
       if (meRes.user && meRes.user.id === targetUserId) {
-        upsertDeviceVaultEntry(meRes.user, { expressToken: meRes.token || entry.expressToken });
+        upsertDeviceVaultEntry(meRes.user, {
+          expressToken: meRes.token || candidateToken,
+          accessToken: entry.accessToken,
+        });
         await bootstrapFromCloud();
         return { ok: true, user: meRes.user };
       }
@@ -1862,7 +1966,7 @@ export async function cloudSwitchDeviceAccount(targetUserId: string): Promise<{
     ok: false,
     requiresReauth: true,
     identifier: entry.email || entry.handle,
-    error: `Sessão de ${entry.handle} expirou. Informe a senha para alternar para esta conta.`,
+    error: `Sessão de ${entry.handle} expirou. Informe a senha ou entre novamente para alternar.`,
   };
 }
 
@@ -2162,21 +2266,20 @@ export async function cloudCreatePost(post: Post): Promise<void> {
       if ((await isSupabaseSchemaReady()) && supabase && UUID_RE.test(post.authorId)) {
         try {
           persisted = await upsertSupabasePostRow(post);
+          if (persisted) {
+            await broadcastChatLive('posts');
+          }
         } catch {
           persisted = false;
         }
       }
       try {
-        const res = await apiFetch('/api/posts', {
+        const json = await apiFetch<{ ok?: boolean; mode?: string }>('/api/posts', {
           method: 'POST',
           body: JSON.stringify(post),
         });
-        if (res.ok) {
-          const ct = (res.headers.get('content-type') || '').toLowerCase();
-          if (ct.includes('application/json')) {
-            const json = (await res.json()) as { mode?: string };
-            if (json.mode !== 'vercel') persisted = true;
-          }
+        if (json && json.mode !== 'vercel' && json.ok !== false) {
+          persisted = true;
         }
       } catch {
         // ignore
@@ -2185,16 +2288,19 @@ export async function cloudCreatePost(post: Post): Promise<void> {
       if (persisted) {
         window.setTimeout(() => {
           pendingPosts.delete(post.id);
-        }, 4000);
+        }, 10_000);
       } else {
-        // Keep in pendingPosts longer and retry once after 6s so videos/Reels never disappear mid-sync
+        // Keep in pendingPosts longer and retry once after 5s so videos/Reels never disappear mid-sync
         window.setTimeout(() => {
           if (pendingPosts.has(post.id)) {
             void upsertSupabasePostRow(post).then((ok) => {
-              if (ok) pendingPosts.delete(post.id);
+              if (ok) {
+                void broadcastChatLive('posts');
+                window.setTimeout(() => pendingPosts.delete(post.id), 4000);
+              }
             });
           }
-        }, 6000);
+        }, 5000);
       }
       postCreationPromises.delete(post.id);
     }
@@ -2617,7 +2723,17 @@ export async function cloudCreateDm(
     try {
       await apiFetch('/api/chats/dm', {
         method: 'POST',
-        body: JSON.stringify({ peerId, chatId: effectiveChatId || undefined }),
+        body: JSON.stringify({
+          peerId,
+          chatId: effectiveChatId || undefined,
+          peer: threadSnapshot
+            ? {
+                name: threadSnapshot.peerName,
+                handle: threadSnapshot.peerHandle,
+                avatar: threadSnapshot.peerAvatar,
+              }
+            : undefined,
+        }),
       });
     } catch {
       // ignore
@@ -2815,6 +2931,39 @@ export async function cloudPatchChat(chatId: string, patch: Record<string, unkno
     });
   } catch {
     // ignore
+  }
+}
+
+export async function cloudDeleteChatMessage(chatId: string, msgId: string): Promise<void> {
+  if (!chatId || !msgId) return;
+  addDeletedMessageId(msgId);
+  const existingPending = pendingMessages.get(chatId);
+  if (existingPending) {
+    const next = existingPending.filter((m) => m.id !== msgId);
+    if (next.length > 0) pendingMessages.set(chatId, next);
+    else pendingMessages.delete(chatId);
+  }
+
+  try {
+    if ((await isSupabaseSchemaReady()) && supabase) {
+      try {
+        await supabase.from('chat_messages').delete().eq('id', msgId).eq('chat_id', chatId);
+        await broadcastChatLive('chats');
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      await apiFetch(`/api/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(msgId)}`, {
+        method: 'DELETE',
+      });
+    } catch {
+      // ignore
+    }
+  } finally {
+    window.setTimeout(() => {
+      pendingDeletedMessageIds.delete(msgId);
+    }, 10_000);
   }
 }
 
@@ -3061,7 +3210,16 @@ export async function cloudAdminAction(
           new_tier: safeTier,
         });
         if (!error) {
-          rpcOk = true;
+          const { data: verifiedRow } = await supabase
+            .from('profiles')
+            .select('id,badge_tier,is_verified')
+            .eq('id', targetId)
+            .maybeSingle();
+          if (verifiedRow?.badge_tier === safeTier) {
+            rpcOk = true;
+          } else {
+            lastError = 'O selo não foi confirmado no banco; tentando atualização direta...';
+          }
         } else {
           lastError = error.message;
         }

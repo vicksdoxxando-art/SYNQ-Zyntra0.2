@@ -29,6 +29,7 @@ import { VerifiedBadge } from '@/components/VerifiedBadge';
 import { FollowListSheet } from '@/components/FollowListSheet';
 import { UserProfileSheet } from '@/components/UserProfileSheet';
 import { SettingsSheet } from '@/components/SettingsSheet';
+import { VaultVideo } from '@/components/VaultVideo';
 import { PLATFORM_META, PlatformIcon } from '@/components/BrandIcons';
 import {
   displayDomain,
@@ -66,6 +67,7 @@ interface ProfileViewProps {
   onSettingsUpdated: () => void;
   onLockNow: () => void;
   onLogout: () => void;
+  onOpenLegal?: () => void;
 }
 
 export function ProfileView({
@@ -95,6 +97,7 @@ export function ProfileView({
   onSettingsUpdated,
   onLockNow,
   onLogout,
+  onOpenLegal,
 }: ProfileViewProps) {
   const [tab, setTab] = useState<'posts' | 'reels' | 'saved'>('posts');
   const [bioPlaying, setBioPlaying] = useState(false);
@@ -149,6 +152,36 @@ export function ProfileView({
     setFollowModalTab(null);
     setInspectingAccountId(null);
   }, [user.id]);
+
+  // Hardware Back support inside ProfileView modals/sheets
+  useEffect(() => {
+    const hasSubOverlay =
+      Boolean(pendingExternalUrl) ||
+      settingsOpen ||
+      followModalTab !== null ||
+      Boolean(inspectingAccountId);
+    if (!hasSubOverlay) return;
+    const onBack = (ev: Event) => {
+      ev.preventDefault();
+      if (pendingExternalUrl) {
+        setPendingExternalUrl(null);
+        return;
+      }
+      if (inspectingAccountId) {
+        setInspectingAccountId(null);
+        return;
+      }
+      if (followModalTab !== null) {
+        setFollowModalTab(null);
+        return;
+      }
+      if (settingsOpen) {
+        setSettingsOpen(false);
+      }
+    };
+    window.addEventListener('synq:back', onBack);
+    return () => window.removeEventListener('synq:back', onBack);
+  }, [pendingExternalUrl, settingsOpen, followModalTab, inspectingAccountId]);
 
   useEffect(() => {
     setSpotifyElapsed(user.spotifyActivity.elapsedSec);
@@ -536,7 +569,7 @@ export function ProfileView({
           <button
             type="button"
             onClick={onEditProfile}
-            className="flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-surface-2 px-3 py-2 text-xs font-semibold text-white hairline transition hover:bg-surface-3"
+            className="liquid-glass-btn flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-white"
           >
             <Pencil size={13} />
             Editar Perfil
@@ -545,7 +578,7 @@ export function ProfileView({
           <button
             type="button"
             onClick={onOpenQrShare}
-            className="flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-surface-2 px-3 py-2 text-xs font-semibold text-white hairline transition hover:bg-surface-3"
+            className="liquid-glass-btn flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-white"
           >
             <QrCode size={13} />
             Compartilhar Perfil
@@ -555,7 +588,7 @@ export function ProfileView({
             type="button"
             onClick={() => setSettingsOpen(true)}
             aria-label="Configurações do perfil"
-            className="flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-xl bg-surface-2 text-white hairline transition hover:bg-surface-3"
+            className="liquid-glass-btn flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-xl text-white"
           >
             <Settings size={15} />
           </button>
@@ -566,7 +599,7 @@ export function ProfileView({
               onClick={onOpenAccountSwitcher}
               aria-label="Trocar de perfil"
               title="Trocar de perfil"
-              className="flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-xl bg-surface-2 text-up hairline touch-manipulation transition hover:bg-surface-3"
+              className="liquid-glass-btn flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-xl text-up touch-manipulation"
             >
               <ArrowLeftRight size={15} />
             </button>
@@ -633,18 +666,23 @@ export function ProfileView({
               </div>
 
               <div className="flex items-center gap-1.5">
-                {user.spotifyActivity.externalUrl && (
-                  <a
-                    href={user.spotifyActivity.externalUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    aria-label="Abrir música no Spotify"
-                    className="flex h-7 items-center gap-1 rounded-full bg-surface-2 px-2.5 text-[10px] font-semibold text-white hairline transition hover:bg-surface-3"
-                  >
-                    <ExternalLink size={11} />
-                    Abrir
-                  </a>
-                )}
+                {(() => {
+                  const safeSpotUrl = user.spotifyActivity.externalUrl
+                    ? sanitizeExternalUrl(user.spotifyActivity.externalUrl)
+                    : null;
+                  return safeSpotUrl ? (
+                    <a
+                      href={safeSpotUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label="Abrir música no Spotify"
+                      className="flex h-7 items-center gap-1 rounded-full bg-surface-2 px-2.5 text-[10px] font-semibold text-white hairline transition hover:bg-surface-3"
+                    >
+                      <ExternalLink size={11} />
+                      Abrir
+                    </a>
+                  ) : null;
+                })()}
                 {user.spotifyActivity.previewUrl && (
                   <button
                     type="button"
@@ -807,8 +845,11 @@ export function ProfileView({
                     className="h-full w-full object-cover"
                   />
                 ) : item.media?.kind === 'video' ? (
-                  <video
+                  <VaultVideo
+                    postId={item.id}
                     src={item.media.dataUrl}
+                    posterUrl={item.media.posterUrl}
+                    fallbackAlt={item.caption || 'Vídeo no perfil'}
                     muted
                     playsInline
                     preload="metadata"
@@ -851,6 +892,7 @@ export function ProfileView({
         onSettingsUpdated={onSettingsUpdated}
         onLockNow={onLockNow}
         onLogout={onLogout}
+        onOpenLegal={onOpenLegal}
       />
 
       {/* Safe External Link Warning Modal */}

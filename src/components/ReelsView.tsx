@@ -14,9 +14,10 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { canModerateUsers, type AuthUser, type Post } from '@/store';
+import { canModerateUsers, readPostMediaFromVault, type AuthUser, type Post } from '@/store';
 import { Avatar } from '@/components/Avatar';
 import { VerifiedBadge } from '@/components/VerifiedBadge';
+import { isUsableVideoUrl } from '@/components/VaultVideo';
 import { formatCount } from '@/utils/format';
 import { ambientPlayer } from '@/utils/audio';
 import type { ReportTarget } from '@/components/ReportModal';
@@ -67,10 +68,37 @@ function ReelCard({
   const videoRef = useRef<HTMLVideoElement>(null);
   const musicAudioRef = useRef<HTMLAudioElement | null>(null);
   const [paused, setPaused] = useState(() => user.settings?.autoPlayReels === false);
+  const [vaultVideoUrl, setVaultVideoUrl] = useState<string | null>(null);
+
+  const media = reel.media;
+  const resolvedVideoSrc =
+    media?.kind === 'video'
+      ? isUsableVideoUrl(media.dataUrl)
+        ? media.dataUrl
+        : isUsableVideoUrl(vaultVideoUrl ?? undefined)
+          ? vaultVideoUrl
+          : null
+      : null;
+
+  useEffect(() => {
+    if (media?.kind !== 'video' || isUsableVideoUrl(media.dataUrl)) {
+      setVaultVideoUrl(null);
+      return;
+    }
+    let cancelled = false;
+    void readPostMediaFromVault(reel.id).then((stored) => {
+      if (!cancelled && isUsableVideoUrl(stored ?? undefined)) {
+        setVaultVideoUrl(stored);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [reel.id, media?.kind, media?.dataUrl]);
 
   useEffect(() => {
     const vid = videoRef.current;
-    if (!vid) return;
+    if (!vid || !resolvedVideoSrc) return;
     if (isActive && !paused) {
       const playPromise = vid.play();
       if (playPromise !== undefined) {
@@ -82,7 +110,7 @@ function ReelCard({
     } else {
       vid.pause();
     }
-  }, [isActive, paused]);
+  }, [isActive, paused, resolvedVideoSrc]);
 
   // Play attached music track when reel is active, unmuted, and playing
   useEffect(() => {
@@ -113,7 +141,6 @@ function ReelCard({
   }, [reel.music?.id, isActive, paused, muted]);
 
   const togglePlay = () => setPaused((p) => !p);
-  const media = reel.media;
   const isLiked = reel.likedByIds.includes(user.id);
   const isSaved = reel.savedByIds.includes(user.id);
   const canDelete = reel.authorId === user.id || canModerateUsers(user);
@@ -121,19 +148,36 @@ function ReelCard({
   return (
     <div className="relative h-full w-full snap-start overflow-hidden bg-black">
       {media?.kind === 'video' ? (
-        <video
-          ref={videoRef}
-          src={media.dataUrl}
-          poster={media.posterUrl}
-          autoPlay={isActive}
-          loop
-          muted={muted || Boolean(reel.music)}
-          playsInline
-          preload="auto"
-          onClick={togglePlay}
-          className="h-full w-full cursor-pointer object-cover"
-        />
-      ) : media?.dataUrl ? (
+        resolvedVideoSrc ? (
+          <video
+            ref={videoRef}
+            src={resolvedVideoSrc}
+            poster={media.posterUrl}
+            autoPlay={isActive}
+            loop
+            muted={muted || Boolean(reel.music)}
+            playsInline
+            preload="auto"
+            onClick={togglePlay}
+            className="h-full w-full cursor-pointer object-cover"
+          />
+        ) : media.posterUrl ? (
+          <img
+            src={media.posterUrl}
+            alt={reel.caption || 'Capa do Reel'}
+            referrerPolicy="no-referrer"
+            onClick={togglePlay}
+            className="h-full w-full cursor-pointer object-cover"
+          />
+        ) : (
+          <div
+            onClick={togglePlay}
+            className="flex h-full w-full items-center justify-center bg-surface-1 px-8 text-center"
+          >
+            <p className="text-sm text-text-3">Carregando vídeo…</p>
+          </div>
+        )
+      ) : media?.dataUrl && media.dataUrl !== '__vault__' ? (
         <img
           src={media.dataUrl}
           alt={reel.caption || 'Reel visual'}

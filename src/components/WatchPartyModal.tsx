@@ -560,7 +560,7 @@ export function WatchPartyModal({
             <iframe
               key={ytId}
               ref={ytIframeRef}
-              src={`https://www.youtube-nocookie.com/embed/${ytId}?autoplay=${party.playing ? 1 : 0}&enablejsapi=1&rel=0&playsinline=1`}
+              src={`https://www.youtube.com/embed/${ytId}?autoplay=${party.playing ? 1 : 0}&enablejsapi=1&rel=0&playsinline=1&cc_load_policy=1&cc_lang_pref=pt&hl=pt-BR`}
               title="Reprodutor Watch Party"
               allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
               allowFullScreen

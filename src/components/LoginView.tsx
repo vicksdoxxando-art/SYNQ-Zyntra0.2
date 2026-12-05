@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -8,6 +8,7 @@ import {
   KeyRound,
   Lock,
   Mail,
+  ShieldCheck,
   UserCheck,
 } from 'lucide-react';
 import {
@@ -22,6 +23,7 @@ import {
   cloudLogin,
   cloudRegister,
   cloudRequestPasswordReset,
+  cloudSignInWithOAuth,
 } from '@/services/cloudSync';
 import { Avatar } from '@/components/Avatar';
 import { VerifiedBadge } from '@/components/VerifiedBadge';
@@ -31,6 +33,8 @@ interface LoginViewProps {
   onSuccess: (user: AuthUser) => void;
   externalNotice?: string;
   initialIdentifier?: string;
+  onOpenLegal?: () => void;
+  onCancelReturn?: () => void;
 }
 
 type AuthMode = 'login' | 'register' | 'forgot';
@@ -44,7 +48,13 @@ function normalizeHandleInput(raw: string): string {
   return cleaned ? `@${cleaned}` : '';
 }
 
-export function LoginView({ onSuccess, externalNotice, initialIdentifier }: LoginViewProps) {
+export function LoginView({
+  onSuccess,
+  externalNotice,
+  initialIdentifier,
+  onOpenLegal,
+  onCancelReturn,
+}: LoginViewProps) {
   const [mode, setMode] = useState<AuthMode>('login');
   const [name, setName] = useState('');
   const [handle, setHandle] = useState('');
@@ -52,15 +62,44 @@ export function LoginView({ onSuccess, externalNotice, initialIdentifier }: Logi
   const [identifier, setIdentifier] = useState(initialIdentifier ?? '');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [resetEmail, setResetEmail] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [oauthBusy, setOauthBusy] = useState<'google' | 'apple' | null>(null);
   const [error, setError] = useState('');
   const [errorCode, setErrorCode] = useState<string | undefined>(undefined);
   const [infoMsg, setInfoMsg] = useState('');
 
   const brandName = getBrandName();
   const existingAccounts = getDeviceKnownAccounts();
+
+  useEffect(() => {
+    if (!onCancelReturn) return;
+    const handleBack = (ev: Event) => {
+      ev.preventDefault();
+      onCancelReturn();
+    };
+    window.addEventListener('synq:back', handleBack);
+    return () => window.removeEventListener('synq:back', handleBack);
+  }, [onCancelReturn]);
+
+  const handleOAuthLogin = async (provider: 'google' | 'apple') => {
+    if (oauthBusy || loading) return;
+    setError('');
+    setInfoMsg('');
+    setOauthBusy(provider);
+    try {
+      await cloudSignInWithOAuth(provider);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : `Não foi possível iniciar o login com ${provider === 'google' ? 'Google' : 'Apple'}.`
+      );
+      setOauthBusy(null);
+    }
+  };
 
   const switchMode = (nextMode: AuthMode, prefillEmail?: string) => {
     setMode(nextMode);
@@ -162,6 +201,10 @@ export function LoginView({ onSuccess, externalNotice, initialIdentifier }: Logi
       setError('As senhas digitadas não coincidem.');
       return;
     }
+    if (!acceptedTerms) {
+      setError('Aceite a Política de Privacidade e os Termos de Uso para criar sua conta.');
+      return;
+    }
 
     setLoading(true);
     try {
@@ -192,6 +235,17 @@ export function LoginView({ onSuccess, externalNotice, initialIdentifier }: Logi
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col justify-between bg-[#0B0B0D] px-6 pt-8 pb-[max(2rem,env(safe-area-inset-bottom))] text-text md:justify-center md:gap-6">
       <div>
+        {onCancelReturn && (
+          <button
+            type="button"
+            onClick={onCancelReturn}
+            className="liquid-glass-btn mb-4 inline-flex min-h-[38px] items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold text-white"
+          >
+            <ArrowLeft size={14} />
+            Voltar ao perfil ativo
+          </button>
+        )}
+
         <div className="mb-6 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="h-12 w-12 overflow-hidden rounded-2xl bg-black hairline shadow-lg">
@@ -441,6 +495,25 @@ export function LoginView({ onSuccess, externalNotice, initialIdentifier }: Logi
                   <CheckCircle2 size={12} /> Senhas conferem
                 </span>
               </div>
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-xl bg-surface-1/70 px-3 py-2.5 text-xs text-text-2 hairline">
+                <input
+                  type="checkbox"
+                  checked={acceptedTerms}
+                  onChange={(e) => setAcceptedTerms(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 shrink-0 rounded accent-[#00D18F]"
+                />
+                <span className="leading-relaxed">
+                  Concordo com os{' '}
+                  <button
+                    type="button"
+                    onClick={() => onOpenLegal?.()}
+                    className="font-semibold text-up underline underline-offset-2"
+                  >
+                    Termos de Uso e Política de Privacidade (LGPD)
+                  </button>{' '}
+                  da <strong>GESTOR OF / M2 DIGITAN</strong> (coletamos apenas os dados essenciais para sua conta).
+                </span>
+              </label>
             </>
           )}
 
@@ -500,8 +573,8 @@ export function LoginView({ onSuccess, externalNotice, initialIdentifier }: Logi
 
           <button
             type="submit"
-            disabled={loading}
-            className="mt-2 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-full bg-white py-3 text-sm font-semibold text-black transition active:scale-[0.99] disabled:opacity-50"
+            disabled={loading || oauthBusy !== null}
+            className="liquid-glass-light mt-2 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-full py-3 text-sm font-semibold text-black transition active:scale-[0.99] disabled:opacity-50"
           >
             {loading ? (
               'Conectando…'
@@ -523,7 +596,69 @@ export function LoginView({ onSuccess, externalNotice, initialIdentifier }: Logi
             )}
           </button>
         </form>
+
+        {mode !== 'forgot' && (
+          <div className="mt-5 space-y-3">
+            <div className="flex items-center gap-3 text-[11px] text-text-3">
+              <span className="h-px flex-1 bg-white/10" />
+              <span>ou continuar com</span>
+              <span className="h-px flex-1 bg-white/10" />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={oauthBusy !== null || loading}
+                onClick={() => void handleOAuthLogin('google')}
+                className="liquid-glass-btn flex min-h-[46px] items-center justify-center gap-2 rounded-full px-3 text-xs font-semibold text-white disabled:opacity-50"
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    fill="#EA4335"
+                    d="M12 10.2v3.9h5.4c-.24 1.25-.96 2.31-2.04 3.01l3.3 2.56c1.92-1.77 3.03-4.38 3.03-7.47 0-.72-.06-1.41-.19-2.08H12z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M12 22c2.75 0 5.06-.91 6.75-2.46l-3.3-2.56c-.91.61-2.08.97-3.45.97-2.65 0-4.9-1.79-5.7-4.2H2.89v2.64C4.57 19.72 8.01 22 12 22z"
+                  />
+                  <path
+                    fill="#4A90E2"
+                    d="M6.3 13.75A5.98 5.98 0 0 1 6 12c0-.61.11-1.2.3-1.75V7.61H2.89A9.97 9.97 0 0 0 2 12c0 1.61.39 3.14.89 4.39l3.41-2.64z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M12 6.05c1.5 0 2.84.51 3.9 1.52l2.92-2.92C17.05 3.01 14.75 2 12 2 8.01 2 4.57 4.28 2.89 7.61l3.41 2.64c.8-2.41 3.05-4.2 5.7-4.2z"
+                  />
+                </svg>
+                <span>{oauthBusy === 'google' ? 'Abrindo…' : 'Google'}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={oauthBusy !== null || loading}
+                onClick={() => void handleOAuthLogin('apple')}
+                className="liquid-glass-btn flex min-h-[46px] items-center justify-center gap-2 rounded-full px-3 text-xs font-semibold text-white disabled:opacity-50"
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M16.365 1.43c0 1.14-.493 2.27-1.177 3.08-.744.9-1.99 1.57-2.987 1.57-.12 0-.23-.02-.3-.03-.01-.06-.04-.22-.04-.39 0-1.15.572-2.27 1.206-2.98.804-.94 2.142-1.64 3.248-1.68.03.13.05.28.05.43zm4.565 15.71c-.03.07-.463 1.58-1.518 3.12-.945 1.34-1.94 2.71-3.43 2.71-1.517 0-1.9-.88-3.63-.88-1.698 0-2.302.91-3.67.91-1.377 0-2.332-1.26-3.428-2.8-1.287-1.82-2.323-4.63-2.323-7.28 0-4.28 2.797-6.55 5.552-6.55 1.448 0 2.675.95 3.6.95.865 0 2.222-1.01 3.902-1.01.613 0 2.886.06 4.374 2.19-.13.09-2.383 1.37-2.383 4.19 0 3.26 2.854 4.42 2.955 4.45z" />
+                </svg>
+                <span>{oauthBusy === 'apple' ? 'Abrindo…' : 'Apple'}</span>
+              </button>
+            </div>
+          </div>
+        )}
       </div>
+
+      <footer className="mt-8 border-t border-white/[0.06] pt-4 text-center">
+        <button
+          type="button"
+          onClick={() => onOpenLegal?.()}
+          className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-full px-3 text-[11px] font-medium text-text-3 transition hover:text-white"
+        >
+          <ShieldCheck size={13} className="text-up" />
+          <span>GESTOR OF · M2 DIGITAN · Privacidade, Termos &amp; Cookies</span>
+        </button>
+      </footer>
     </div>
   );
 }

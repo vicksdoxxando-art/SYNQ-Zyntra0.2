@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -94,6 +94,15 @@ export function OwnerPanelSheet({
     mode: 'warn' | 'suspend' | 'ban' | 'delete';
     reason: string;
   } | null>(null);
+  const modDraftRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!modDraft) return;
+    const t = window.setTimeout(() => {
+      modDraftRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 60);
+    return () => window.clearTimeout(t);
+  }, [modDraft?.targetId, modDraft?.mode]);
 
   // Founder or Active Moderator Lock
   if (!canModerateUsers(currentUser)) return null;
@@ -223,6 +232,21 @@ export function OwnerPanelSheet({
       maxHeight="90dvh"
     >
       <div className="space-y-4 p-4 pb-10">
+        {adminNotice && (
+          <div
+            role="status"
+            className={`sticky top-2 z-20 flex items-center gap-2 rounded-xl px-3.5 py-2.5 text-xs font-medium shadow-lg backdrop-blur-md hairline ${
+              adminNotice.isError ? 'bg-down/20 text-down' : 'bg-[#122620]/95 text-up'
+            }`}
+          >
+            {adminNotice.isError ? (
+              <AlertTriangle size={14} className="shrink-0" />
+            ) : (
+              <Check size={14} className="shrink-0" />
+            )}
+            <span>{adminNotice.text}</span>
+          </div>
+        )}
         {/* Customizable Brand Name Control (Founder Only) */}
         {isFounder && (
           <form onSubmit={saveBrand} className="space-y-2 rounded-2xl bg-surface-2 p-3.5 hairline">
@@ -489,7 +513,7 @@ export function OwnerPanelSheet({
                                       onRefresh();
                                     }}
                                     aria-label={`Nível de selo verificado para ${acct.handle}`}
-                                    className="rounded-lg bg-surface-3 px-2 py-1 text-[11px] font-medium text-white outline-none hairline"
+                                    className="min-h-[40px] rounded-lg bg-surface-3 px-2.5 py-1.5 text-xs font-medium text-white outline-none hairline touch-manipulation"
                                   >
                                     <option value="none">Nenhum</option>
                                     <option value="blue">Azul - Padrão</option>
@@ -528,7 +552,7 @@ export function OwnerPanelSheet({
                                       onRefresh();
                                     }}
                                     aria-label={`Cargo de moderação para ${acct.handle}`}
-                                    className="rounded-lg bg-surface-3 px-2 py-1 text-[11px] font-medium text-white outline-none hairline"
+                                    className="min-h-[40px] rounded-lg bg-surface-3 px-2.5 py-1.5 text-xs font-medium text-white outline-none hairline touch-manipulation"
                                   >
                                     <option value="user">Usuário</option>
                                     <option value="moderator">Moderador / Dev</option>
@@ -663,7 +687,10 @@ export function OwnerPanelSheet({
                           </div>
 
                           {!isCurrent && canModerateThis && modDraft?.targetId === acct.id && (
-                            <div className="space-y-2.5 rounded-xl bg-[#0B0B0D] p-3 hairline">
+                            <div
+                              ref={modDraftRef}
+                              className="space-y-2.5 rounded-xl bg-[#0B0B0D] p-3 ring-1 ring-down/35"
+                            >
                               {modDraft.mode === 'delete' ? (
                                 <p className="text-xs font-medium text-down">
                                   Confirmar exclusão permanente de {acct.handle}?

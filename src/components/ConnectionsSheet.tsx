@@ -17,6 +17,7 @@ import {
   fetchSpotifyProfileAndPlaying,
   isSpotifyConfigured,
 } from '@/services/spotify';
+import { sanitizeExternalUrl } from '@/utils/format';
 
 interface ConnectionsSheetProps {
   open: boolean;
@@ -282,17 +283,22 @@ export function ConnectionsSheet({ open, onClose, user, onSaved }: ConnectionsSh
                     )}
 
                     <div className="flex items-center gap-1.5 shrink-0">
-                      {spotifyActivity.externalUrl && (
-                        <a
-                          href={spotifyActivity.externalUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          aria-label="Abrir no Spotify"
-                          className="flex h-8 w-8 items-center justify-center rounded-lg bg-surface-3 text-text-2 hover:text-white"
-                        >
-                          <ExternalLink size={13} />
-                        </a>
-                      )}
+                      {(() => {
+                        const safeSpotUrl = spotifyActivity.externalUrl
+                          ? sanitizeExternalUrl(spotifyActivity.externalUrl)
+                          : null;
+                        return safeSpotUrl ? (
+                          <a
+                            href={safeSpotUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label="Abrir no Spotify"
+                            className="flex h-8 w-8 items-center justify-center rounded-lg bg-surface-3 text-text-2 hover:text-white"
+                          >
+                            <ExternalLink size={13} />
+                          </a>
+                        ) : null;
+                      })()}
                       <button
                         type="button"
                         disabled={spotifyBusy}

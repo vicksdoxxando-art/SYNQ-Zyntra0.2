@@ -239,6 +239,7 @@ export function StoryViewerModal({
                 </div>
                 <div className="truncate text-[11px] text-white/70">
                   {current.authorHandle} · {timeAgo(current.createdAt)}
+                  {!highlightId ? ' · Expira em 24h' : ''}
                 </div>
               </div>
             </div>

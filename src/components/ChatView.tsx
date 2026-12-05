@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import {
   buildNewUser,
+  canModerateUsers,
   canSendDirectMessage,
   createChatThread,
   createGroupThread,
@@ -69,6 +70,7 @@ interface ChatViewProps {
   chatNotes: ChatNote[];
   requests: CommunityRequest[];
   onSendMessage: (chatId: string, text: string, media?: Awaited<ReturnType<typeof prepareFile>>) => void;
+  onDeleteMessage?: (chatId: string, msgId: string) => void;
   onMarkRead: (chatId: string) => void;
   onStartCall: (call: ActiveCallSession) => void;
   onOpenWatchParty: (
@@ -139,6 +141,7 @@ export function ChatView({
   chatNotes,
   requests,
   onSendMessage,
+  onDeleteMessage,
   onMarkRead,
   onStartCall,
   onOpenWatchParty,
@@ -150,6 +153,8 @@ export function ChatView({
   initialChatId = null,
 }: ChatViewProps) {
   const [selectedId, setSelectedId] = useState<string | null>(initialChatId);
+  const [optimisticThread, setOptimisticThread] = useState<ChatThread | null>(null);
+  const [dmNotice, setDmNotice] = useState('');
   const [query, setQuery] = useState('');
   const [draft, setDraft] = useState('');
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -179,7 +184,9 @@ export function ChatView({
   );
   const [notifPromptDismissed, setNotifPromptDismissed] = useState(false);
 
-  const activeThread = chats.find((c) => c.id === selectedId) || null;
+  const activeThread =
+    chats.find((c) => c.id === selectedId) ||
+    (optimisticThread?.id === selectedId ? optimisticThread : null);
   const otherAccounts = (() => {
     const raw = accounts.filter((a) => a.id !== user.id && !a.suspended && !a.banned);
     const seenHandles = new Set<string>();
@@ -210,6 +217,12 @@ export function ChatView({
   }, [initialChatId]);
 
   useEffect(() => {
+    if (optimisticThread && chats.some((c) => c.id === optimisticThread.id)) {
+      setOptimisticThread(null);
+    }
+  }, [chats, optimisticThread?.id]);
+
+  useEffect(() => {
     onThreadActiveChange?.(Boolean(activeThread), activeThread?.id ?? null);
     setPickerOpen(false);
   }, [Boolean(activeThread), activeThread?.id]);
@@ -219,6 +232,56 @@ export function ChatView({
       onThreadActiveChange?.(false, null);
     };
   }, []);
+
+  useEffect(() => {
+    const handleBack = (e: Event) => {
+      if (e.defaultPrevented) return;
+      if (noteMusicPickerOpen) {
+        e.preventDefault();
+        setNoteMusicPickerOpen(false);
+        return;
+      }
+      if (viewingNote) {
+        e.preventDefault();
+        setViewingNote(null);
+        return;
+      }
+      if (noteComposerOpen) {
+        e.preventDefault();
+        setNoteComposerOpen(false);
+        return;
+      }
+      if (detailsOpen) {
+        e.preventDefault();
+        setDetailsOpen(false);
+        return;
+      }
+      if (newChatOpen) {
+        e.preventDefault();
+        setNewChatOpen(false);
+        return;
+      }
+      if (pickerOpen) {
+        e.preventDefault();
+        setPickerOpen(false);
+        return;
+      }
+      if (selectedId) {
+        e.preventDefault();
+        setSelectedId(null);
+      }
+    };
+    window.addEventListener('synq:back', handleBack);
+    return () => window.removeEventListener('synq:back', handleBack);
+  }, [
+    noteMusicPickerOpen,
+    viewingNote,
+    noteComposerOpen,
+    detailsOpen,
+    newChatOpen,
+    pickerOpen,
+    selectedId,
+  ]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -817,6 +880,10 @@ export function ChatView({
             )}
             {activeThread.messages.map((msg) => {
               const mine = msg.senderId === user.id;
+              const canDeleteMsg = Boolean(
+                onDeleteMessage &&
+                  (mine || activeThread.ownerId === user.id || canModerateUsers(user))
+              );
               const isSticker = Boolean(msg.media?.name?.startsWith('sticker:') && !msg.text);
               return (
                 <div key={msg.id} className={`flex flex-col ${mine ? 'items-end' : 'items-start'}`}>
@@ -838,16 +905,29 @@ export function ChatView({
                       {msg.media && (
                         <div className="mb-1.5 overflow-hidden rounded-xl bg-black">
                           {msg.media.kind === 'video' ? (
-                            <video src={msg.media.dataUrl} controls className="max-h-56 w-full object-contain" />
+                            <video src={msg.media.dataUrl} controls playsInline className="max-h-56 w-full object-contain" />
                           ) : (
-                            <img src={msg.media.dataUrl} alt="Anexo" referrerPolicy="no-referrer" className="max-h-56 w-full object-cover" />
+                            <img src={msg.media.dataUrl} alt="Anexo de mídia" referrerPolicy="no-referrer" className="max-h-56 w-full object-cover" />
                           )}
                         </div>
                       )}
-                      {msg.text && <p>{msg.text}</p>}
+                      {msg.text && <p className="break-words">{msg.text}</p>}
                     </div>
                   )}
-                  <span className="mt-0.5 px-1 text-[10px] text-text-3">{timeAgo(msg.createdAt)}</span>
+                  <div className="mt-0.5 flex items-center gap-1.5 px-1">
+                    <span className="text-[10px] text-text-3">{timeAgo(msg.createdAt)}</span>
+                    {canDeleteMsg && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteMessage?.(activeThread.id, msg.id)}
+                        aria-label="Apagar mensagem"
+                        title="Apagar mensagem"
+                        className="flex min-h-[28px] min-w-[28px] items-center justify-center rounded-full text-text-3 touch-manipulation transition hover:bg-white/5 hover:text-down"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    )}
+                  </div>
                 </div>
               );
             })}
@@ -1061,6 +1141,11 @@ export function ChatView({
 
           <div className="space-y-2">
             <div className="text-xs font-semibold text-text-2">Mensagem Direta para Contas</div>
+            {dmNotice && (
+              <div className="rounded-xl border border-down/30 bg-down/10 px-3 py-2 text-xs text-down">
+                {dmNotice}
+              </div>
+            )}
             {otherAccounts.length === 0 ? (
               <p className="py-4 text-xs text-text-3">
                 Nenhuma outra conta encontrada no momento.
@@ -1069,8 +1154,17 @@ export function ChatView({
               otherAccounts.map((peer) => {
                 const dmCheck = canSendDirectMessage(user, peer);
                 const startDirectChat = () => {
-                  if (!dmCheck.allowed) return;
+                  if (!dmCheck.allowed) {
+                    setDmNotice(
+                      dmCheck.reason || `${peer.name} restringiu mensagens diretas.`
+                    );
+                    window.setTimeout(() => setDmNotice(''), 3500);
+                    return;
+                  }
+                  setDmNotice('');
+                  setQuery('');
                   const thread = createChatThread({ currentUserId: user.id, peer });
+                  setOptimisticThread(thread);
                   setNewChatOpen(false);
                   onChatsChanged();
                   setSelectedId(thread.id);
@@ -1186,6 +1280,10 @@ export function ChatView({
             )}
           </div>
 
+          <p className="text-center text-[11px] text-text-3">
+            Sua nota de texto e música fica visível por 24h e some automaticamente.
+          </p>
+
           <button
             type="submit"
             disabled={!noteText.trim() && !noteMusic}
@@ -1218,7 +1316,9 @@ export function ChatView({
                 <Avatar name={viewingNote.name} src={viewingNote.avatar} size={38} ring />
                 <div>
                   <div className="text-sm font-semibold text-white">{viewingNote.name}</div>
-                  <div className="text-xs text-text-3">{viewingNote.handle}</div>
+                  <div className="text-xs text-text-3">
+                    {viewingNote.handle} · Expira em 24h
+                  </div>
                 </div>
               </button>
               <button

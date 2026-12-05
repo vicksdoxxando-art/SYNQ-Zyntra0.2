@@ -27,6 +27,7 @@ import {
   buildNewUser,
   canModerateUsers,
   createChatThread,
+  deleteChatMessage,
   deletePost,
   getAccounts,
   getBrandName,
@@ -45,6 +46,7 @@ import {
   getSentinelaAlerts,
   getStarredCryptoIds,
   getStories,
+  hydratePostsFromMediaVault,
   isFounderUser,
   isOfficialAccountId,
   markChatRead,
@@ -120,11 +122,18 @@ import {
   StoryViewerModal,
 } from '@/components/StoryModals';
 import {
+  installNotificationAudioUnlockListeners,
   playNotificationChime,
   showDeviceNotification,
   startIncomingCallRingtone,
   unlockNotificationAudio,
 } from '@/utils/deviceNotifications';
+import {
+  LegalComplianceModal,
+  readCookiePreferences,
+  saveCookiePreferences,
+  type CookiePreferences,
+} from '@/components/LegalComplianceModal';
 
 type TabKey = 'feed' | 'reels' | 'chat' | 'cinema' | 'crypto' | 'profile';
 
@@ -206,13 +215,37 @@ export default function App() {
     return Boolean(initial?.settings?.appLockEnabled && initial.security?.pinHash);
   });
   const [introDone, setIntroDone] = useState(false);
+  const [legalOpen, setLegalOpen] = useState(false);
+  const [cookiePrefs, setCookiePrefs] = useState<CookiePreferences | null>(() =>
+    readCookiePreferences()
+  );
+  const [returnUserBeforeAddLogin, setReturnUserBeforeAddLogin] = useState<AuthUser | null>(null);
 
   const tabRef = useRef<TabKey>(tab);
   tabRef.current = tab;
+  const tabHistoryRef = useRef<TabKey[]>([]);
+  const navigatingBackRef = useRef(false);
+  const prevTrackedTabRef = useRef<TabKey>(tab);
   const openChatThreadRef = useRef<string | null>(null);
   const watchedUserIdRef = useRef<string | null>(null);
   const seenMessageIdsRef = useRef<Set<string> | null>(null);
   const seenNotifIdsRef = useRef<Set<string> | null>(null);
+
+  // Track user-initiated tab transitions for mobile hardware Back button history
+  useEffect(() => {
+    if (prevTrackedTabRef.current === tab) return;
+    const prev = prevTrackedTabRef.current;
+    prevTrackedTabRef.current = tab;
+    if (navigatingBackRef.current) {
+      navigatingBackRef.current = false;
+      return;
+    }
+    const hist = tabHistoryRef.current;
+    if (hist[hist.length - 1] !== prev) {
+      hist.push(prev);
+      if (hist.length > 12) hist.shift();
+    }
+  }, [tab]);
 
   const scheduleNavHide = (delayMs = 3000) => {
     if (navTimerRef.current !== null) {
@@ -286,6 +319,10 @@ export default function App() {
     let active = true;
     let syncTimer: number | null = null;
 
+    void hydratePostsFromMediaVault().then((restored) => {
+      if (restored && active) setPosts(getPosts());
+    });
+
     const syncNow = async () => {
       try {
         const sessionUser = await restoreCloudSession();
@@ -300,7 +337,8 @@ export default function App() {
           );
           upsertSyncedAccount(sessionUser, { setAsCurrent: !preserveSwitched });
         }
-        refreshAll();
+        await hydratePostsFromMediaVault();
+        if (active) refreshAll();
       } catch (err) {
         if (err instanceof CloudAuthError && err.code === 'ACCOUNT_DELETED') {
           if (!active) return;
@@ -351,9 +389,11 @@ export default function App() {
       if (syncTimer !== null) window.clearTimeout(syncTimer);
       syncTimer = window.setTimeout(() => {
         syncTimer = null;
-        void bootstrapFromCloud().then(() => {
-          if (active) refreshAll();
-        });
+        void bootstrapFromCloud()
+          .then(() => hydratePostsFromMediaVault())
+          .then(() => {
+            if (active) refreshAll();
+          });
       }, 250);
     });
 
@@ -363,9 +403,11 @@ export default function App() {
       const now = Date.now();
       if (now - lastFocusSyncAt < 4000) return;
       lastFocusSyncAt = now;
-      void bootstrapFromCloud().then(() => {
-        if (active) refreshAll();
-      });
+      void bootstrapFromCloud()
+        .then(() => hydratePostsFromMediaVault())
+        .then(() => {
+          if (active) refreshAll();
+        });
     };
     window.addEventListener('focus', handleVisibilityOrFocus);
     document.addEventListener('visibilitychange', handleVisibilityOrFocus);
@@ -381,20 +423,239 @@ export default function App() {
     };
   }, []);
 
-  // Periodic sync fallback (8s on Chat tab, 18s on other tabs) so messages & notifications arrive in real time even without WS
+  // Mobile / Android hardware Back button interception: close overlays, sub-views, or return tab history before exiting
+  const backStateRef = useRef({
+    user,
+    appLocked,
+    legalOpen,
+    recoveryOpen,
+    ownerPanelOpen,
+    reportTarget,
+    watchPartyOpen: watchParty.open,
+    storyViewerOpen: storyViewer.open,
+    inspectingAuthor: Boolean(inspectingCommentAuthorState),
+    commentPostId,
+    photoPostId,
+    composerOpen,
+    editProfileOpen,
+    accountSwitcherOpen,
+    connectionsOpen,
+    bioMusicPickerOpen,
+    storyComposerOpen,
+    highlightComposerOpen,
+    qrShareOpen,
+    notificationsOpen,
+    hasIncomingCall: Boolean(incomingCall),
+    hasActiveCall: Boolean(activeCall),
+  });
+  backStateRef.current = {
+    user,
+    appLocked,
+    legalOpen,
+    recoveryOpen,
+    ownerPanelOpen,
+    reportTarget,
+    watchPartyOpen: watchParty.open,
+    storyViewerOpen: storyViewer.open,
+    inspectingAuthor: Boolean(inspectingCommentAuthorState),
+    commentPostId,
+    photoPostId,
+    composerOpen,
+    editProfileOpen,
+    accountSwitcherOpen,
+    connectionsOpen,
+    bioMusicPickerOpen,
+    storyComposerOpen,
+    highlightComposerOpen,
+    qrShareOpen,
+    notificationsOpen,
+    hasIncomingCall: Boolean(incomingCall),
+    hasActiveCall: Boolean(activeCall),
+  };
+
   useEffect(() => {
-    if (!user?.id) return;
+    const pushGuard = () => {
+      try {
+        const st = window.history.state as { synqGuard?: boolean } | null;
+        if (!st?.synqGuard) {
+          window.history.pushState({ synqGuard: true }, '');
+        }
+      } catch {
+        // ignore history API failures
+      }
+    };
+
+    pushGuard();
+
+    const handlePopState = () => {
+      const s = backStateRef.current;
+
+      if (s.legalOpen) {
+        setLegalOpen(false);
+        pushGuard();
+        return;
+      }
+
+      if (!s.user || s.appLocked) {
+        const ev = new CustomEvent('synq:back', { cancelable: true });
+        if (!window.dispatchEvent(ev)) {
+          pushGuard();
+        }
+        return;
+      }
+
+      if (s.hasIncomingCall) {
+        setIncomingCall(null);
+        pushGuard();
+        return;
+      }
+
+      if (s.hasActiveCall) {
+        pushGuard();
+        return;
+      }
+
+      if (s.recoveryOpen) {
+        setRecoveryOpen(false);
+        pushGuard();
+        return;
+      }
+      if (s.ownerPanelOpen) {
+        setOwnerPanelOpen(false);
+        pushGuard();
+        return;
+      }
+      if (s.reportTarget) {
+        setReportTarget(null);
+        pushGuard();
+        return;
+      }
+      if (s.watchPartyOpen) {
+        setWatchParty((w) => ({ ...w, open: false }));
+        pushGuard();
+        return;
+      }
+      if (s.storyViewerOpen) {
+        setStoryViewer((sv) => ({ ...sv, open: false }));
+        pushGuard();
+        return;
+      }
+      if (s.inspectingAuthor) {
+        setInspectingCommentAuthorState(null);
+        pushGuard();
+        return;
+      }
+      if (s.commentPostId) {
+        setCommentPostId(null);
+        pushGuard();
+        return;
+      }
+      if (s.photoPostId) {
+        setPhotoPostId(null);
+        pushGuard();
+        return;
+      }
+      if (s.composerOpen) {
+        setComposerOpen(false);
+        pushGuard();
+        return;
+      }
+      if (s.editProfileOpen) {
+        setEditProfileOpen(false);
+        pushGuard();
+        return;
+      }
+      if (s.accountSwitcherOpen) {
+        setAccountSwitcherOpen(false);
+        pushGuard();
+        return;
+      }
+      if (s.connectionsOpen) {
+        setConnectionsOpen(false);
+        pushGuard();
+        return;
+      }
+      if (s.bioMusicPickerOpen) {
+        setBioMusicPickerOpen(false);
+        pushGuard();
+        return;
+      }
+      if (s.storyComposerOpen) {
+        setStoryComposerOpen(false);
+        pushGuard();
+        return;
+      }
+      if (s.highlightComposerOpen) {
+        setHighlightComposerOpen(false);
+        pushGuard();
+        return;
+      }
+      if (s.qrShareOpen) {
+        setQrShareOpen(false);
+        pushGuard();
+        return;
+      }
+      if (s.notificationsOpen) {
+        setNotificationsOpen(false);
+        pushGuard();
+        return;
+      }
+
+      // Ask active tab views (Cinema player, Chat thread, Profile settings/external link, Feed modal)
+      const viewEv = new CustomEvent('synq:back', { cancelable: true });
+      if (!window.dispatchEvent(viewEv)) {
+        pushGuard();
+        return;
+      }
+
+      // Pop tab history or step back to Feed before exiting
+      if (tabHistoryRef.current.length > 0) {
+        const prevTab = tabHistoryRef.current.pop()!;
+        navigatingBackRef.current = true;
+        setTab(prevTab);
+        pushGuard();
+        return;
+      }
+
+      if (tabRef.current !== 'feed') {
+        navigatingBackRef.current = true;
+        setTab('feed');
+        pushGuard();
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  // Periodic sync + immediate wake-up sync so PC <-> Mobile messages, Reels & notes converge seamlessly
+  useEffect(() => {
+    const cleanupAudioUnlock = installNotificationAudioUnlockListeners();
+    if (!user?.id) {
+      return () => cleanupAudioUnlock();
+    }
     let active = true;
-    const intervalMs = tab === 'chat' ? 8000 : 18000;
-    const timer = window.setInterval(() => {
+    const runSync = () => {
       if (document.visibilityState === 'hidden') return;
-      void bootstrapFromCloud().then(() => {
-        if (active) refreshAll();
-      });
-    }, intervalMs);
+      void bootstrapFromCloud()
+        .then(() => hydratePostsFromMediaVault())
+        .then(() => {
+          if (active) refreshAll();
+        });
+    };
+    const intervalMs = tab === 'chat' ? 6000 : 15000;
+    const timer = window.setInterval(runSync, intervalMs);
+    const onWake = () => {
+      if (document.visibilityState === 'visible') runSync();
+    };
+    document.addEventListener('visibilitychange', onWake);
+    window.addEventListener('focus', onWake);
     return () => {
       active = false;
+      cleanupAudioUnlock();
       window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onWake);
+      window.removeEventListener('focus', onWake);
     };
   }, [user?.id, tab]);
 
@@ -835,6 +1096,50 @@ export default function App() {
     </div>
   ) : null;
 
+  const cookieBannerEl =
+    introDone && !cookiePrefs ? (
+      <div
+        role="region"
+        aria-label="Aviso de cookies e privacidade"
+        className="liquid-glass fixed bottom-3 left-1/2 z-[90] flex w-[calc(100%-1.5rem)] max-w-lg -translate-x-1/2 items-center justify-between gap-2.5 rounded-2xl px-3.5 py-2.5 shadow-2xl"
+      >
+        <p className="min-w-0 flex-1 text-[11px] leading-snug text-text-2">
+          Usamos cookies essenciais (GESTOR OF / M2 DIGITAN).{' '}
+          <button
+            type="button"
+            onClick={() => setLegalOpen(true)}
+            className="font-semibold text-up underline underline-offset-2"
+          >
+            Configurar
+          </button>
+        </p>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() =>
+              setCookiePrefs(
+                saveCookiePreferences({ analytics: false, thirdPartyEmbeds: true })
+              )
+            }
+            className="liquid-glass-btn min-h-[34px] rounded-xl px-2.5 text-[11px] font-semibold text-white"
+          >
+            Essenciais
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              setCookiePrefs(
+                saveCookiePreferences({ analytics: true, thirdPartyEmbeds: true })
+              )
+            }
+            className="liquid-glass-accent min-h-[34px] rounded-xl px-3 text-[11px] font-bold text-black"
+          >
+            Aceitar
+          </button>
+        </div>
+      </div>
+    ) : null;
+
   // Login screen (zero fake accounts, zero PINs)
   if (!user) {
     return (
@@ -843,7 +1148,20 @@ export default function App() {
         <LoginView
           externalNotice={accountDeletedNotice}
           initialIdentifier={initialLoginIdentifier}
+          onOpenLegal={() => setLegalOpen(true)}
+          onCancelReturn={
+            returnUserBeforeAddLogin
+              ? () => {
+                  const restored = returnUserBeforeAddLogin;
+                  setReturnUserBeforeAddLogin(null);
+                  setCurrentUserId(restored.id);
+                  setUser(restored);
+                  refreshAll();
+                }
+              : undefined
+          }
           onSuccess={(u) => {
+            setReturnUserBeforeAddLogin(null);
             setAccountDeletedNotice('');
             setInitialLoginIdentifier('');
             setUser(u);
@@ -851,6 +1169,12 @@ export default function App() {
             refreshAll();
           }}
         />
+        <LegalComplianceModal
+          open={legalOpen}
+          onClose={() => setLegalOpen(false)}
+          onPreferencesSaved={(prefs) => setCookiePrefs(prefs)}
+        />
+        {cookieBannerEl}
         {recoveryModalEl}
       </div>
     );
@@ -1238,6 +1562,7 @@ export default function App() {
               chatNotes={chatNotes}
               requests={requests}
               onSendMessage={handleSendChat}
+              onDeleteMessage={(chatId, msgId) => setChats(deleteChatMessage(chatId, msgId, user.id))}
               onMarkRead={handleMarkChatRead}
               onStartCall={(call) => setActiveCall(call)}
               onOpenWatchParty={(roomId, title, initialVideoUrl, isPublicRoom) => {
@@ -1329,6 +1654,7 @@ export default function App() {
               onSettingsUpdated={refreshAll}
               onLockNow={() => setAppLocked(true)}
               onLogout={handleLogout}
+              onOpenLegal={() => setLegalOpen(true)}
             />
             </div>
           )}
@@ -1558,6 +1884,7 @@ export default function App() {
             refreshAll();
           }}
           onAddAccount={(prefill) => {
+            setReturnUserBeforeAddLogin(user);
             setInitialLoginIdentifier(prefill || '');
             setCurrentUserId(null);
             setUser(null);
@@ -1727,6 +2054,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
+                    unlockNotificationAudio();
                     const pending = incomingCall;
                     setIncomingCall(null);
                     setActiveCall({
@@ -1742,7 +2070,7 @@ export default function App() {
                       chatId: pending.chatId,
                     });
                   }}
-                  className="flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-full bg-up px-4 text-sm font-semibold text-black transition active:scale-95"
+                  className="liquid-glass-accent flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-full px-4 text-sm font-semibold text-black transition active:scale-95"
                 >
                   {incomingCall.video ? <Video size={18} /> : <Phone size={18} />}
                   Atender
@@ -1777,6 +2105,12 @@ export default function App() {
           </div>
         )}
 
+        <LegalComplianceModal
+          open={legalOpen}
+          onClose={() => setLegalOpen(false)}
+          onPreferencesSaved={(prefs) => setCookiePrefs(prefs)}
+        />
+        {cookieBannerEl}
         {ownerPanelEl}
         {recoveryModalEl}
       </div>

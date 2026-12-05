@@ -127,7 +127,11 @@ export function AiCinemaPoster({ item, onClick, compact = false }: AiCinemaPoste
           )}
           <span className="tabular-nums">{item.releaseYear}</span>
         </span>
-        {item.dubbedPtBr ? (
+        {item.isLiveChannel || item.category === 'Ao Vivo' ? (
+          <span className="rounded bg-down px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wide text-white shadow">
+            AO VIVO
+          </span>
+        ) : item.dubbedPtBr ? (
           <span className="rounded bg-black/75 px-1.5 py-0.5 text-[9px] font-bold text-up backdrop-blur-sm">
             PT-BR
           </span>

@@ -39,6 +39,7 @@ import {
 import { Avatar } from '@/components/Avatar';
 import { VerifiedBadge } from '@/components/VerifiedBadge';
 import { UserProfileSheet } from '@/components/UserProfileSheet';
+import { VaultVideo } from '@/components/VaultVideo';
 import { formatCount, timeAgo } from '@/utils/format';
 import { ambientPlayer } from '@/utils/audio';
 import {
@@ -125,6 +126,22 @@ export function FeedView({
       stopFeedAudio();
     };
   }, []);
+
+  useEffect(() => {
+    if (!inspectingAccountId && !openMenuId) return;
+    const onBack = (ev: Event) => {
+      ev.preventDefault();
+      if (openMenuId) {
+        setOpenMenuId(null);
+        return;
+      }
+      if (inspectingAccountId) {
+        setInspectingAccountId(null);
+      }
+    };
+    window.addEventListener('synq:back', onBack);
+    return () => window.removeEventListener('synq:back', onBack);
+  }, [inspectingAccountId, openMenuId]);
 
   // Consulta direta à nuvem para busca de perfis no Explorar
   useEffect(() => {
@@ -609,8 +626,11 @@ export function FeedView({
                               className="h-full w-full object-cover"
                             />
                           ) : item.media?.kind === 'video' ? (
-                            <video
+                            <VaultVideo
+                              postId={item.id}
                               src={item.media.dataUrl}
+                              posterUrl={item.media.posterUrl}
+                              fallbackAlt={item.caption || 'Vídeo no Explorar'}
                               muted
                               playsInline
                               preload="metadata"
@@ -673,8 +693,11 @@ export function FeedView({
                               className="h-full w-full object-cover"
                             />
                           ) : item.media?.kind === 'video' ? (
-                            <video
+                            <VaultVideo
+                              postId={item.id}
                               src={item.media.dataUrl}
+                              posterUrl={item.media.posterUrl}
+                              fallbackAlt={item.caption || 'Vídeo relacionado'}
                               muted
                               playsInline
                               preload="metadata"
@@ -1072,9 +1095,11 @@ export function FeedView({
                         <div className={shouldBlur ? 'blur-xl scale-105 transition' : 'transition'}>
                           {post.media.kind === 'video' ? (
                             <div className="relative aspect-[9/12] max-h-[420px] w-full overflow-hidden bg-black">
-                              <video
+                              <VaultVideo
+                                postId={post.id}
                                 src={post.media.dataUrl}
-                                poster={post.media.posterUrl}
+                                posterUrl={post.media.posterUrl}
+                                fallbackAlt={post.caption || 'Vídeo do feed'}
                                 autoPlay
                                 loop
                                 muted

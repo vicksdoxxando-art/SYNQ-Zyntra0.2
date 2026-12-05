@@ -15,7 +15,7 @@ import type { CryptoAsset } from '@/store';
 import { searchDirectDexScreener } from '@/services/cryptoClientFallback';
 import { Sparkline } from '@/components/Sparkline';
 import { Sheet } from '@/components/Sheet';
-import { formatPrice } from '@/utils/format';
+import { formatPrice, sanitizeExternalUrl } from '@/utils/format';
 
 interface CryptoViewProps {
   assets: CryptoAsset[];
@@ -917,17 +917,20 @@ export function CryptoView({
               </div>
             </div>
 
-            {selected.dexUrl && (
-              <a
-                href={selected.dexUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-full bg-white text-xs font-semibold text-black hover:bg-white/90"
-              >
-                <ExternalLink size={14} />
-                Abrir par completo na DexScreener
-              </a>
-            )}
+            {(() => {
+              const safeDexUrl = selected.dexUrl ? sanitizeExternalUrl(selected.dexUrl) : null;
+              return safeDexUrl ? (
+                <a
+                  href={safeDexUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-full bg-white text-xs font-semibold text-black hover:bg-white/90"
+                >
+                  <ExternalLink size={14} />
+                  Abrir par completo na DexScreener
+                </a>
+              ) : null;
+            })()}
           </div>
         )}
       </Sheet>

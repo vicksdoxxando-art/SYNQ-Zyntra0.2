@@ -363,17 +363,22 @@ export function UserProfileSheet({
                   </div>
                 </div>
               </div>
-              {liveAccount.spotifyActivity.externalUrl && (
-                <a
-                  href={liveAccount.spotifyActivity.externalUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  aria-label="Abrir no Spotify"
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-surface-3 text-white hover:bg-white hover:text-black"
-                >
-                  <ExternalLink size={13} />
-                </a>
-              )}
+              {(() => {
+                const safeSpotUrl = liveAccount.spotifyActivity.externalUrl
+                  ? sanitizeExternalUrl(liveAccount.spotifyActivity.externalUrl)
+                  : null;
+                return safeSpotUrl ? (
+                  <a
+                    href={safeSpotUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label="Abrir no Spotify"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-surface-3 text-white hover:bg-white hover:text-black"
+                  >
+                    <ExternalLink size={13} />
+                  </a>
+                ) : null;
+              })()}
             </div>
           )}
 

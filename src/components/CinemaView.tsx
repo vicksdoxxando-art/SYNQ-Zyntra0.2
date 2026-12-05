@@ -25,7 +25,7 @@ import { sanitizeExternalUrl } from '@/utils/format';
 import { AiCinemaPoster } from '@/components/AiCinemaPoster';
 import { CinemaTrailerFrame } from '@/components/CinemaTrailerFrame';
 
-export type CinemaCategory = 'Filme' | 'Série' | 'Anime';
+export type CinemaCategory = 'Filme' | 'Série' | 'Anime' | 'Ao Vivo';
 
 export interface CinemaWatchOffer {
   provider: string;
@@ -37,6 +37,8 @@ export interface CinemaCandidate {
   id: string;
   title: string;
   originalTitle?: string;
+  imdbId?: string;
+  tmdbId?: string;
   category: CinemaCategory;
   releaseYear: number;
   genre: string;
@@ -44,6 +46,8 @@ export interface CinemaCandidate {
   trailerYoutubeId: string;
   directVideoUrl?: string;
   isFullStream?: boolean;
+  isLiveChannel?: boolean;
+  liveChannelGroup?: string;
   coverImageUrl?: string;
   backdropUrl?: string;
   watchOffers?: CinemaWatchOffer[];
@@ -164,6 +168,120 @@ function formatOfferLabel(type: CinemaWatchOffer['type']): string {
   if (type === 'ads') return 'Grátis c/ Anúncios';
   if (type === 'rent') return 'Aluguel';
   return 'Catálogo';
+}
+
+type ModalStreamMode =
+  | 'addon1'
+  | 'addon2'
+  | 'addon3'
+  | 'addon4'
+  | 'addon5'
+  | 'mp4'
+  | 'youtube';
+
+type AddonProviderId = 'addon1' | 'addon2' | 'addon3' | 'addon4' | 'addon5';
+
+const ADDON_PROVIDERS: Array<{ id: AddonProviderId; label: string }> = [
+  { id: 'addon1', label: 'Addon 1 · VidNest Sem Ads' },
+  { id: 'addon2', label: 'Addon 2 · VidLink HD' },
+  { id: 'addon3', label: 'Addon 3 · AutoEmbed' },
+  { id: 'addon4', label: 'Addon 4 · VidSrc Su' },
+  { id: 'addon5', label: 'Addon 5 · VidFast HD' },
+];
+
+interface ProbedStreamInfo {
+  id: AddonProviderId;
+  label: string;
+  url: string;
+  reachable: boolean;
+  embeddable: boolean;
+  status: number;
+  reason?: string;
+}
+
+function buildAddonEmbedUrl(
+  provider: AddonProviderId,
+  imdbId: string | undefined,
+  category: CinemaCategory,
+  season: number,
+  episode: number,
+  tmdbId?: string
+): string | undefined {
+  const cleanImdb = imdbId ? imdbId.trim() : '';
+  const cleanTmdb = tmdbId ? tmdbId.trim() : '';
+  const validImdb = /^tt\d{5,12}$/i.test(cleanImdb) ? cleanImdb : '';
+  const validTmdb = /^\d{1,12}$/.test(cleanTmdb) ? cleanTmdb : '';
+  if ((!validImdb && !validTmdb) || category === 'Ao Vivo') return undefined;
+  const isSeries = category === 'Série' || category === 'Anime';
+  const s = Math.max(1, season);
+  const e = Math.max(1, episode);
+  const preferredId = validTmdb || validImdb;
+
+  if (provider === 'addon1') {
+    return isSeries
+      ? `https://vidnest.fun/tv/${preferredId}/${s}/${e}`
+      : `https://vidnest.fun/movie/${preferredId}`;
+  }
+  if (provider === 'addon2') {
+    if (isSeries && !validTmdb) return undefined;
+    return isSeries
+      ? `https://vidlink.pro/tv/${validTmdb}/${s}/${e}?primaryColor=00D18F&autoplay=true`
+      : `https://vidlink.pro/movie/${preferredId}?primaryColor=00D18F&autoplay=true`;
+  }
+  if (provider === 'addon3') {
+    if (validTmdb) {
+      return isSeries
+        ? `https://autoembed.me/tv/tmdb/${validTmdb}-${s}-${e}`
+        : `https://autoembed.me/movie/tmdb/${validTmdb}`;
+    }
+    return isSeries
+      ? `https://autoembed.me/tv/imdb/${validImdb}-${s}-${e}`
+      : `https://autoembed.me/movie/imdb/${validImdb}`;
+  }
+  if (provider === 'addon4') {
+    return isSeries
+      ? `https://vidsrc.su/embed/tv/${preferredId}/${s}/${e}`
+      : `https://vidsrc.su/embed/movie/${preferredId}`;
+  }
+  return isSeries
+    ? `https://vidfast.vc/tv/${preferredId}/${s}/${e}?theme=00D18F`
+    : `https://vidfast.vc/movie/${preferredId}?theme=00D18F`;
+}
+
+async function resolveMediaIdsClientFallback(
+  title: string,
+  originalTitle: string | undefined,
+  category: CinemaCategory
+): Promise<{ imdbId: string | null; tmdbId: string | null }> {
+  if (category === 'Ao Vivo') return { imdbId: null, tmdbId: null };
+  const type = category === 'Filme' ? 'movie' : 'series';
+  const queries = [originalTitle, title].filter((q): q is string => Boolean(q && q.trim()));
+  for (const q of queries) {
+    try {
+      const res = await fetch(
+        `https://v3-cinemeta.strem.io/catalog/${type}/top/search=${encodeURIComponent(q.trim())}.json`,
+        { signal: AbortSignal.timeout(4000) }
+      );
+      if (!res.ok) continue;
+      const json = (await res.json()) as {
+        metas?: Array<{ id?: string; imdb_id?: string; moviedb_id?: string | number; name?: string }>;
+      };
+      const norm = q.trim().toLowerCase();
+      const hit =
+        (json.metas ?? []).find((m) => String(m.name || '').trim().toLowerCase() === norm) ||
+        (json.metas ?? [])[0];
+      const candImdb = String(hit?.imdb_id || hit?.id || '').trim();
+      const candTmdb = hit?.moviedb_id ? String(hit.moviedb_id).trim() : '';
+      const validImdb = /^tt\d{5,}$/i.test(candImdb) ? candImdb : null;
+      const validTmdb = /^\d{1,12}$/.test(candTmdb) ? candTmdb : null;
+      if (validImdb || validTmdb) {
+        return { imdbId: validImdb, tmdbId: validTmdb };
+      }
+    } catch {
+      // try next query
+    }
+  }
+  return { imdbId: null, tmdbId: null };
 }
 
 interface HorizontalRowProps {
@@ -354,6 +472,11 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
   const [error, setError] = useState('');
   const [saveNotice, setSaveNotice] = useState('');
   const [previewItem, setPreviewItem] = useState<CinemaCandidate | null>(null);
+  const [modalStreamMode, setModalStreamMode] = useState<ModalStreamMode>('youtube');
+  const [episodeSeason, setEpisodeSeason] = useState(1);
+  const [episodeNumber, setEpisodeNumber] = useState(1);
+  const [probedStreams, setProbedStreams] = useState<Partial<Record<AddonProviderId, ProbedStreamInfo>>>({});
+  const [probingStreams, setProbingStreams] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const [savedItems, setSavedItems] = useState<CinemaCandidate[]>(() =>
@@ -361,9 +484,14 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
   );
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchExpanded, setSearchExpanded] = useState(false);
+  const [showSavedOnly, setShowSavedOnly] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState<'all' | 'Grátis' | CinemaCategory>('all');
   const [preferDubbedPtBr, setPreferDubbedPtBr] = useState(true);
+  const [heroSlideIdx, setHeroSlideIdx] = useState(0);
+  const [heroPaused, setHeroPaused] = useState(false);
 
+  const [liveRow, setLiveRow] = useState<CatalogRowState>(INITIAL_ROW_STATE);
   const [freeRow, setFreeRow] = useState<CatalogRowState>(INITIAL_ROW_STATE);
   const [moviesRow, setMoviesRow] = useState<CatalogRowState>(INITIAL_ROW_STATE);
   const [seriesRow, setSeriesRow] = useState<CatalogRowState>(INITIAL_ROW_STATE);
@@ -371,6 +499,18 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
   const [searchRow, setSearchRow] = useState<CatalogRowState>({ ...INITIAL_ROW_STATE, loading: false });
 
   const recoveredIdsRef = useRef<Set<string>>(new Set());
+  const myListSectionRef = useRef<HTMLDivElement | null>(null);
+
+  // Hardware Back support closes the Cinema player modal instead of leaving the page
+  useEffect(() => {
+    if (!previewItem) return;
+    const onBack = (ev: Event) => {
+      ev.preventDefault();
+      setPreviewItem(null);
+    };
+    window.addEventListener('synq:back', onBack);
+    return () => window.removeEventListener('synq:back', onBack);
+  }, [previewItem]);
 
   useEffect(() => {
     setSavedItems(readInitialSavedCinema(user));
@@ -521,6 +661,7 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
   }, []);
 
   useEffect(() => {
+    void loadCategoryStrip('Ao Vivo', setLiveRow, { page: 1, append: false, dubbedFirst: true });
     void loadCategoryStrip('Grátis', setFreeRow, { page: 1, append: false, dubbedFirst: preferDubbedPtBr });
     void loadCategoryStrip('Filme', setMoviesRow, { page: 1, append: false, dubbedFirst: preferDubbedPtBr });
     void loadCategoryStrip('Série', setSeriesRow, { page: 1, append: false, dubbedFirst: preferDubbedPtBr });
@@ -559,6 +700,7 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
   const patchItemEverywhere = useCallback((enriched: CinemaCandidate) => {
     const patchList = (list: CinemaCandidate[]) =>
       list.map((c) => (c.id === enriched.id ? enriched : c));
+    setLiveRow((p) => ({ ...p, items: patchList(p.items) }));
     setFreeRow((p) => ({ ...p, items: patchList(p.items) }));
     setMoviesRow((p) => ({ ...p, items: patchList(p.items) }));
     setSeriesRow((p) => ({ ...p, items: patchList(p.items) }));
@@ -583,39 +725,101 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
     ) => {
       setResolvingTrailerId(item.id);
       try {
-        const res = await fetch('/api/cinema/resolve-trailer', {
-          method: 'POST',
-          headers: buildAuthHeaders(),
-          body: JSON.stringify({
-            title: item.title,
-            category: item.category,
-            existingYoutubeId: item.trailerYoutubeId,
-            preferDubbed: options?.forceDub ?? preferDubbedPtBr,
-            mode: options?.mode || 'trailer',
-            forceReplace: Boolean(options?.forceReplace),
-          }),
-        });
-        const { data, isHtml } = await readJsonSafe<{
-          youtubeId?: string | null;
-          directVideoUrl?: string;
-          isFullStream?: boolean;
-          dubbedPtBr?: boolean;
-          languageLabel?: string;
-          coverImageUrl?: string;
-        }>(res);
+        let resolvedImdb = item.imdbId;
+        let resolvedTmdb = item.tmdbId;
+        let youtubeId = item.trailerYoutubeId || '';
+        let directVideoUrl = item.directVideoUrl;
+        let isFullStream = Boolean(item.isFullStream);
+        let dubbedPtBr = Boolean(item.dubbedPtBr);
+        let languageLabel = item.languageLabel;
+        let coverImageUrl = item.coverImageUrl;
 
-        if (!isHtml && res.ok && data && (data.youtubeId || data.directVideoUrl)) {
+        try {
+          const res = await fetch('/api/cinema/resolve-trailer', {
+            method: 'POST',
+            headers: buildAuthHeaders(),
+            body: JSON.stringify({
+              title: item.title,
+              originalTitle: item.originalTitle,
+              category: item.category,
+              existingYoutubeId: item.trailerYoutubeId,
+              existingImdbId: item.imdbId,
+              existingTmdbId: item.tmdbId,
+              preferDubbed: options?.forceDub ?? preferDubbedPtBr,
+              mode: options?.mode || 'trailer',
+              forceReplace: Boolean(options?.forceReplace),
+            }),
+          });
+          const { data, isHtml } = await readJsonSafe<{
+            youtubeId?: string | null;
+            imdbId?: string | null;
+            tmdbId?: string | null;
+            directVideoUrl?: string;
+            isFullStream?: boolean;
+            dubbedPtBr?: boolean;
+            languageLabel?: string;
+            coverImageUrl?: string;
+          }>(res);
+
+          if (!isHtml && res.ok && data) {
+            if (data.imdbId) resolvedImdb = data.imdbId;
+            if (data.tmdbId) resolvedTmdb = data.tmdbId;
+            if (data.youtubeId) {
+              youtubeId = data.youtubeId;
+              dubbedPtBr = Boolean(data.dubbedPtBr);
+            } else if (data.dubbedPtBr) {
+              dubbedPtBr = true;
+            }
+            if (data.directVideoUrl) directVideoUrl = data.directVideoUrl;
+            if (data.isFullStream) isFullStream = true;
+            if (data.languageLabel) languageLabel = data.languageLabel;
+            if (!coverImageUrl && data.coverImageUrl) coverImageUrl = data.coverImageUrl;
+          }
+        } catch {
+          // continue cleanly to direct client Cinemeta addon resolution
+        }
+
+        if ((!resolvedImdb || !resolvedTmdb) && item.category !== 'Ao Vivo') {
+          const clientIds = await resolveMediaIdsClientFallback(
+            item.title,
+            item.originalTitle,
+            item.category
+          );
+          if (!resolvedImdb && clientIds.imdbId) resolvedImdb = clientIds.imdbId;
+          if (!resolvedTmdb && clientIds.tmdbId) resolvedTmdb = clientIds.tmdbId;
+        }
+
+        if (youtubeId || directVideoUrl || resolvedImdb || resolvedTmdb) {
           const enriched: CinemaCandidate = {
             ...item,
-            trailerYoutubeId: data.youtubeId || '',
-            directVideoUrl: data.directVideoUrl || item.directVideoUrl,
-            isFullStream: Boolean(data.isFullStream || item.isFullStream),
-            dubbedPtBr: Boolean(data.dubbedPtBr || item.dubbedPtBr),
-            languageLabel: data.languageLabel || item.languageLabel,
-            coverImageUrl: item.coverImageUrl || data.coverImageUrl,
+            imdbId: resolvedImdb || undefined,
+            tmdbId: resolvedTmdb || undefined,
+            trailerYoutubeId: youtubeId,
+            directVideoUrl,
+            isFullStream: Boolean(isFullStream || resolvedImdb || resolvedTmdb),
+            dubbedPtBr,
+            languageLabel:
+              languageLabel ||
+              (resolvedImdb || resolvedTmdb ? 'Player HD via Addon SYNQ' : item.languageLabel),
+            coverImageUrl:
+              coverImageUrl ||
+              (resolvedImdb
+                ? `https://images.metahub.space/poster/medium/${resolvedImdb}/img`
+                : undefined),
+            backdropUrl:
+              item.backdropUrl ||
+              (resolvedImdb
+                ? `https://images.metahub.space/background/medium/${resolvedImdb}/img`
+                : coverImageUrl),
           };
           patchItemEverywhere(enriched);
-          setPreviewItem((cur) => (cur?.id === item.id ? enriched : cur));
+          setPreviewItem((cur) => {
+            if (cur?.id !== item.id) return cur;
+            if (!cur.imdbId && !cur.tmdbId && (enriched.imdbId || enriched.tmdbId) && !cur.isLiveChannel) {
+              setModalStreamMode('addon1');
+            }
+            return enriched;
+          });
         }
       } catch {
         // stay gracefully on cover backdrop
@@ -626,17 +830,99 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
     [preferDubbedPtBr, patchItemEverywhere]
   );
 
-  const openWatchModal = async (item: CinemaCandidate, forceDubLookup = false) => {
-    setPreviewItem(item);
-    if (item.directVideoUrl && !forceDubLookup) return;
-    if (item.trailerYoutubeId && (!preferDubbedPtBr || item.dubbedPtBr) && !forceDubLookup) {
+  useEffect(() => {
+    const imdbId = previewItem?.imdbId || '';
+    const tmdbId = previewItem?.tmdbId || '';
+    if (!previewItem || previewItem.isLiveChannel || previewItem.category === 'Ao Vivo' || (!imdbId && !tmdbId)) {
+      setProbedStreams({});
+      setProbingStreams(false);
       return;
     }
-    await resolveStreamForItem(item, {
-      forceDub: preferDubbedPtBr || forceDubLookup,
-      mode: item.isFullStream ? 'full' : 'trailer',
-      forceReplace: forceDubLookup,
+
+    let cancelled = false;
+    setProbingStreams(true);
+    const params = new URLSearchParams({
+      ...(imdbId ? { imdbId } : {}),
+      ...(tmdbId ? { tmdbId } : {}),
+      category: previewItem.category,
+      season: String(episodeSeason),
+      episode: String(episodeNumber),
     });
+
+    void fetch(`/api/cinema/probe-streams?${params.toString()}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (
+          data: {
+            tmdbId?: string | null;
+            recommendedId?: AddonProviderId | null;
+            streams?: ProbedStreamInfo[];
+          } | null
+        ) => {
+          if (cancelled || !data || !Array.isArray(data.streams)) return;
+          if (data.tmdbId && !previewItem.tmdbId) {
+            const nextItem: CinemaCandidate = { ...previewItem, tmdbId: data.tmdbId };
+            patchItemEverywhere(nextItem);
+            setPreviewItem((cur) => (cur?.id === previewItem.id ? { ...cur, tmdbId: data.tmdbId || cur.tmdbId } : cur));
+          }
+          const map: Partial<Record<AddonProviderId, ProbedStreamInfo>> = {};
+          for (const s of data.streams) {
+            map[s.id] = s;
+          }
+          setProbedStreams(map);
+
+          setModalStreamMode((curMode) => {
+            if (curMode === 'mp4' || curMode === 'youtube') return curMode;
+            const curProbe = map[curMode as AddonProviderId];
+            if (curProbe && curProbe.embeddable) return curMode;
+            if (data.recommendedId && map[data.recommendedId]?.embeddable) {
+              return data.recommendedId;
+            }
+            if (previewItem.directVideoUrl) return 'mp4';
+            if (previewItem.trailerYoutubeId) return 'youtube';
+            return curMode;
+          });
+        }
+      )
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setProbingStreams(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [previewItem?.id, previewItem?.imdbId, previewItem?.tmdbId, previewItem?.category, episodeSeason, episodeNumber, patchItemEverywhere]);
+
+  const openWatchModal = async (item: CinemaCandidate, forceDubLookup = false) => {
+    setEpisodeSeason(1);
+    setEpisodeNumber(1);
+    setProbedStreams({});
+    if (item.isLiveChannel || item.category === 'Ao Vivo') {
+      setModalStreamMode(item.directVideoUrl ? 'mp4' : 'youtube');
+    } else if (item.directVideoUrl && item.isFullStream) {
+      setModalStreamMode('mp4');
+    } else if (item.imdbId || item.tmdbId) {
+      setModalStreamMode('addon1');
+    } else if (item.trailerYoutubeId) {
+      setModalStreamMode('youtube');
+    } else {
+      setModalStreamMode('addon1');
+    }
+    setPreviewItem(item);
+
+    const needsLookup =
+      forceDubLookup ||
+      (!item.isLiveChannel && (!item.imdbId || !item.tmdbId)) ||
+      (!item.trailerYoutubeId && !item.directVideoUrl);
+
+    if (needsLookup) {
+      await resolveStreamForItem(item, {
+        forceDub: preferDubbedPtBr || forceDubLookup,
+        mode: item.isFullStream || item.imdbId || item.tmdbId ? 'full' : 'trailer',
+        forceReplace: forceDubLookup,
+      });
+    }
   };
 
   const handleHeroPlaybackError = useCallback(
@@ -769,15 +1055,56 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
   };
 
   const candidates = cinemaState?.candidates ?? [];
-  const heroItem: CinemaCandidate | null =
-    cinemaState?.nowScreening ||
-    candidates[0] ||
-    moviesRow.items[0] ||
-    freeRow.items[0] ||
-    seriesRow.items[0] ||
-    null;
 
-  // If Hero item comes from fallback without trailer yet, resolve live trailer quietly
+  // Interleave top trending Movies, Series, and Animes with rich artwork for automatic hero showcase
+  const heroSlides: CinemaCandidate[] = (() => {
+    const rawPool: CinemaCandidate[] = [];
+    const seen = new Set<string>();
+    const hasArt = (c: CinemaCandidate | null | undefined): c is CinemaCandidate =>
+      Boolean(c && (c.backdropUrl || c.coverImageUrl || c.imdbId));
+    const pushItem = (c: CinemaCandidate | null | undefined) => {
+      if (!hasArt(c)) return;
+      const key = `${c.title.toLowerCase()}::${c.category}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      rawPool.push(c);
+    };
+
+    const movieHits = moviesRow.items.filter(hasArt);
+    const seriesHits = seriesRow.items.filter(hasArt);
+    const animeHits = animesRow.items.filter(hasArt);
+    const candMovies = candidates.filter((c) => c.category === 'Filme' && hasArt(c));
+    const candSeries = candidates.filter((c) => c.category === 'Série' && hasArt(c));
+    const candAnimes = candidates.filter((c) => c.category === 'Anime' && hasArt(c));
+
+    if (hasArt(cinemaState?.nowScreening)) pushItem(cinemaState?.nowScreening);
+
+    const maxRounds = 4;
+    for (let i = 0; i < maxRounds; i += 1) {
+      pushItem(movieHits[i] || candMovies[i]);
+      pushItem(seriesHits[i] || candSeries[i]);
+      pushItem(animeHits[i] || candAnimes[i]);
+    }
+    for (const c of [...candidates, ...freeRow.items]) pushItem(c);
+    if (rawPool.length === 0 && cinemaState?.nowScreening) {
+      rawPool.push(cinemaState.nowScreening);
+    }
+    return rawPool.slice(0, 10);
+  })();
+
+  const safeHeroIdx = heroSlides.length > 0 ? heroSlideIdx % heroSlides.length : 0;
+  const heroItem: CinemaCandidate | null = heroSlides[safeHeroIdx] ?? null;
+
+  // Auto-rotate hero showcase across trending Movies, Series, and Animes
+  useEffect(() => {
+    if (heroSlides.length <= 1 || heroPaused || Boolean(previewItem)) return;
+    const timer = window.setInterval(() => {
+      setHeroSlideIdx((prev) => (prev + 1) % heroSlides.length);
+    }, 11_000);
+    return () => window.clearInterval(timer);
+  }, [heroSlides.length, heroPaused, previewItem]);
+
+  // If Hero item comes from fallback without trailer/IMDb yet, resolve quietly
   useEffect(() => {
     if (!heroItem) return;
     if (!heroItem.trailerYoutubeId && !heroItem.directVideoUrl && !recoveredIdsRef.current.has(heroItem.id)) {
@@ -793,6 +1120,7 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
   const previewSaved = previewItem ? savedIds.has(previewItem.id) : false;
 
   const relatedForModal = [
+    ...liveRow.items,
     ...freeRow.items,
     ...candidates,
     ...moviesRow.items,
@@ -802,83 +1130,158 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
     .filter((c) => previewItem && c.id !== previewItem.id)
     .slice(0, 10);
 
+  const isAddonMode =
+    modalStreamMode === 'addon1' ||
+    modalStreamMode === 'addon2' ||
+    modalStreamMode === 'addon3' ||
+    modalStreamMode === 'addon4' ||
+    modalStreamMode === 'addon5';
+
+  const activeAddonUrl =
+    previewItem && isAddonMode
+      ? buildAddonEmbedUrl(
+          modalStreamMode as AddonProviderId,
+          previewItem.imdbId,
+          previewItem.category,
+          episodeSeason,
+          episodeNumber,
+          previewItem.tmdbId
+        )
+      : undefined;
+
   return (
     <div className="min-h-dvh bg-[#0B0B0D] pb-24 text-text md:pb-12">
-      {/* Compact Sticky Cinema Bar */}
-      <header className="sticky top-0 z-30 border-b border-white/[0.06] bg-[#0B0B0D]/85 px-4 py-2.5 backdrop-blur-md">
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex items-center gap-3">
-            <div className="flex items-center gap-1.5">
-              <span className="flex h-6 w-6 items-center justify-center rounded-md bg-up text-xs font-black text-black">
+      {/* Minimalist Netflix-Inspired Top Cinema Header */}
+      <header className="sticky top-0 z-30 border-b border-white/[0.06] bg-[#0B0B0D]/80 px-4 py-2.5 backdrop-blur-xl md:px-6">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-4 sm:gap-6">
+            <button
+              type="button"
+              onClick={() => {
+                setShowSavedOnly(false);
+                setCategoryFilter('all');
+                setSearchQuery('');
+              }}
+              className="flex shrink-0 items-center gap-1.5"
+            >
+              <span className="flex h-6 w-6 items-center justify-center rounded-md bg-up text-xs font-black text-black shadow">
                 S
               </span>
-              <span className="text-sm font-black tracking-tight text-white">CINEMA</span>
-            </div>
-
-            {cinemaState && (
-              <span className="hidden items-center gap-1 rounded-lg bg-surface-2 px-2 py-1 font-mono text-[11px] font-semibold tabular-nums text-text-2 hairline sm:inline-flex">
-                <Clock size={12} className="text-up" />
-                Rodada {cinemaState.roundNumber} · {formatCountdown(remainingMs)}
+              <span className="text-sm font-black tracking-wider text-white sm:text-base">
+                CINEMA
               </span>
-            )}
+            </button>
+
+            <nav aria-label="Categorias do Cinema" className="no-scrollbar flex items-center gap-3 overflow-x-auto sm:gap-5">
+              {(
+                [
+                  { key: 'all', label: 'Início' },
+                  { key: 'Série', label: 'Séries' },
+                  { key: 'Filme', label: 'Filmes' },
+                  { key: 'Anime', label: 'Animes' },
+                  { key: 'Ao Vivo', label: 'Ao Vivo' },
+                ] as const
+              ).map((navItem) => {
+                const active = !showSavedOnly && categoryFilter === navItem.key;
+                return (
+                  <button
+                    key={navItem.key}
+                    type="button"
+                    onClick={() => {
+                      setShowSavedOnly(false);
+                      setCategoryFilter(navItem.key);
+                    }}
+                    className={`min-h-[34px] shrink-0 text-xs font-medium whitespace-nowrap transition sm:text-sm ${
+                      active ? 'font-bold text-white' : 'text-white/65 hover:text-white'
+                    }`}
+                  >
+                    {navItem.label}
+                  </button>
+                );
+              })}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowSavedOnly((v) => !v);
+                  setCategoryFilter('all');
+                  if (myListSectionRef.current) {
+                    myListSectionRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }
+                }}
+                className={`min-h-[34px] shrink-0 text-xs font-medium whitespace-nowrap transition sm:text-sm ${
+                  showSavedOnly ? 'font-bold text-up' : 'text-white/65 hover:text-white'
+                }`}
+              >
+                Minha Lista
+              </button>
+            </nav>
           </div>
 
-          <div className="flex min-w-[200px] flex-1 items-center gap-2 sm:max-w-sm">
-            <div className="flex flex-1 items-center gap-2 rounded-xl bg-surface-1 px-3 py-1.5 hairline focus-within:border-white/30">
-              <Search size={14} className="shrink-0 text-text-3" />
-              <input
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Buscar entre 65.000+ filmes, séries e animes…"
-                className="w-full bg-transparent text-xs text-text outline-none placeholder:text-text-3"
-              />
-              {searchQuery && (
+          <div className="flex shrink-0 items-center gap-2">
+            {searchExpanded || searchQuery ? (
+              <div className="flex w-44 items-center gap-1.5 rounded-full bg-surface-1/90 px-3 py-1.5 hairline focus-within:border-white/40 sm:w-64">
+                <Search size={14} className="shrink-0 text-text-3" />
+                <input
+                  autoFocus
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Filmes, séries, animes…"
+                  className="w-full bg-transparent text-xs text-text outline-none placeholder:text-text-3"
+                />
                 <button
                   type="button"
-                  aria-label="Limpar busca"
-                  onClick={() => setSearchQuery('')}
+                  aria-label="Fechar busca"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setSearchExpanded(false);
+                  }}
                   className="text-text-3 hover:text-white"
                 >
                   <X size={13} />
                 </button>
-              )}
-            </div>
-          </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                aria-label="Buscar no catálogo"
+                onClick={() => setSearchExpanded(true)}
+                className="flex h-9 w-9 items-center justify-center rounded-full text-white/85 transition hover:bg-white/10 hover:text-white"
+              >
+                <Search size={18} />
+              </button>
+            )}
 
-          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => setPreferDubbedPtBr((v) => !v)}
-              className={`flex min-h-[34px] items-center gap-1.5 rounded-xl px-2.5 text-[11px] font-semibold hairline touch-manipulation transition whitespace-nowrap shrink-0 ${
+              title={preferDubbedPtBr ? 'Priorizando Dublado PT-BR' : 'Mostrando PT-BR & EN'}
+              aria-label="Alternar preferência de idioma PT-BR"
+              className={`flex h-9 items-center gap-1 rounded-full px-2.5 text-[11px] font-semibold transition whitespace-nowrap shrink-0 ${
                 preferDubbedPtBr
-                  ? 'bg-up/15 text-up'
-                  : 'bg-surface-1 text-text-2 hover:text-white'
+                  ? 'liquid-glass-btn text-up'
+                  : 'liquid-glass-btn text-text-2 hover:text-white'
               }`}
             >
-              <Languages size={13} />
-              <span>{preferDubbedPtBr ? 'PT-BR / Dublado' : 'PT-BR & EN'}</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={curating}
-              onClick={() => void handleCurateNew()}
-              className="flex min-h-[34px] items-center gap-1.5 rounded-xl bg-surface-2 px-3 text-[11px] font-semibold text-white hairline touch-manipulation transition hover:bg-surface-3 disabled:opacity-45 whitespace-nowrap shrink-0"
-            >
-              <RefreshCw size={13} className={curating ? 'animate-spin' : ''} />
-              <span className="hidden sm:inline">{curating ? 'Curando…' : 'IA Estreias'}</span>
+              <Languages size={14} />
+              <span className="hidden sm:inline">{preferDubbedPtBr ? 'PT-BR' : 'PT/EN'}</span>
             </button>
           </div>
         </div>
       </header>
 
-      {/* HERO AUTOPLAY WIDESCREEN (Zero Login Prompts, Zero YouTuber UI, Always Visible Cover Art) */}
+      {/* FULL-BLEED AUTO-ROTATING HERO (Movies, Series & Animes Showcase — Reference Image 1 Style) */}
       {heroItem ? (
-        <section className="relative min-h-[410px] w-full overflow-hidden bg-[#0E1016] sm:min-h-[470px] lg:min-h-[530px]">
+        <section
+          onMouseEnter={() => setHeroPaused(true)}
+          onMouseLeave={() => setHeroPaused(false)}
+          className="relative h-[430px] w-full overflow-hidden bg-[#10141E] sm:h-[500px] lg:h-[560px]"
+        >
           <CinemaTrailerFrame
-            key={`hero-${heroItem.id}-${heroItem.trailerYoutubeId || heroItem.directVideoUrl || 'art'}`}
+            key={`hero-${heroItem.id}-${heroItem.trailerYoutubeId || heroItem.directVideoUrl || heroItem.imdbId || 'art'}`}
             youtubeId={heroItem.trailerYoutubeId}
             videoUrl={heroItem.directVideoUrl}
+            imdbId={heroItem.imdbId}
             title={heroItem.title}
             autoPlay
             initialMuted
@@ -890,64 +1293,80 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
             className="absolute inset-0 h-full w-full"
           />
 
-          {/* Cinematic gradient vignettes blending cleanly into dark background */}
-          <div className="pointer-events-none absolute inset-0 z-10 bg-gradient-to-r from-[#0B0B0D] via-[#0B0B0D]/65 to-transparent" />
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-44 bg-gradient-to-t from-[#0B0B0D] via-[#0B0B0D]/75 to-transparent" />
+          {/* Balanced left editorial scrim + bottom transition scrim (keeps right artwork vivid like Reference Image 1) */}
+          <div className="pointer-events-none absolute inset-y-0 left-0 z-10 w-[88%] bg-gradient-to-r from-[#0B0B0D]/95 via-[#0B0B0D]/55 to-transparent sm:w-[68%]" />
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-32 bg-gradient-to-t from-[#0B0B0D] via-[#0B0B0D]/60 to-transparent" />
+
+          {/* Prev / Next Showcase Arrows */}
+          {heroSlides.length > 1 && (
+            <>
+              <button
+                type="button"
+                aria-label="Destaque anterior"
+                onClick={() =>
+                  setHeroSlideIdx((prev) => (prev - 1 + heroSlides.length) % heroSlides.length)
+                }
+                className="absolute left-2 top-1/2 z-20 hidden h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full bg-black/45 text-white/80 backdrop-blur-md transition hover:bg-black/75 hover:text-white sm:flex"
+              >
+                <ChevronLeft size={18} />
+              </button>
+              <button
+                type="button"
+                aria-label="Próximo destaque"
+                onClick={() => setHeroSlideIdx((prev) => (prev + 1) % heroSlides.length)}
+                className="absolute right-2 top-1/2 z-20 hidden h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full bg-black/45 text-white/80 backdrop-blur-md transition hover:bg-black/75 hover:text-white sm:flex"
+              >
+                <ChevronRight size={18} />
+              </button>
+            </>
+          )}
 
           {/* Left Hero Lockup */}
-          <div className="relative z-20 flex min-h-[410px] flex-col justify-end px-4 pb-10 pt-16 sm:min-h-[470px] sm:px-8 sm:pb-14 lg:min-h-[530px]">
-            <div className="max-w-xl space-y-3">
-              <div className="flex flex-wrap items-center gap-2 text-[11px] font-extrabold uppercase tracking-[0.18em] text-white/90">
-                <span className="rounded bg-up px-1.5 py-0.5 text-[10px] font-black text-black">
-                  SYNQ
+          <div className="relative z-20 flex h-full flex-col justify-end px-5 pb-12 pt-20 sm:px-10 sm:pb-14">
+            <div className="max-w-lg space-y-3">
+              <div className="flex flex-wrap items-center gap-2 text-[11px] font-extrabold uppercase tracking-[0.22em] text-white/90 drop-shadow">
+                <span className="rounded bg-up px-1.5 py-0.5 text-[10px] font-black tracking-normal text-black">
+                  S
                 </span>
                 <span>{heroItem.category}</span>
-                {heroItem.dubbedPtBr && <span className="text-up">· Dublado PT-BR</span>}
-                <span className="text-white/60">· {heroItem.releaseYear}</span>
+                {heroItem.dubbedPtBr && <span className="text-up">· DUBLADO PT-BR</span>}
+                <span className="text-white/70">· {heroItem.releaseYear}</span>
               </div>
 
-              <h1 className="text-3xl font-black uppercase leading-[1.02] tracking-tight text-white drop-shadow-lg sm:text-5xl [text-wrap:balance]">
+              <h1 className="line-clamp-2 text-3xl font-black uppercase leading-[1.0] tracking-tight text-white drop-shadow-[0_2px_14px_rgba(0,0,0,0.85)] sm:text-5xl [text-wrap:balance]">
                 {heroItem.title}
               </h1>
 
-              <p className="line-clamp-3 text-xs leading-relaxed text-white/85 drop-shadow sm:text-sm">
+              <p className="line-clamp-3 text-xs leading-relaxed text-white/88 drop-shadow-[0_1px_8px_rgba(0,0,0,0.9)] sm:text-sm">
                 {heroItem.synopsisPtBr}
               </p>
 
-              <div className="flex flex-wrap items-center gap-2 pt-2">
+              {/* Clean Single-Row CTA Bar (Play + Minha Lista + subtle icon controls) */}
+              <div className="flex items-center gap-2.5 pt-1">
                 <button
                   type="button"
                   onClick={() => void openWatchModal(heroItem)}
-                  className="flex min-h-[42px] items-center justify-center gap-2 rounded-lg bg-white px-5 text-xs font-bold text-black touch-manipulation transition hover:bg-white/90 sm:text-sm"
+                  className="liquid-glass-light flex min-h-[42px] items-center justify-center gap-2 rounded-lg px-5 text-xs font-bold text-black touch-manipulation transition sm:px-6 sm:text-sm"
                 >
                   <Play size={16} fill="currentColor" />
-                  Assistir
+                  <span>Assistir</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => toggleSaveItem(heroItem)}
-                  className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg px-4 text-xs font-semibold backdrop-blur-md touch-manipulation transition sm:text-sm ${
-                    heroSaved
-                      ? 'bg-up text-black'
-                      : 'bg-white/20 text-white hover:bg-white/30'
+                  className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg px-4 text-xs font-semibold touch-manipulation transition sm:px-5 sm:text-sm ${
+                    heroSaved ? 'liquid-glass-accent text-black font-bold' : 'liquid-glass-btn text-white'
                   }`}
                 >
                   {heroSaved ? <Check size={16} /> : <Bookmark size={15} />}
-                  <span>{heroSaved ? 'Salvo' : 'Salvar'}</span>
+                  <span>{heroSaved ? 'Na Minha Lista' : '+ Minha Lista'}</span>
                 </button>
 
                 <button
                   type="button"
-                  onClick={() => void openWatchModal(heroItem)}
-                  className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg bg-black/55 px-3.5 text-xs font-semibold text-white backdrop-blur-md hairline touch-manipulation transition hover:bg-black/80"
-                >
-                  <Info size={15} />
-                  <span>Mais Info</span>
-                </button>
-
-                <button
-                  type="button"
+                  aria-label="Watch Party ao vivo"
+                  title="Watch Party SYNQ"
                   onClick={() =>
                     onOpenWatchParty(
                       cinemaState?.watchPartyRoomId || 'cinema',
@@ -959,26 +1378,40 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
                       true
                     )
                   }
-                  className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg bg-black/55 px-3.5 text-xs font-semibold text-white backdrop-blur-md hairline touch-manipulation transition hover:bg-black/80"
+                  className="liquid-glass-btn flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-lg text-white touch-manipulation"
                 >
-                  <Users size={14} className="text-up" />
-                  <span>Watch Party</span>
+                  <Users size={16} className="text-up" />
                 </button>
 
-                {candidates.length > 0 && (
-                  <button
-                    type="button"
-                    disabled={advancing}
-                    onClick={() => void handleAdvanceRound()}
-                    className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg bg-black/55 px-3.5 text-xs font-semibold text-white backdrop-blur-md hairline touch-manipulation transition hover:bg-black/80 disabled:opacity-45"
-                  >
-                    <Clapperboard size={14} className="text-up" />
-                    <span>{advancing ? 'Trocando…' : 'Transmitir Mais Votado'}</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  aria-label="Mais informações"
+                  title="Mais informações e addons"
+                  onClick={() => void openWatchModal(heroItem)}
+                  className="liquid-glass-btn flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-lg text-white touch-manipulation"
+                >
+                  <Info size={16} />
+                </button>
               </div>
             </div>
           </div>
+
+          {/* Showcase Indicator Dots */}
+          {heroSlides.length > 1 && (
+            <div className="pointer-events-auto absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5">
+              {heroSlides.map((slide, idx) => (
+                <button
+                  key={`dot-${slide.id}-${idx}`}
+                  type="button"
+                  aria-label={`Ver destaque ${idx + 1}: ${slide.title}`}
+                  onClick={() => setHeroSlideIdx(idx)}
+                  className={`h-1.5 rounded-full transition-all ${
+                    idx === safeHeroIdx ? 'w-6 bg-white' : 'w-1.5 bg-white/35 hover:bg-white/65'
+                  }`}
+                />
+              ))}
+            </div>
+          )}
         </section>
       ) : (
         <section className="flex min-h-[300px] items-center justify-center bg-[#0B0B0D] px-6 text-center">
@@ -1010,64 +1443,23 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
       )}
 
       {/* SIDE-BY-SIDE HORIZONTAL CAROUSEL STRIPS */}
-      <div className="relative z-20 -mt-5 space-y-7 pt-1">
+      <div className="relative z-20 -mt-3 space-y-7 pt-2">
         {isSearching && (
-          <div className="space-y-3">
-            <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto px-4 md:px-6">
-              {(
-                [
-                  { key: 'all', label: 'Todos' },
-                  { key: 'Grátis', label: 'Completos Grátis' },
-                  { key: 'Filme', label: 'Filmes' },
-                  { key: 'Série', label: 'Séries' },
-                  { key: 'Anime', label: 'Animes' },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.key}
-                  type="button"
-                  onClick={() => setCategoryFilter(tab.key)}
-                  className={`min-h-[34px] rounded-xl px-3 text-xs font-semibold transition whitespace-nowrap shrink-0 touch-manipulation ${
-                    categoryFilter === tab.key
-                      ? 'bg-up text-black'
-                      : 'bg-surface-2 text-text-2 hairline hover:text-white'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-
-            <HorizontalCinemaRow
-              title={`Resultados para "${searchQuery.trim()}"`}
-              subtitle="Clique para assistir direto ou salvar na sua lista"
-              items={searchRow.items}
-              loading={searchRow.loading}
-              hasMore={searchRow.hasNextPage}
-              loadingMore={searchRow.loadingMore}
-              onLoadMore={() =>
-                void loadCategoryStrip(categoryFilter, setSearchRow, {
-                  q: searchQuery.trim(),
-                  page: searchRow.page + 1,
-                  cursor: searchRow.cursor,
-                  append: true,
-                })
-              }
-              onSelect={(item) => void openWatchModal(item)}
-              userId={user.id}
-              votingId={votingId}
-              savedIds={savedIds}
-              onToggleSave={toggleSaveItem}
-            />
-          </div>
-        )}
-
-        {/* Row 0: Saved by User (Persistent My List) */}
-        {savedItems.length > 0 && (
           <HorizontalCinemaRow
-            title={`Minha Lista · Salvos (${savedItems.length})`}
-            subtitle="Seus filmes, séries e animes salvos para assistir quando quiser"
-            items={savedItems}
+            title={`Resultados para "${searchQuery.trim()}"`}
+            subtitle="Clique para assistir direto dentro do app ou salvar na sua lista"
+            items={searchRow.items}
+            loading={searchRow.loading}
+            hasMore={searchRow.hasNextPage}
+            loadingMore={searchRow.loadingMore}
+            onLoadMore={() =>
+              void loadCategoryStrip(categoryFilter, setSearchRow, {
+                q: searchQuery.trim(),
+                page: searchRow.page + 1,
+                cursor: searchRow.cursor,
+                append: true,
+              })
+            }
             onSelect={(item) => void openWatchModal(item)}
             userId={user.id}
             votingId={votingId}
@@ -1076,103 +1468,184 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
           />
         )}
 
-        {/* Row 1: Live AI Voting Side-by-Side */}
-        <HorizontalCinemaRow
-          title="Em Alta · Votação IA ao Vivo"
-          subtitle={
-            cinemaState?.aiCuratorNotePtBr ||
-            'Vote no próximo lançamento para ser transmitido automaticamente no telão'
-          }
-          items={candidates}
-          loading={!cinemaState}
-          onSelect={(item) => void openWatchModal(item)}
-          isVotingRow
-          userId={user.id}
-          votingId={votingId}
-          savedIds={savedIds}
-          onToggleSave={toggleSaveItem}
-          onVote={(id) => void handleVote(id)}
-          maxVotesInRound={maxVotesInRound}
-        />
+        {/* Row 0: Saved by User (Persistent My List) */}
+        <div ref={myListSectionRef}>
+          {(savedItems.length > 0 || showSavedOnly) && (categoryFilter === 'all' || showSavedOnly) && (
+            savedItems.length > 0 ? (
+              <HorizontalCinemaRow
+                title={`Minha Lista · Salvos (${savedItems.length})`}
+                subtitle="Seus filmes, séries e animes salvos para assistir quando quiser"
+                items={savedItems}
+                onSelect={(item) => void openWatchModal(item)}
+                userId={user.id}
+                votingId={votingId}
+                savedIds={savedIds}
+                onToggleSave={toggleSaveItem}
+              />
+            ) : (
+              <div className="mx-4 rounded-2xl bg-surface-1 p-5 text-center text-xs text-text-3 hairline md:mx-6">
+                Sua lista ainda está vazia. Toque em <strong className="text-white">+ Minha Lista</strong> em qualquer filme, série ou anime para salvar aqui.
+              </div>
+            )
+          )}
+        </div>
 
-        {/* Row 2: Free Full-Length Movies & Animes (No Login Required via Addons) */}
-        <HorizontalCinemaRow
-          title="Completos Grátis · Sem Login"
-          subtitle="Filmes e animes completos direto no SYNQ sem baixar nada nem logar fora"
-          items={freeRow.items}
-          loading={freeRow.loading}
-          onSelect={(item) => void openWatchModal(item)}
-          userId={user.id}
-          votingId={votingId}
-          savedIds={savedIds}
-          onToggleSave={toggleSaveItem}
-        />
+        {/* Row 1: Live TV Channels (Desenhos Infantis, Animes 24h, Filmes ao Vivo) */}
+        {!showSavedOnly && (categoryFilter === 'all' || categoryFilter === 'Ao Vivo') && (
+          <HorizontalCinemaRow
+            title="Canais ao Vivo · Desenhos, Animes & TV 24h"
+            subtitle="Programação infantil, animes 24h, filmes ao vivo e rádio direto no app sem login"
+            items={liveRow.items}
+            loading={liveRow.loading}
+            onSelect={(item) => void openWatchModal(item)}
+            userId={user.id}
+            votingId={votingId}
+            savedIds={savedIds}
+            onToggleSave={toggleSaveItem}
+          />
+        )}
 
-        {/* Row 3: Movies Side-by-Side (JustWatch BR + Cinemeta + iTunes BR) */}
-        <HorizontalCinemaRow
-          title="Filmes Populares PT-BR & EN"
-          subtitle={`${(moviesRow.totalCount || 49000).toLocaleString('pt-BR')}+ filmes em catálogo`}
-          items={moviesRow.items}
-          loading={moviesRow.loading}
-          hasMore={moviesRow.hasNextPage}
-          loadingMore={moviesRow.loadingMore}
-          onLoadMore={() =>
-            void loadCategoryStrip('Filme', setMoviesRow, {
-              page: moviesRow.page + 1,
-              cursor: moviesRow.cursor,
-              append: true,
-            })
-          }
-          onSelect={(item) => void openWatchModal(item)}
-          userId={user.id}
-          votingId={votingId}
-          savedIds={savedIds}
-          onToggleSave={toggleSaveItem}
-        />
+        {/* Row 2: Live AI Voting Side-by-Side (Clean Round & Curation Bar moved here out of Hero/Header) */}
+        {!showSavedOnly && categoryFilter === 'all' && (
+          <div className="space-y-2.5">
+            {cinemaState && (
+              <div className="flex flex-wrap items-center justify-between gap-2 px-4 md:px-6">
+                <div className="flex items-center gap-2 text-xs text-text-3">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-surface-2 px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums text-white hairline">
+                    <Clock size={12} className="text-up" />
+                    Rodada {cinemaState.roundNumber} · {formatCountdown(remainingMs)}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={curating}
+                    onClick={() => void handleCurateNew()}
+                    className="liquid-glass-btn flex min-h-[34px] items-center gap-1.5 rounded-full px-3 text-[11px] font-semibold text-white touch-manipulation disabled:opacity-45"
+                  >
+                    <RefreshCw size={12} className={curating ? 'animate-spin' : ''} />
+                    <span>{curating ? 'Atualizando…' : 'IA Estreias'}</span>
+                  </button>
+                  {candidates.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={advancing}
+                      onClick={() => void handleAdvanceRound()}
+                      className="liquid-glass-accent flex min-h-[34px] items-center gap-1.5 rounded-full px-3 text-[11px] font-bold text-black touch-manipulation disabled:opacity-45"
+                    >
+                      <Clapperboard size={12} />
+                      <span>{advancing ? 'Trocando…' : 'Transmitir Mais Votado'}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+            <HorizontalCinemaRow
+              title="Em Alta · Votação IA ao Vivo"
+              subtitle={
+                cinemaState?.aiCuratorNotePtBr ||
+                'Vote no próximo lançamento para ser transmitido automaticamente no telão'
+              }
+              items={candidates}
+              loading={!cinemaState}
+              onSelect={(item) => void openWatchModal(item)}
+              isVotingRow
+              userId={user.id}
+              votingId={votingId}
+              savedIds={savedIds}
+              onToggleSave={toggleSaveItem}
+              onVote={(id) => void handleVote(id)}
+              maxVotesInRound={maxVotesInRound}
+            />
+          </div>
+        )}
 
-        {/* Row 4: Series Side-by-Side (JustWatch BR + Cinemeta) */}
-        <HorizontalCinemaRow
-          title="Séries em Alta PT-BR & EN"
-          subtitle="Milhares de séries disponíveis lado a lado"
-          items={seriesRow.items}
-          loading={seriesRow.loading}
-          hasMore={seriesRow.hasNextPage}
-          loadingMore={seriesRow.loadingMore}
-          onLoadMore={() =>
-            void loadCategoryStrip('Série', setSeriesRow, {
-              page: seriesRow.page + 1,
-              cursor: seriesRow.cursor,
-              append: true,
-            })
-          }
-          onSelect={(item) => void openWatchModal(item)}
-          userId={user.id}
-          votingId={votingId}
-          savedIds={savedIds}
-          onToggleSave={toggleSaveItem}
-        />
+        {/* Row 3: Free Full-Length Movies & Animes (No Login Required via Addons) */}
+        {!showSavedOnly && (categoryFilter === 'all' || categoryFilter === 'Grátis') && (
+          <HorizontalCinemaRow
+            title="Completos Grátis · Sem Login"
+            subtitle="Filmes e animes completos direto no SYNQ sem baixar nada nem logar fora"
+            items={freeRow.items}
+            loading={freeRow.loading}
+            onSelect={(item) => void openWatchModal(item)}
+            userId={user.id}
+            votingId={votingId}
+            savedIds={savedIds}
+            onToggleSave={toggleSaveItem}
+          />
+        )}
 
-        {/* Row 5: Animes Side-by-Side (AniList + JustWatch BR) */}
-        <HorizontalCinemaRow
-          title="Animes Dublados & Populares"
-          subtitle="25.000+ animes disponíveis em PT-BR e legendado"
-          items={animesRow.items}
-          loading={animesRow.loading}
-          hasMore={animesRow.hasNextPage}
-          loadingMore={animesRow.loadingMore}
-          onLoadMore={() =>
-            void loadCategoryStrip('Anime', setAnimesRow, {
-              page: animesRow.page + 1,
-              cursor: animesRow.cursor,
-              append: true,
-            })
-          }
-          onSelect={(item) => void openWatchModal(item)}
-          userId={user.id}
-          votingId={votingId}
-          savedIds={savedIds}
-          onToggleSave={toggleSaveItem}
-        />
+        {/* Row 4: Movies Side-by-Side */}
+        {!showSavedOnly && (categoryFilter === 'all' || categoryFilter === 'Filme') && (
+          <HorizontalCinemaRow
+            title="Filmes Populares PT-BR & EN"
+            subtitle={`${(moviesRow.totalCount || 49000).toLocaleString('pt-BR')}+ filmes · Player HD via addons`}
+            items={moviesRow.items}
+            loading={moviesRow.loading}
+            hasMore={moviesRow.hasNextPage}
+            loadingMore={moviesRow.loadingMore}
+            onLoadMore={() =>
+              void loadCategoryStrip('Filme', setMoviesRow, {
+                page: moviesRow.page + 1,
+                cursor: moviesRow.cursor,
+                append: true,
+              })
+            }
+            onSelect={(item) => void openWatchModal(item)}
+            userId={user.id}
+            votingId={votingId}
+            savedIds={savedIds}
+            onToggleSave={toggleSaveItem}
+          />
+        )}
+
+        {/* Row 5: Series Side-by-Side */}
+        {!showSavedOnly && (categoryFilter === 'all' || categoryFilter === 'Série') && (
+          <HorizontalCinemaRow
+            title="Séries em Alta PT-BR & EN"
+            subtitle="Milhares de séries com seleção de Temporada e Episódio dentro do app"
+            items={seriesRow.items}
+            loading={seriesRow.loading}
+            hasMore={seriesRow.hasNextPage}
+            loadingMore={seriesRow.loadingMore}
+            onLoadMore={() =>
+              void loadCategoryStrip('Série', setSeriesRow, {
+                page: seriesRow.page + 1,
+                cursor: seriesRow.cursor,
+                append: true,
+              })
+            }
+            onSelect={(item) => void openWatchModal(item)}
+            userId={user.id}
+            votingId={votingId}
+            savedIds={savedIds}
+            onToggleSave={toggleSaveItem}
+          />
+        )}
+
+        {/* Row 6: Animes Side-by-Side */}
+        {!showSavedOnly && (categoryFilter === 'all' || categoryFilter === 'Anime') && (
+          <HorizontalCinemaRow
+            title="Animes Dublados & Populares"
+            subtitle="25.000+ animes disponíveis em PT-BR e legendado"
+            items={animesRow.items}
+            loading={animesRow.loading}
+            hasMore={animesRow.hasNextPage}
+            loadingMore={animesRow.loadingMore}
+            onLoadMore={() =>
+              void loadCategoryStrip('Anime', setAnimesRow, {
+                page: animesRow.page + 1,
+                cursor: animesRow.cursor,
+                append: true,
+              })
+            }
+            onSelect={(item) => void openWatchModal(item)}
+            userId={user.id}
+            votingId={votingId}
+            savedIds={savedIds}
+            onToggleSave={toggleSaveItem}
+          />
+        )}
 
         {/* Compact Recent Winners */}
         {cinemaState && cinemaState.history.length > 0 && (
@@ -1217,11 +1690,15 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
                   <span className="truncate text-sm font-bold text-white sm:text-base">
                     {previewItem.title}
                   </span>
-                  {previewItem.dubbedPtBr && (
+                  {previewItem.dubbedPtBr ? (
                     <span className="rounded bg-up/15 px-1.5 py-0.5 text-[10px] font-bold text-up shrink-0">
                       Dublado PT-BR
                     </span>
-                  )}
+                  ) : previewItem.languageLabel ? (
+                    <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-semibold text-white/90 shrink-0">
+                      {previewItem.languageLabel}
+                    </span>
+                  ) : null}
                   {previewItem.isFullStream && (
                     <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-bold text-black shrink-0">
                       Completo Grátis
@@ -1259,11 +1736,19 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
               </div>
             </div>
 
-            {/* Clean Chromeless SYNQ Player (MP4 or verified public video, auto-recovers on error) */}
+            {/* Player Multi-Addon HD + YouTube + MP4 dentro do App */}
             <CinemaTrailerFrame
-              key={`modal-${previewItem.id}-${previewItem.trailerYoutubeId || previewItem.directVideoUrl || 'art'}`}
-              youtubeId={previewItem.trailerYoutubeId}
-              videoUrl={previewItem.directVideoUrl}
+              key={`modal-${previewItem.id}-${modalStreamMode}-${episodeSeason}-${episodeNumber}-${previewItem.trailerYoutubeId || previewItem.directVideoUrl || previewItem.imdbId || 'art'}`}
+              addonUrl={activeAddonUrl}
+              youtubeId={modalStreamMode === 'youtube' ? previewItem.trailerYoutubeId : undefined}
+              imdbId={previewItem.imdbId}
+              videoUrl={
+                modalStreamMode === 'mp4'
+                  ? previewItem.directVideoUrl
+                  : !activeAddonUrl && !previewItem.trailerYoutubeId
+                    ? previewItem.directVideoUrl
+                    : undefined
+              }
               title={previewItem.title}
               autoPlay
               initialMuted={false}
@@ -1277,11 +1762,156 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
                   forceReplace: true,
                 })
               }
+              onRequestSwitchServer={() => {
+                const ordered = ADDON_PROVIDERS.map((p) => p.id);
+                const curIdx = ordered.indexOf(modalStreamMode as AddonProviderId);
+                const embeddableNext = ordered.find((id, idx) => idx > curIdx && probedStreams[id]?.embeddable) ||
+                  ordered.find((id) => id !== modalStreamMode && probedStreams[id]?.embeddable);
+                if (embeddableNext) {
+                  setModalStreamMode(embeddableNext);
+                  return;
+                }
+                const nextIdx = (curIdx + 1) % ordered.length;
+                if (nextIdx === 0 && previewItem.directVideoUrl) {
+                  setModalStreamMode('mp4');
+                } else if (nextIdx === 0 && previewItem.trailerYoutubeId) {
+                  setModalStreamMode('youtube');
+                } else {
+                  setModalStreamMode(ordered[nextIdx]);
+                }
+              }}
               className="aspect-video w-full"
             />
 
-            {/* Details, Direct No-Login Playback Actions & Watch Party */}
+            {/* Fonte / Servidor Addon & Episódios */}
             <div className="space-y-4 p-4 sm:p-5">
+              {!previewItem.isLiveChannel && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-surface-1 p-2.5 hairline">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(previewItem.imdbId || previewItem.tmdbId) ? (
+                      <>
+                        {ADDON_PROVIDERS.filter((srv) => {
+                          // Hide VidLink if TV/Anime lacks numeric TMDB ID
+                          if (
+                            srv.id === 'addon2' &&
+                            (previewItem.category === 'Série' || previewItem.category === 'Anime') &&
+                            !previewItem.tmdbId
+                          ) {
+                            return false;
+                          }
+                          return true;
+                        }).map((srv) => {
+                          const probe = probedStreams[srv.id];
+                          const isBlocked = Boolean(probe && !probe.embeddable);
+                          const isOk = Boolean(probe && probe.embeddable);
+                          return (
+                            <button
+                              key={srv.id}
+                              type="button"
+                              title={probe?.reason || 'Servidor Addon HD sem login'}
+                              onClick={() => setModalStreamMode(srv.id)}
+                              className={`flex min-h-[34px] items-center gap-1.5 rounded-xl px-2.5 text-[11px] font-semibold transition touch-manipulation ${
+                                modalStreamMode === srv.id
+                                  ? 'liquid-glass-accent text-black font-bold'
+                                  : isBlocked
+                                    ? 'bg-white/[0.04] text-text-3/65 hover:text-white'
+                                    : 'liquid-glass-btn text-text-2 hover:text-white'
+                              }`}
+                            >
+                              {isOk && (
+                                <span
+                                  className={`h-1.5 w-1.5 rounded-full ${
+                                    modalStreamMode === srv.id ? 'bg-black' : 'bg-up'
+                                  }`}
+                                />
+                              )}
+                              <span>{srv.label}</span>
+                            </button>
+                          );
+                        })}
+                        {probingStreams && (
+                          <span className="px-1.5 text-[10px] text-text-3">
+                            Verificando servidores…
+                          </span>
+                        )}
+                        {!probingStreams && (
+                          <span className="px-1.5 text-[10px] text-up/85">
+                            Pop-ups & anúncios bloqueados
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <span className="px-2 text-[11px] text-text-3">
+                        {resolvingTrailerId === previewItem.id
+                          ? 'Conectando servidor addon HD…'
+                          : 'Trailer & streaming direto'}
+                      </span>
+                    )}
+                    {previewItem.directVideoUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setModalStreamMode('mp4')}
+                        className={`min-h-[34px] rounded-xl px-3 text-[11px] font-semibold transition touch-manipulation ${
+                          modalStreamMode === 'mp4'
+                            ? 'liquid-glass-accent text-black font-bold'
+                            : 'liquid-glass-btn text-text-2 hover:text-white'
+                        }`}
+                      >
+                        MP4 Direto
+                      </button>
+                    )}
+                    {previewItem.trailerYoutubeId && (
+                      <button
+                        type="button"
+                        onClick={() => setModalStreamMode('youtube')}
+                        className={`min-h-[34px] rounded-xl px-3 text-[11px] font-semibold transition touch-manipulation ${
+                          modalStreamMode === 'youtube'
+                            ? 'liquid-glass-light text-black font-bold'
+                            : 'liquid-glass-btn text-text-2 hover:text-white'
+                        }`}
+                      >
+                        Trailer YouTube
+                      </button>
+                    )}
+                  </div>
+
+                  {previewItem.imdbId &&
+                    (previewItem.category === 'Série' || previewItem.category === 'Anime') &&
+                    isAddonMode && (
+                      <div className="flex items-center gap-1.5 text-xs">
+                        <label className="flex items-center gap-1 text-text-3">
+                          <span>Temp.</span>
+                          <select
+                            value={episodeSeason}
+                            onChange={(e) => setEpisodeSeason(Number(e.target.value) || 1)}
+                            className="h-8 rounded-lg bg-surface-2 px-2 text-xs font-semibold text-white outline-none hairline"
+                          >
+                            {Array.from({ length: 15 }, (_, idx) => idx + 1).map((s) => (
+                              <option key={s} value={s} className="bg-[#121216] text-white">
+                                T{s}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="flex items-center gap-1 text-text-3">
+                          <span>Ep.</span>
+                          <select
+                            value={episodeNumber}
+                            onChange={(e) => setEpisodeNumber(Number(e.target.value) || 1)}
+                            className="h-8 rounded-lg bg-surface-2 px-2 text-xs font-semibold text-white outline-none hairline"
+                          >
+                            {Array.from({ length: 40 }, (_, idx) => idx + 1).map((ep) => (
+                              <option key={ep} value={ep} className="bg-[#121216] text-white">
+                                Ep {ep}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+                    )}
+                </div>
+              )}
+
               <p className="text-xs leading-relaxed text-text-2 sm:text-sm">
                 {previewItem.synopsisPtBr}
               </p>

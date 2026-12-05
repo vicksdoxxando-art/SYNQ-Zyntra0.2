@@ -9,6 +9,7 @@ import {
   fetchCinemaCatalog,
   healCinemaStateIfNeeded,
   nominateCandidateToCinemaState,
+  probeCinemaAddonStreams,
   resolveCinemaTrailerLive,
   runAutonomousCinemaCuration,
   tickCinemaStateSync,
@@ -1128,19 +1129,115 @@ async function generateContentWithRetry(
   throw lastErr;
 }
 
+function buildQuantBestPickFallback(
+  enriched: Array<CryptoAssetPayload & { quant?: QuantMetrics }>,
+  category: string
+) {
+  const chosen = enriched[0];
+  const q = chosen.quant ?? computeQuantitativeMetrics(chosen);
+  const chosenDepthUsd = chosen.liquidityUsd ?? chosen.volume24hUsd ?? 0;
+  const riskLevel =
+    q.volatility24hPct >= 14 || (chosenDepthUsd > 0 && chosenDepthUsd < 500_000)
+      ? 'Alto'
+      : q.volatility24hPct >= 6
+        ? 'Moderado'
+        : 'Controlado';
+  const marketRegime =
+    chosen.change24h >= 4 && q.buyPressurePct >= 54
+      ? 'Acumulação / Expansão Compradora'
+      : chosen.change24h <= -4
+        ? 'Correção / Teste de Suporte'
+        : 'Consolidação Direcional';
+
+  const criteriaMatched: string[] = [
+    `Score Quant ${q.quantScore}/100 (${category === 'memes' ? 'On-Chain DEX' : 'Mercado Spot'})`,
+    `Pressão compradora bayesiana de ${q.buyPressurePct}%`,
+    `EV 24h estimado em ${q.ev24hPct >= 0 ? '+' : ''}${q.ev24hPct}% (R/R ${q.riskReward}x)`,
+  ];
+  if (q.turnoverRatio > 0.08) {
+    criteriaMatched.push(`Giro Volume/MarketCap saudável (${(q.turnoverRatio * 100).toFixed(1)}%)`);
+  }
+
+  const runnerUps = enriched.slice(1, 4).map((a) => {
+    const rq = a.quant ?? computeQuantitativeMetrics(a);
+    return {
+      assetId: a.id,
+      symbol: a.symbol,
+      name: a.name,
+      score: Math.round(rq.quantScore),
+      probAltaPct: Math.round(rq.probAltaPct),
+      reasonPtBr: `Score ${Math.round(rq.quantScore)} · Fluxo comprador ${rq.buyPressurePct}% e EV 24h ${rq.ev24hPct >= 0 ? '+' : ''}${rq.ev24hPct}%.`,
+    };
+  });
+
+  return {
+    bestAssetId: chosen.id,
+    bestSymbol: chosen.symbol,
+    bestName: chosen.name,
+    score: clamp(Math.round(q.quantScore), 1, 99),
+    probAltaPct: clamp(Math.round(q.probAltaPct), 5, 95),
+    riskLevel,
+    marketRegime,
+    headlinePtBr: `${chosen.symbol} lidera o filtro quantitativo SYNQ (${Math.round(q.probAltaPct)}% prob. alta 24h).`,
+    reasoningPtBr: `Com profundidade estimada de $${Math.round(chosenDepthUsd).toLocaleString('en-US')}, pressão compradora bayesiana de ${q.buyPressurePct}% e relação risco/retorno ${q.riskReward}x, ${chosen.name} (${chosen.symbol}) apresenta a melhor assimetria estatística na categoria ${category}. Volatilidade 24h estimada em ${q.volatility24hPct}%.`,
+    criteriaMatched,
+    runnerUps,
+    quantMetrics: q,
+  };
+}
+
+function buildQuantProbFallback(target: CryptoAssetPayload, quant: QuantMetrics) {
+  const [probAltaPct, probLateralPct, probQuedaPct] = roundTripletTo100(
+    quant.probAltaPct,
+    quant.probLateralPct,
+    quant.probQuedaPct
+  );
+  const depthUsd = target.liquidityUsd ?? target.volume24hUsd ?? 0;
+  const riskLevel =
+    quant.volatility24hPct >= 14 || (depthUsd > 0 && depthUsd < 500_000)
+      ? 'Alto'
+      : quant.volatility24hPct >= 6
+        ? 'Moderado'
+        : 'Controlado';
+
+  return {
+    symbol: target.symbol,
+    probAltaPct,
+    probLateralPct,
+    probQuedaPct,
+    confidencePct: Math.round(clamp(quant.confidencePct, 25, 94)),
+    horizon: '24h',
+    riskLevel,
+    bullScenarioPtBr: `Manutenção do fluxo comprador acima de ${quant.buyPressurePct}% pode sustentar extensão de alta com R/R de ${quant.riskReward}x.`,
+    bearScenarioPtBr: `Perda de volume ou aumento de volatilidade (${quant.volatility24hPct}%) favorece realização até suportes recentes.`,
+    rationalePtBr: `Leitura estatística em tempo real para ${target.symbol}: EV 24h de ${quant.ev24hPct >= 0 ? '+' : ''}${quant.ev24hPct}%, score quantitativo ${Math.round(quant.quantScore)}/100 e giro diário ${(quant.turnoverRatio * 100).toFixed(1)}%.`,
+    keySignals: [
+      {
+        label: `Pressão compradora: ${quant.buyPressurePct}%`,
+        impact: quant.buyPressurePct >= 52 ? 'positivo' : 'neutro',
+      },
+      {
+        label: `Volatilidade 24h: ${quant.volatility24hPct}%`,
+        impact: quant.volatility24hPct > 15 ? 'cautela' : 'estável',
+      },
+      {
+        label: `Score Quant SYNQ: ${Math.round(quant.quantScore)}/100`,
+        impact: quant.quantScore >= 60 ? 'favorável' : 'moderado',
+      },
+    ],
+    quantMetrics: quant,
+  };
+}
+
 export async function runCryptoGeminiAnalysis(body: {
   action?: string;
   category?: string;
   asset?: CryptoAssetPayload;
   assets?: CryptoAssetPayload[];
 }): Promise<GeminiAnalysisResult> {
-  const { ai, error: keyError } = getGeminiClient();
-  if (!ai) {
-    return { status: 503, error: keyError };
-  }
-
   const action = body.action === 'probabilities' ? 'probabilities' : 'best_pick';
   const category = typeof body.category === 'string' ? body.category : 'all';
+  const { ai } = getGeminiClient();
 
   try {
     if (action === 'best_pick') {
@@ -1153,7 +1250,7 @@ export async function runCryptoGeminiAnalysis(body: {
         return { status: 400, error: 'Nenhum ativo disponível para análise no momento.' };
       }
 
-      // Rank candidates mathematically first so Gemini reviews the strongest candidates plus top momentum DEX pairs
+      // Rank candidates mathematically first so Gemini or fallback reviews the strongest candidates
       const enriched = candidates.map(attachQuant).sort((a, b) => {
         const qa = a.quant?.quantScore ?? 50;
         const qb = b.quant?.quantScore ?? 50;
@@ -1169,100 +1266,113 @@ export async function runCryptoGeminiAnalysis(body: {
         return { status: 200, data: cachedPick.data };
       }
 
-      const response = await generateContentWithRetry(ai, {
-        model: 'gemini-4-hydrogen',
-        contents: `Você recebeu uma lista de ativos reais ao vivo (categoria="${category}") já pré-calculada com um modelo matemático quantitativo em "quantModel" (score composto log-liquidez + turnover + fluxo bayesiano com suavização de Laplace + momentum multi-horizonte + volatilidade + EV 24h). Filtre o MELHOR ativo do momento ponderando o quantModel e os fundamentos on-chain/mercado, escolhendo obrigatoriamente bestAssetId exato da lista:\n${JSON.stringify(compactList)}`,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          systemInstruction:
-            'Você é um analista quantitativo de criptomoedas e memecoins on-chain. Use os valores matemáticos de quantModel como base rigorosa. Escolha obrigatoriamente bestAssetId igual a um "id" existente na lista. Responda estritamente em Português do Brasil de forma técnica e transparente sobre risco.',
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              bestAssetId: { type: Type.STRING },
-              bestSymbol: { type: Type.STRING },
-              bestName: { type: Type.STRING },
-              score: { type: Type.NUMBER },
-              probAltaPct: { type: Type.NUMBER },
-              riskLevel: { type: Type.STRING },
-              marketRegime: { type: Type.STRING },
-              headlinePtBr: { type: Type.STRING },
-              reasoningPtBr: { type: Type.STRING },
-              criteriaMatched: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-              runnerUps: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    assetId: { type: Type.STRING },
-                    symbol: { type: Type.STRING },
-                    name: { type: Type.STRING },
-                    score: { type: Type.NUMBER },
-                    probAltaPct: { type: Type.NUMBER },
-                    reasonPtBr: { type: Type.STRING },
+      if (!ai) {
+        const quantPayload = buildQuantBestPickFallback(enriched, category);
+        aiBestPickCache.set(cacheKey, { updatedAt: Date.now(), data: quantPayload });
+        return { status: 200, data: quantPayload };
+      }
+
+      try {
+        const response = await generateContentWithRetry(ai, {
+          model: 'gemini-4-hydrogen',
+          contents: `Você recebeu uma lista de ativos reais ao vivo (categoria="${category}") já pré-calculada com um modelo matemático quantitativo em "quantModel" (score composto log-liquidez + turnover + fluxo bayesiano com suavização de Laplace + momentum multi-horizonte + volatilidade + EV 24h). Filtre o MELHOR ativo do momento ponderando o quantModel e os fundamentos on-chain/mercado, escolhendo obrigatoriamente bestAssetId exato da lista:\n${JSON.stringify(compactList)}`,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            systemInstruction:
+              'Você é um analista quantitativo de criptomoedas e memecoins on-chain. Use os valores matemáticos de quantModel como base rigorosa. Escolha obrigatoriamente bestAssetId igual a um "id" existente na lista. Responda estritamente em Português do Brasil de forma técnica e transparente sobre risco.',
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                bestAssetId: { type: Type.STRING },
+                bestSymbol: { type: Type.STRING },
+                bestName: { type: Type.STRING },
+                score: { type: Type.NUMBER },
+                probAltaPct: { type: Type.NUMBER },
+                riskLevel: { type: Type.STRING },
+                marketRegime: { type: Type.STRING },
+                headlinePtBr: { type: Type.STRING },
+                reasoningPtBr: { type: Type.STRING },
+                criteriaMatched: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                runnerUps: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      assetId: { type: Type.STRING },
+                      symbol: { type: Type.STRING },
+                      name: { type: Type.STRING },
+                      score: { type: Type.NUMBER },
+                      probAltaPct: { type: Type.NUMBER },
+                      reasonPtBr: { type: Type.STRING },
+                    },
+                    required: ['assetId', 'symbol', 'name', 'score', 'probAltaPct', 'reasonPtBr'],
                   },
-                  required: ['assetId', 'symbol', 'name', 'score', 'probAltaPct', 'reasonPtBr'],
                 },
               },
+              required: [
+                'bestAssetId',
+                'bestSymbol',
+                'bestName',
+                'score',
+                'probAltaPct',
+                'riskLevel',
+                'marketRegime',
+                'headlinePtBr',
+                'reasoningPtBr',
+                'criteriaMatched',
+                'runnerUps',
+              ],
             },
-            required: [
-              'bestAssetId',
-              'bestSymbol',
-              'bestName',
-              'score',
-              'probAltaPct',
-              'riskLevel',
-              'marketRegime',
-              'headlinePtBr',
-              'reasoningPtBr',
-              'criteriaMatched',
-              'runnerUps',
-            ],
           },
-        },
-      });
+        });
 
-      const raw = response.text;
-      if (!raw) {
-        return { status: 502, error: 'A IA não retornou resposta estruturada.' };
+        const raw = response.text;
+        if (raw) {
+          const parsed = extractJsonObject(raw);
+          const chosen =
+            enriched.find((a) => a.id === parsed.bestAssetId) ||
+            enriched.find((a) => a.symbol.toLowerCase() === String(parsed.bestSymbol || '').toLowerCase()) ||
+            enriched[0];
+          const safeCriteria = Array.isArray(parsed.criteriaMatched)
+            ? parsed.criteriaMatched.map((c) => String(c)).filter(Boolean)
+            : [];
+          const safeRunnerUps = Array.isArray(parsed.runnerUps) ? parsed.runnerUps : [];
+          const resultPayload = {
+            ...parsed,
+            bestAssetId: chosen.id,
+            bestSymbol: chosen.symbol,
+            bestName: chosen.name,
+            score: clamp(Math.round(Number(parsed.score || chosen.quant?.quantScore || 50)), 1, 99),
+            probAltaPct: clamp(Math.round(Number(parsed.probAltaPct || chosen.quant?.probAltaPct || 50)), 5, 95),
+            riskLevel: String(parsed.riskLevel || 'Moderado'),
+            marketRegime: String(parsed.marketRegime || 'Direcional'),
+            headlinePtBr: String(parsed.headlinePtBr || `${chosen.symbol} selecionado pelo modelo quantitativo.`),
+            reasoningPtBr: String(parsed.reasoningPtBr || ''),
+            criteriaMatched: safeCriteria,
+            runnerUps: safeRunnerUps,
+            quantMetrics: chosen.quant,
+          };
+          if (aiBestPickCache.size > 30) {
+            const oldest = aiBestPickCache.keys().next().value;
+            if (oldest) aiBestPickCache.delete(oldest);
+          }
+          aiBestPickCache.set(cacheKey, { updatedAt: Date.now(), data: resultPayload });
+          return {
+            status: 200,
+            data: resultPayload,
+          };
+        }
+      } catch {
+        // Silent quantitative fallback when Gemini is unavailable or rate-limited
       }
-      const parsed = extractJsonObject(raw);
-      const chosen =
-        enriched.find((a) => a.id === parsed.bestAssetId) ||
-        enriched.find((a) => a.symbol.toLowerCase() === String(parsed.bestSymbol || '').toLowerCase()) ||
-        enriched[0];
-      const safeCriteria = Array.isArray(parsed.criteriaMatched)
-        ? parsed.criteriaMatched.map((c) => String(c)).filter(Boolean)
-        : [];
-      const safeRunnerUps = Array.isArray(parsed.runnerUps) ? parsed.runnerUps : [];
-      const resultPayload = {
-        ...parsed,
-        bestAssetId: chosen.id,
-        bestSymbol: chosen.symbol,
-        bestName: chosen.name,
-        score: clamp(Math.round(Number(parsed.score || chosen.quant?.quantScore || 50)), 1, 99),
-        probAltaPct: clamp(Math.round(Number(parsed.probAltaPct || chosen.quant?.probAltaPct || 50)), 5, 95),
-        riskLevel: String(parsed.riskLevel || 'Moderado'),
-        marketRegime: String(parsed.marketRegime || 'Direcional'),
-        headlinePtBr: String(parsed.headlinePtBr || `${chosen.symbol} selecionado pelo modelo quantitativo.`),
-        reasoningPtBr: String(parsed.reasoningPtBr || ''),
-        criteriaMatched: safeCriteria,
-        runnerUps: safeRunnerUps,
-        quantMetrics: chosen.quant,
-      };
-      if (aiBestPickCache.size > 30) {
-        const oldest = aiBestPickCache.keys().next().value;
-        if (oldest) aiBestPickCache.delete(oldest);
-      }
-      aiBestPickCache.set(cacheKey, { updatedAt: Date.now(), data: resultPayload });
-      return {
-        status: 200,
-        data: resultPayload,
-      };
+
+      const quantPayload = buildQuantBestPickFallback(enriched, category);
+      aiBestPickCache.set(cacheKey, { updatedAt: Date.now(), data: quantPayload });
+      return { status: 200, data: quantPayload };
     }
 
     // Probabilities analysis for a single asset
@@ -1277,110 +1387,184 @@ export async function runCryptoGeminiAnalysis(body: {
     if (cachedProb && Date.now() - cachedProb.updatedAt < 90_000) {
       return { status: 200, data: cachedProb.data };
     }
-    const compactTarget = compactAssetForPrompt({ ...target, quant });
-    const response = await generateContentWithRetry(ai, {
-      model: 'gemini-4-hydrogen',
-      contents: `Analise as probabilidades estatísticas de movimento nas próximas 24h para este ativo com base em suas métricas reais ao vivo e nos cálculos matemáticos em "quantModel" (softmax probabilístico já calibrado: Alta=${quant.probAltaPct}%, Lateral=${quant.probLateralPct}%, Queda=${quant.probQuedaPct}%, EV=${quant.ev24hPct}%, Vol=${quant.volatility24hPct}%, Pressão Compradora Bayesiana=${quant.buyPressurePct}%, R/R=${quant.riskReward}):\n${JSON.stringify(compactTarget)}`,
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        systemInstruction:
-          'Você é uma IA quantitativa de probabilidades cripto e DEX. Mantenha consistência estrita com o quantModel matemático fornecido e garanta que probAltaPct + probLateralPct + probQuedaPct somem exatamente 100. Seja realista sobre liquidez e volatilidade e responda em Português do Brasil.',
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            symbol: { type: Type.STRING },
-            probAltaPct: { type: Type.NUMBER },
-            probLateralPct: { type: Type.NUMBER },
-            probQuedaPct: { type: Type.NUMBER },
-            confidencePct: { type: Type.NUMBER },
-            horizon: { type: Type.STRING },
-            riskLevel: { type: Type.STRING },
-            bullScenarioPtBr: { type: Type.STRING },
-            bearScenarioPtBr: { type: Type.STRING },
-            rationalePtBr: { type: Type.STRING },
-            keySignals: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  label: { type: Type.STRING },
-                  impact: { type: Type.STRING },
+
+    if (!ai) {
+      const quantProb = buildQuantProbFallback(target, quant);
+      aiProbCache.set(probCacheKey, { updatedAt: Date.now(), data: quantProb });
+      return { status: 200, data: quantProb };
+    }
+
+    try {
+      const compactTarget = compactAssetForPrompt({ ...target, quant });
+      const response = await generateContentWithRetry(ai, {
+        model: 'gemini-4-hydrogen',
+        contents: `Analise as probabilidades estatísticas de movimento nas próximas 24h para este ativo com base em suas métricas reais ao vivo e nos cálculos matemáticos em "quantModel" (softmax probabilístico já calibrado: Alta=${quant.probAltaPct}%, Lateral=${quant.probLateralPct}%, Queda=${quant.probQuedaPct}%, EV=${quant.ev24hPct}%, Vol=${quant.volatility24hPct}%, Pressão Compradora Bayesiana=${quant.buyPressurePct}%, R/R=${quant.riskReward}):\n${JSON.stringify(compactTarget)}`,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          systemInstruction:
+            'Você é uma IA quantitativa de probabilidades cripto e DEX. Mantenha consistência estrita com o quantModel matemático fornecido e garanta que probAltaPct + probLateralPct + probQuedaPct somem exatamente 100. Seja realista sobre liquidez e volatilidade e responda em Português do Brasil.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              symbol: { type: Type.STRING },
+              probAltaPct: { type: Type.NUMBER },
+              probLateralPct: { type: Type.NUMBER },
+              probQuedaPct: { type: Type.NUMBER },
+              confidencePct: { type: Type.NUMBER },
+              horizon: { type: Type.STRING },
+              riskLevel: { type: Type.STRING },
+              bullScenarioPtBr: { type: Type.STRING },
+              bearScenarioPtBr: { type: Type.STRING },
+              rationalePtBr: { type: Type.STRING },
+              keySignals: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    label: { type: Type.STRING },
+                    impact: { type: Type.STRING },
+                  },
+                  required: ['label', 'impact'],
                 },
-                required: ['label', 'impact'],
               },
             },
+            required: [
+              'symbol',
+              'probAltaPct',
+              'probLateralPct',
+              'probQuedaPct',
+              'confidencePct',
+              'horizon',
+              'riskLevel',
+              'bullScenarioPtBr',
+              'bearScenarioPtBr',
+              'rationalePtBr',
+              'keySignals',
+            ],
           },
-          required: [
-            'symbol',
-            'probAltaPct',
-            'probLateralPct',
-            'probQuedaPct',
-            'confidencePct',
-            'horizon',
-            'riskLevel',
-            'bullScenarioPtBr',
-            'bearScenarioPtBr',
-            'rationalePtBr',
-            'keySignals',
-          ],
         },
-      },
-    });
+      });
 
-    const raw = response.text;
-    if (!raw) {
-      return { status: 502, error: 'A IA não retornou probabilidades estruturadas.' };
+      const raw = response.text;
+      if (raw) {
+        const parsed = extractJsonObject(raw) as {
+          probAltaPct?: number;
+          probLateralPct?: number;
+          probQuedaPct?: number;
+          confidencePct?: number;
+          [key: string]: unknown;
+        };
+
+        const rawBull = Number(parsed.probAltaPct);
+        const rawFlat = Number(parsed.probLateralPct);
+        const rawBear = Number(parsed.probQuedaPct);
+        const blendedBull = Number.isFinite(rawBull) ? 0.55 * quant.probAltaPct + 0.45 * rawBull : quant.probAltaPct;
+        const blendedFlat = Number.isFinite(rawFlat) ? 0.55 * quant.probLateralPct + 0.45 * rawFlat : quant.probLateralPct;
+        const blendedBear = Number.isFinite(rawBear) ? 0.55 * quant.probQuedaPct + 0.45 * rawBear : quant.probQuedaPct;
+        const [probAltaPct, probLateralPct, probQuedaPct] = roundTripletTo100(blendedBull, blendedFlat, blendedBear);
+        const rawConf = Number(parsed.confidencePct);
+        const confidencePct = Math.round(
+          clamp(Number.isFinite(rawConf) ? 0.55 * quant.confidencePct + 0.45 * rawConf : quant.confidencePct, 25, 94)
+        );
+
+        const safeSignals = Array.isArray(parsed.keySignals) ? parsed.keySignals : [];
+        const probResult = {
+          ...parsed,
+          symbol: target.symbol,
+          probAltaPct,
+          probLateralPct,
+          probQuedaPct,
+          confidencePct,
+          horizon: String(parsed.horizon || '24h'),
+          riskLevel: String(parsed.riskLevel || 'Moderado'),
+          bullScenarioPtBr: String(parsed.bullScenarioPtBr || 'Continuidade de fluxo comprador e rompimento de resistência.'),
+          bearScenarioPtBr: String(parsed.bearScenarioPtBr || 'Realização de lucros e recuo para suporte de liquidez.'),
+          rationalePtBr: String(parsed.rationalePtBr || ''),
+          keySignals: safeSignals,
+          quantMetrics: quant,
+        };
+        if (aiProbCache.size > 60) {
+          const oldest = aiProbCache.keys().next().value;
+          if (oldest) aiProbCache.delete(oldest);
+        }
+        aiProbCache.set(probCacheKey, { updatedAt: Date.now(), data: probResult });
+        return {
+          status: 200,
+          data: probResult,
+        };
+      }
+    } catch {
+      // Silent quantitative fallback below
     }
-    const parsed = extractJsonObject(raw) as {
-      probAltaPct?: number;
-      probLateralPct?: number;
-      probQuedaPct?: number;
-      confidencePct?: number;
-      [key: string]: unknown;
-    };
 
-    // Blend & normalize strictly to sum = 100
-    const rawBull = Number(parsed.probAltaPct);
-    const rawFlat = Number(parsed.probLateralPct);
-    const rawBear = Number(parsed.probQuedaPct);
-    const blendedBull = Number.isFinite(rawBull) ? 0.55 * quant.probAltaPct + 0.45 * rawBull : quant.probAltaPct;
-    const blendedFlat = Number.isFinite(rawFlat) ? 0.55 * quant.probLateralPct + 0.45 * rawFlat : quant.probLateralPct;
-    const blendedBear = Number.isFinite(rawBear) ? 0.55 * quant.probQuedaPct + 0.45 * rawBear : quant.probQuedaPct;
-    const [probAltaPct, probLateralPct, probQuedaPct] = roundTripletTo100(blendedBull, blendedFlat, blendedBear);
-    const rawConf = Number(parsed.confidencePct);
-    const confidencePct = Math.round(
-      clamp(Number.isFinite(rawConf) ? 0.55 * quant.confidencePct + 0.45 * rawConf : quant.confidencePct, 25, 94)
-    );
-
-    const safeSignals = Array.isArray(parsed.keySignals) ? parsed.keySignals : [];
-    const probResult = {
-      ...parsed,
-      symbol: target.symbol,
-      probAltaPct,
-      probLateralPct,
-      probQuedaPct,
-      confidencePct,
-      horizon: String(parsed.horizon || '24h'),
-      riskLevel: String(parsed.riskLevel || 'Moderado'),
-      bullScenarioPtBr: String(parsed.bullScenarioPtBr || 'Continuidade de fluxo comprador e rompimento de resistência.'),
-      bearScenarioPtBr: String(parsed.bearScenarioPtBr || 'Realização de lucros e recuo para suporte de liquidez.'),
-      rationalePtBr: String(parsed.rationalePtBr || ''),
-      keySignals: safeSignals,
-      quantMetrics: quant,
-    };
-    if (aiProbCache.size > 60) {
-      const oldest = aiProbCache.keys().next().value;
-      if (oldest) aiProbCache.delete(oldest);
-    }
-    aiProbCache.set(probCacheKey, { updatedAt: Date.now(), data: probResult });
-    return {
-      status: 200,
-      data: probResult,
-    };
+    const quantProb = buildQuantProbFallback(target, quant);
+    aiProbCache.set(probCacheKey, { updatedAt: Date.now(), data: quantProb });
+    return { status: 200, data: quantProb };
   } catch (err: unknown) {
     return formatGeminiError(err);
   }
+}
+
+export interface StoredCallSignalItem {
+  id: string;
+  ts: number;
+  signal: Record<string, unknown>;
+}
+
+const CALL_SIGNAL_TTL_MS = 120_000;
+const callSignalStore = ((globalThis as Record<string, unknown>).__synqCallSignalStore ||
+  new Map<string, StoredCallSignalItem[]>()) as Map<string, StoredCallSignalItem[]>;
+(globalThis as Record<string, unknown>).__synqCallSignalStore = callSignalStore;
+
+function pruneCallMailboxBucket(bucket: StoredCallSignalItem[], now: number): StoredCallSignalItem[] {
+  return bucket.filter((item) => now - item.ts <= CALL_SIGNAL_TTL_MS).slice(-40);
+}
+
+export function pushCallSignalMailbox(signal: Record<string, unknown>): StoredCallSignalItem {
+  const now = Date.now();
+  const id = String(signal.signalId || `${now}-${crypto.randomBytes(3).toString('hex')}`);
+  const entry: StoredCallSignalItem = { id, ts: now, signal };
+  const keys: string[] = [];
+  if (typeof signal.toUserId === 'string' && signal.toUserId.trim()) {
+    keys.push(`user:${signal.toUserId.trim()}`);
+  }
+  if (typeof signal.callId === 'string' && signal.callId.trim()) {
+    keys.push(`call:${signal.callId.trim()}`);
+  }
+  for (const k of keys) {
+    const prev = pruneCallMailboxBucket(callSignalStore.get(k) || [], now);
+    if (!prev.some((x) => x.id === entry.id)) {
+      prev.push(entry);
+    }
+    callSignalStore.set(k, prev);
+  }
+  return entry;
+}
+
+export function readCallSignalMailbox(opts: {
+  userId?: string;
+  callId?: string;
+  since?: number;
+}): StoredCallSignalItem[] {
+  const now = Date.now();
+  const since = Number(opts.since || 0) || 0;
+  const out: StoredCallSignalItem[] = [];
+  const seen = new Set<string>();
+  const keys: string[] = [];
+  if (opts.userId?.trim()) keys.push(`user:${opts.userId.trim()}`);
+  if (opts.callId?.trim()) keys.push(`call:${opts.callId.trim()}`);
+  for (const k of keys) {
+    const cleaned = pruneCallMailboxBucket(callSignalStore.get(k) || [], now);
+    callSignalStore.set(k, cleaned);
+    for (const item of cleaned) {
+      if (item.ts >= since && !seen.has(item.id)) {
+        seen.add(item.id);
+        out.push(item);
+      }
+    }
+  }
+  return out.sort((a, b) => a.ts - b.ts);
 }
 
 function sendJson(res: ServerlessRes, statusCode: number, data: unknown): void {
@@ -1395,25 +1579,108 @@ function sendHtml(res: ServerlessRes, statusCode: number, html: string): void {
   res.end(html);
 }
 
+const ALLOWED_CALL_SIGNAL_TYPES = new Set([
+  'call:invite',
+  'call:ringing',
+  'call:accept',
+  'call:reject',
+  'call:end',
+  'call:offer',
+  'call:answer',
+  'call:ice',
+  'call:media-state',
+]);
+
+function stripUnsafeObjectKeys<T>(val: T, depth = 0): T {
+  if (depth > 8 || val === null || typeof val !== 'object') return val;
+  if (Array.isArray(val)) {
+    return val.slice(0, 120).map((item) => stripUnsafeObjectKeys(item, depth + 1)) as unknown as T;
+  }
+  const clean: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    clean[k] = stripUnsafeObjectKeys(v, depth + 1);
+  }
+  return clean as T;
+}
+
+const apiRateBuckets = ((globalThis as Record<string, unknown>).__synqRateBuckets ||
+  new Map<string, { count: number; resetAt: number }>()) as Map<
+  string,
+  { count: number; resetAt: number }
+>;
+(globalThis as Record<string, unknown>).__synqRateBuckets = apiRateBuckets;
+
+function checkApiRateLimit(
+  req: ServerlessReq,
+  bucket: string,
+  maxRequests: number,
+  windowMs: number
+): boolean {
+  const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0]?.trim();
+  const ip = fwd || req.socket?.remoteAddress || 'anon';
+  const key = `${bucket}:${ip}`;
+  const now = Date.now();
+  if (apiRateBuckets.size > 4000) {
+    for (const [k, v] of apiRateBuckets.entries()) {
+      if (v.resetAt <= now) apiRateBuckets.delete(k);
+    }
+  }
+  const entry = apiRateBuckets.get(key);
+  if (!entry || entry.resetAt <= now) {
+    apiRateBuckets.set(key, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  if (entry.count >= maxRequests) return false;
+  entry.count += 1;
+  return true;
+}
+
+function getCallerToken(req: ServerlessReq): string {
+  const authHeader = String(req.headers.authorization || '');
+  return authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+}
+
+function resolveSafeHostOrigin(req: ServerlessReq): string {
+  const fwdHost = String(req.headers['x-forwarded-host'] || '').split(',')[0]?.trim();
+  const host = (fwdHost || String(req.headers.host || '')).trim();
+  if (!host || !/^[a-z0-9.-]+(:\d{1,5})?$/i.test(host)) return '';
+  const protoHeader = String(req.headers['x-forwarded-proto'] || '').split(',')[0]?.trim().toLowerCase();
+  const proto = protoHeader === 'http' || protoHeader === 'https' ? protoHeader : 'https';
+  return `${proto}://${host}`;
+}
+
 async function readJsonBody(req: ServerlessReq): Promise<Record<string, unknown>> {
   if (req.body && typeof req.body === 'object') {
-    return req.body as Record<string, unknown>;
+    return stripUnsafeObjectKeys(req.body as Record<string, unknown>);
   }
   if (typeof req.body === 'string' && req.body.trim()) {
     try {
-      return JSON.parse(req.body) as Record<string, unknown>;
+      const parsed = JSON.parse(req.body);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? stripUnsafeObjectKeys(parsed as Record<string, unknown>)
+        : {};
     } catch {
       return {};
     }
   }
   const chunks: Buffer[] = [];
+  let totalBytes = 0;
   for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    totalBytes += buf.length;
+    if (totalBytes > 8 * 1024 * 1024) {
+      throw new Error('Payload muito grande.');
+    }
+    chunks.push(buf);
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim();
   if (!raw) return {};
   try {
-    return JSON.parse(raw) as Record<string, unknown>;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? stripUnsafeObjectKeys(parsed as Record<string, unknown>)
+      : {};
   } catch {
     return {};
   }
@@ -1550,6 +1817,10 @@ async function fetchSupabaseProfile(userId: string, authKey?: string) {
 
 export default async function handler(req: ServerlessReq, res: ServerlessRes): Promise<void> {
   try {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'geolocation=(), payment=(), usb=()');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
   const urlObj = new URL(req.url || '/', 'https://vercel.local');
   const rawQueryPath =
     urlObj.searchParams.get('__path') ||
@@ -1586,6 +1857,8 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
       error,
     }).replace(/</g, '\\u003c');
 
+    const targetOriginJson = JSON.stringify(resolveSafeHostOrigin(req)).replace(/</g, '\\u003c');
+
     sendHtml(
       res,
       200,
@@ -1612,7 +1885,8 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
   <script>
     try {
       if (window.opener && !window.opener.closed) {
-        window.opener.postMessage(${payloadJson}, '*');
+        var dest = ${targetOriginJson} || window.location.origin;
+        window.opener.postMessage(${payloadJson}, dest);
       }
     } catch (e) {}
     setTimeout(function(){ try { window.close(); } catch (e) {} }, 350);
@@ -1624,6 +1898,10 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
   }
 
   if (pathname === '/api/crypto/markets') {
+    if (!checkApiRateLimit(req, 'crypto-markets', 120, 60_000)) {
+      sendJson(res, 429, { error: 'Muitas consultas em sequência. Aguarde alguns segundos.', assets: [] });
+      return;
+    }
     res.setHeader('Cache-Control', 's-maxage=30, stale-while-revalidate=60');
     const mode = urlObj.searchParams.get('mode') || 'all';
     const q = urlObj.searchParams.get('q') || '';
@@ -1635,6 +1913,66 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
       sendJson(res, 503, { error: msg, assets: [] });
     }
     return;
+  }
+
+  if (pathname === '/api/calls/signal') {
+    if (!checkApiRateLimit(req, 'calls-signal', 90, 10_000)) {
+      sendJson(res, 429, { error: 'Muitos sinais de chamada em sequência.' });
+      return;
+    }
+    const token = getCallerToken(req);
+    const sbUser = token ? await fetchSupabaseUser(token) : null;
+    if (!sbUser) {
+      sendJson(res, 401, { error: 'Sessão obrigatória para sinalização de chamadas.' });
+      return;
+    }
+    if (method === 'POST') {
+      const body = await readJsonBody(req);
+      const signal = (body.signal || body) as Record<string, unknown>;
+      const sigType = typeof signal?.type === 'string' ? signal.type.trim() : '';
+      if (!signal || typeof signal !== 'object' || !ALLOWED_CALL_SIGNAL_TYPES.has(sigType)) {
+        sendJson(res, 400, { error: 'Sinal de chamada inválido.' });
+        return;
+      }
+      if (typeof signal.fromId === 'string' && signal.fromId.trim() && signal.fromId.trim() !== sbUser.id) {
+        sendJson(res, 403, { error: 'Identidade de chamada não corresponde à sessão atual.' });
+        return;
+      }
+      const sanitizedSignal: Record<string, unknown> = {
+        ...signal,
+        type: sigType,
+        fromId: sbUser.id,
+        callId: typeof signal.callId === 'string' ? signal.callId.trim().slice(0, 120) : '',
+        toId: typeof signal.toId === 'string' ? signal.toId.trim().slice(0, 120) : '',
+      };
+      const entry = pushCallSignalMailbox(sanitizedSignal);
+      sendJson(res, 200, { ok: true, id: entry.id, ts: entry.ts });
+      return;
+    }
+    if (method === 'GET') {
+      const requestedUserId = urlObj.searchParams.get('userId') || undefined;
+      const callId = urlObj.searchParams.get('callId') || undefined;
+      if (requestedUserId && requestedUserId !== sbUser.id) {
+        sendJson(res, 403, { error: 'Sem permissão para ler sinais de outro usuário.' });
+        return;
+      }
+      const since = Number(urlObj.searchParams.get('since') || 0) || 0;
+      const rawSignals = readCallSignalMailbox({
+        userId: callId ? undefined : sbUser.id,
+        callId,
+        since,
+      });
+      const signals = rawSignals.filter((item) => {
+        const sig = item.signal;
+        return (
+          sig.toId === sbUser.id ||
+          sig.fromId === sbUser.id ||
+          sig.toUserId === sbUser.id
+        );
+      });
+      sendJson(res, 200, { signals, now: Date.now() });
+      return;
+    }
   }
 
   if (pathname === '/api/crypto/ai-analyze' && method === 'POST') {
@@ -1804,7 +2142,11 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
       const query = urlObj.searchParams.get('q') || '';
       const rawCat = urlObj.searchParams.get('category') || 'all';
       const category: 'all' | 'Grátis' | CinemaCategory =
-        rawCat === 'Filme' || rawCat === 'Série' || rawCat === 'Anime' || rawCat === 'Grátis'
+        rawCat === 'Filme' ||
+        rawCat === 'Série' ||
+        rawCat === 'Anime' ||
+        rawCat === 'Ao Vivo' ||
+        rawCat === 'Grátis'
           ? rawCat
           : 'all';
       const cursor = urlObj.searchParams.get('cursor') || undefined;
@@ -1812,6 +2154,19 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
       const dubbedOnly = urlObj.searchParams.get('dubbed') === 'strict';
       const catalog = await fetchCinemaCatalog({ query, category, cursor, page, dubbedOnly });
       sendJson(res, 200, catalog);
+      return;
+    }
+
+    if (pathname === '/api/cinema/probe-streams' && method === 'GET') {
+      const imdbId = urlObj.searchParams.get('imdbId') || '';
+      const tmdbId = urlObj.searchParams.get('tmdbId') || '';
+      const rawCat = urlObj.searchParams.get('category') || 'Filme';
+      const category: CinemaCategory =
+        rawCat === 'Anime' || rawCat === 'Série' || rawCat === 'Ao Vivo' ? rawCat : 'Filme';
+      const season = Number(urlObj.searchParams.get('season') || 1) || 1;
+      const episode = Number(urlObj.searchParams.get('episode') || 1) || 1;
+      const probed = await probeCinemaAddonStreams({ imdbId, tmdbId, category, season, episode });
+      sendJson(res, 200, probed);
       return;
     }
 
@@ -1824,11 +2179,14 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
       }
       const rawCat = String(body.category || 'Filme');
       const category: CinemaCategory =
-        rawCat === 'Anime' || rawCat === 'Série' ? rawCat : 'Filme';
+        rawCat === 'Anime' || rawCat === 'Série' || rawCat === 'Ao Vivo' ? rawCat : 'Filme';
       const resolved = await resolveCinemaTrailerLive({
         title,
+        originalTitle: typeof body.originalTitle === 'string' ? body.originalTitle : undefined,
         category,
         existingYoutubeId: typeof body.existingYoutubeId === 'string' ? body.existingYoutubeId : undefined,
+        existingImdbId: typeof body.existingImdbId === 'string' ? body.existingImdbId : undefined,
+        existingTmdbId: typeof body.existingTmdbId === 'string' ? body.existingTmdbId : undefined,
         preferDubbed: body.preferDubbed !== false,
         mode: body.mode === 'full' ? 'full' : 'trailer',
         forceReplace: Boolean(body.forceReplace),
@@ -1902,6 +2260,10 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
   }
 
   if (pathname === '/api/auth/login' && method === 'POST') {
+    if (!checkApiRateLimit(req, 'auth-login', 20, 60_000)) {
+      sendJson(res, 429, { error: 'Muitas tentativas de login. Aguarde 1 minuto e tente novamente.' });
+      return;
+    }
     const body = await readJsonBody(req);
     const identifier = String(body.identifier || '').trim().toLowerCase();
     const password = String(body.password || '').trim();
@@ -1967,6 +2329,10 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
   }
 
   if (pathname === '/api/auth/register' && method === 'POST') {
+    if (!checkApiRateLimit(req, 'auth-register', 15, 60_000)) {
+      sendJson(res, 429, { error: 'Muitas criações de conta em sequência. Aguarde um minuto.' });
+      return;
+    }
     const body = await readJsonBody(req);
     const email = String(body.email || '').trim().toLowerCase();
     const password = String(body.password || '').trim();
@@ -2172,8 +2538,11 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
   }
 
   if (pathname === '/api/admin/action' && method === 'POST') {
-    const authHeader = String(req.headers.authorization || '');
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!checkApiRateLimit(req, 'admin-action', 40, 60_000)) {
+      sendJson(res, 429, { error: 'Limite de requisições administrativas excedido.' });
+      return;
+    }
+    const token = getCallerToken(req);
     if (!token) {
       sendJson(res, 401, { error: 'Sessão inválida.' });
       return;
@@ -2187,6 +2556,10 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
     const callerEmail = (sbUser.email || '').trim().toLowerCase();
     const callerIsFounder = callerEmail === FOUNDER_EMAIL;
     const callerProfile = !callerIsFounder ? await fetchSupabaseProfile(sbUser.id, token) : null;
+    if (!callerIsFounder && (callerProfile?.suspended || callerProfile?.banned)) {
+      sendJson(res, 403, { error: 'Conta suspensa ou banida não pode executar ações administrativas.' });
+      return;
+    }
     const callerIsModerator = !callerIsFounder && callerProfile?.role === 'moderator';
 
     if (!callerIsFounder && !callerIsModerator) {
@@ -2248,6 +2621,38 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
 
       if (action === 'delete_user') {
         try {
+          const reasonText = String(payload.reason || 'Conta excluída pela administração.');
+          try {
+            const rpcRes = await fetch(`${SUPABASE_URL}/rest/v1/rpc/admin_moderate_user`, {
+              method: 'POST',
+              headers: {
+                apikey: writeApiKey,
+                Authorization: `Bearer ${writeAuthToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                target_user_id: targetId,
+                action_type: 'delete',
+                reason: reasonText,
+              }),
+            });
+            if (rpcRes.ok) {
+              if (serviceKey) {
+                await fetch(`${SUPABASE_URL}/auth/v1/admin/users/${encodeURIComponent(targetId)}`, {
+                  method: 'DELETE',
+                  headers: {
+                    apikey: serviceKey,
+                    Authorization: `Bearer ${serviceKey}`,
+                  },
+                }).catch(() => undefined);
+              }
+              sendJson(res, 200, { ok: true, persistedCloud: true });
+              return;
+            }
+          } catch {
+            // fall through to direct REST cleanup
+          }
+
           const targetProfile = await fetchSupabaseProfile(targetId, writeAuthToken);
           const targetEmail = String(targetProfile?.email || '').trim().toLowerCase();
           if (targetEmail !== FOUNDER_EMAIL) {
@@ -2263,7 +2668,7 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
                 id: targetId,
                 email: targetEmail || null,
                 action_type: 'deleted',
-                reason: String(payload.reason || 'Conta excluída pela administração.'),
+                reason: reasonText,
               }),
             }).catch(() => undefined);
           }
@@ -2331,35 +2736,113 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
             : rawTier === 'platinum'
               ? 'gold'
               : 'none';
+        try {
+          const rpcRes = await fetch(`${SUPABASE_URL}/rest/v1/rpc/admin_set_badge_tier`, {
+            method: 'POST',
+            headers: {
+              apikey: writeApiKey,
+              Authorization: `Bearer ${writeAuthToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ target_user_id: targetId, new_tier: safeTier }),
+          });
+          if (rpcRes.ok) {
+            sendJson(res, 200, { ok: true, persistedCloud: true });
+            return;
+          }
+        } catch {
+          // fallback to direct PATCH below
+        }
         patchBody = { badge_tier: safeTier, is_verified: safeTier !== 'none' };
       } else if (action === 'set_role') {
-        patchBody = { role: payload.role === 'moderator' ? 'moderator' : 'user' };
-      } else if (action === 'suspend_user') {
-        const suspended = Boolean(payload.suspended);
-        patchBody = {
-          suspended,
-          banned: false,
-          suspended_reason: suspended
-            ? String(payload.reason || 'Conta suspensa pela administração.')
-            : null,
-        };
-      } else if (action === 'ban_user') {
-        patchBody = {
-          suspended: true,
-          banned: true,
-          suspended_reason: String(payload.reason || 'Conta banida permanentemente pela administração.'),
-        };
-      } else if (action === 'warn_user') {
-        patchBody = {
-          warning_message: String(payload.reason || 'Aviso oficial da administração SYNQ.'),
-          warning_at: new Date().toISOString(),
-        };
+        const nextRole = payload.role === 'moderator' ? 'moderator' : 'user';
+        try {
+          const rpcRes = await fetch(`${SUPABASE_URL}/rest/v1/rpc/admin_set_user_role`, {
+            method: 'POST',
+            headers: {
+              apikey: writeApiKey,
+              Authorization: `Bearer ${writeAuthToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ target_user_id: targetId, new_role: nextRole }),
+          });
+          if (rpcRes.ok) {
+            sendJson(res, 200, { ok: true, persistedCloud: true });
+            return;
+          }
+        } catch {
+          // fallback to direct PATCH
+        }
+        patchBody = { role: nextRole };
+      } else if (action === 'suspend_user' || action === 'ban_user' || action === 'warn_user') {
+        const modType =
+          action === 'ban_user'
+            ? 'ban'
+            : action === 'warn_user'
+              ? 'warn'
+              : payload.suspended
+                ? 'suspend'
+                : 'unsuspend';
+        const modReason = String(
+          payload.reason ||
+            (modType === 'ban'
+              ? 'Conta banida permanentemente pela administração.'
+              : modType === 'warn'
+                ? 'Aviso oficial da administração SYNQ.'
+                : payload.suspended
+                  ? 'Conta suspensa pela administração.'
+                  : '')
+        );
+        try {
+          const rpcRes = await fetch(`${SUPABASE_URL}/rest/v1/rpc/admin_moderate_user`, {
+            method: 'POST',
+            headers: {
+              apikey: writeApiKey,
+              Authorization: `Bearer ${writeAuthToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              target_user_id: targetId,
+              action_type: modType,
+              reason: modReason,
+            }),
+          });
+          if (rpcRes.ok) {
+            sendJson(res, 200, { ok: true, persistedCloud: true });
+            return;
+          }
+        } catch {
+          // fallback to direct PATCH below
+        }
+        if (action === 'suspend_user') {
+          const suspended = Boolean(payload.suspended);
+          patchBody = {
+            suspended,
+            banned: false,
+            suspended_reason: suspended ? modReason : null,
+          };
+        } else if (action === 'ban_user') {
+          patchBody = {
+            suspended: true,
+            banned: true,
+            suspended_reason: modReason,
+          };
+        } else {
+          patchBody = {
+            warning_message: modReason,
+            warning_at: new Date().toISOString(),
+          };
+        }
       }
 
       if (patchBody) {
         try {
+          const idFilter =
+            action === 'set_badge' && callerIsFounder
+              ? `id=eq.${encodeURIComponent(targetId)}`
+              : `id=eq.${encodeURIComponent(targetId)}&is_founder=eq.false`;
           const patchRes = await fetch(
-            `${SUPABASE_URL}/rest/v1/profiles?id=eq.${encodeURIComponent(targetId)}&is_founder=eq.false`,
+            `${SUPABASE_URL}/rest/v1/profiles?${idFilter}`,
             {
               method: 'PATCH',
               headers: adminHeaders,
@@ -2541,6 +3024,97 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
       sendJson(res, 500, { error: 'Erro ao excluir conta na nuvem.' });
       return;
     }
+  }
+
+  const chatMsgMatch = pathname.match(/^\/api\/chats\/([^/]+)\/messages\/([^/]+)$/);
+  if (chatMsgMatch && method === 'DELETE') {
+    const chatId = decodeURIComponent(chatMsgMatch[1]);
+    const msgId = decodeURIComponent(chatMsgMatch[2]);
+    const token = getCallerToken(req);
+    if (!token) {
+      sendJson(res, 401, { error: 'Sessão obrigatória para apagar mensagens.' });
+      return;
+    }
+    const sbUser = await fetchSupabaseUser(token);
+    if (!sbUser) {
+      sendJson(res, 401, { error: 'Sessão expirada.' });
+      return;
+    }
+    const serviceKey =
+      process.env.SUPABASE_SERVICE_ROLE_KEY ||
+      process.env.SUPABASE_SECRET_KEY ||
+      '';
+    const writeToken = serviceKey || token;
+    const writeKey = serviceKey || SUPABASE_KEY;
+    const callerEmail = (sbUser.email || '').trim().toLowerCase();
+    const callerIsFounder = callerEmail === FOUNDER_EMAIL;
+    const callerProfile = !callerIsFounder ? await fetchSupabaseProfile(sbUser.id, token) : null;
+    const callerIsActiveMod =
+      !callerIsFounder &&
+      callerProfile?.role === 'moderator' &&
+      !callerProfile?.suspended &&
+      !callerProfile?.banned;
+
+    try {
+      const readHeaders = { apikey: writeKey, Authorization: `Bearer ${writeToken}` };
+      const [msgRes, chatRes] = await Promise.all([
+        fetch(
+          `${SUPABASE_URL}/rest/v1/chat_messages?select=id,sender_id,chat_id&id=eq.${encodeURIComponent(msgId)}&chat_id=eq.${encodeURIComponent(chatId)}&limit=1`,
+          { headers: readHeaders }
+        ),
+        fetch(
+          `${SUPABASE_URL}/rest/v1/chats?select=id,owner_id,is_official,participant_ids&id=eq.${encodeURIComponent(chatId)}&limit=1`,
+          { headers: readHeaders }
+        ),
+      ]);
+      const msgRows = msgRes.ok ? ((await msgRes.json()) as Array<{ id: string; sender_id?: string }>) : [];
+      const chatRows = chatRes.ok
+        ? ((await chatRes.json()) as Array<{
+            id: string;
+            owner_id?: string;
+            is_official?: boolean;
+            participant_ids?: unknown;
+          }>)
+        : [];
+      const targetMsg = msgRows[0];
+      const targetChat = chatRows[0];
+
+      if (!targetMsg) {
+        sendJson(res, 200, { ok: true, mode: 'vercel', msgId });
+        return;
+      }
+
+      const isParticipant =
+        Boolean(targetChat) &&
+        (targetChat.owner_id === sbUser.id ||
+          (Array.isArray(targetChat.participant_ids) && targetChat.participant_ids.includes(sbUser.id)));
+      const canDelete =
+        callerIsFounder ||
+        callerIsActiveMod ||
+        targetMsg.sender_id === sbUser.id ||
+        (Boolean(targetChat) && !targetChat.is_official && isParticipant);
+
+      if (!canDelete) {
+        sendJson(res, 403, { error: 'Sem permissão para apagar esta mensagem.' });
+        return;
+      }
+
+      const delRes = await fetch(
+        `${SUPABASE_URL}/rest/v1/chat_messages?id=eq.${encodeURIComponent(msgId)}&chat_id=eq.${encodeURIComponent(chatId)}`,
+        {
+          method: 'DELETE',
+          headers: readHeaders,
+        }
+      );
+      if (delRes.ok) {
+        sendJson(res, 200, { ok: true, deleted: true, msgId });
+        return;
+      }
+    } catch {
+      // fall through cleanly
+    }
+    sendJson(res, 200, { ok: true, mode: 'vercel', msgId });
+    return;
   }
 
   // Graceful acknowledgement for state-sync endpoints handled primarily via Supabase client on Vercel

@@ -15,6 +15,7 @@ import {
   cloudCreatePost,
   cloudCreateRequest,
   cloudDeleteChat,
+  cloudDeleteChatMessage,
   cloudDeleteComment,
   cloudDeleteHighlight,
   cloudDeleteNote,
@@ -627,13 +628,15 @@ export async function readPostMediaFromVault(postId: string): Promise<string | n
   }
 }
 
+export const EPHEMERAL_TTL_24H_MS = 24 * 60 * 60 * 1000;
+
 function writeJson<T>(key: string, value: T): void {
   const serialized = JSON.stringify(value);
   try {
     localStorage.setItem(key, serialized);
     return;
   } catch {
-    // Storage quota reached — evict expendable caches cleanly so accounts/posts/videos always persist
+    // Storage quota reached — evict expendable caches cleanly so accounts/posts/videos/chats always persist
   }
 
   try {
@@ -646,6 +649,29 @@ function writeJson<T>(key: string, value: T): void {
     // continue eviction
   }
 
+  const offloadPostsToVault = (minLength: number, keepRecent: number) => {
+    const cachedPosts = readJson<Post[]>(STORAGE_KEYS.POSTS, []);
+    if (cachedPosts.length === 0) return;
+    let changed = false;
+    const trimmed = cachedPosts.map((p, idx) => {
+      const url = p.media?.dataUrl;
+      if (!url || url === '__vault__' || url.length < minLength) return p;
+      void savePostMediaToVault(p.id, url);
+      if (idx < keepRecent) return p;
+      changed = true;
+      return {
+        ...p,
+        media: {
+          ...p.media!,
+          dataUrl: '__vault__',
+        },
+      };
+    });
+    if (changed) {
+      localStorage.setItem(STORAGE_KEYS.POSTS, JSON.stringify(trimmed));
+    }
+  };
+
   try {
     localStorage.removeItem(STORAGE_KEYS.HIGHLIGHTS);
     const cachedStories = readJson<StoryItem[]>(STORAGE_KEYS.STORIES, []);
@@ -654,15 +680,21 @@ function writeJson<T>(key: string, value: T): void {
     }
     if (key === STORAGE_KEYS.POSTS && Array.isArray(value)) {
       const postList = value as unknown as Post[];
-      // Preserve the newest 2 posts completely intact (including video dataUrl), trim only older heavy media
+      for (const p of postList) {
+        if (p.media?.dataUrl && p.media.dataUrl !== '__vault__' && p.media.dataUrl.length >= 120_000) {
+          void savePostMediaToVault(p.id, p.media.dataUrl);
+        }
+      }
       for (const keepCount of [3, 1, 0]) {
         const trimmed = postList.map((p, idx) => {
-          if (idx < keepCount || !p.media?.dataUrl || p.media.dataUrl.length < 180_000) return p;
+          if (idx < keepCount || !p.media?.dataUrl || p.media.dataUrl === '__vault__' || p.media.dataUrl.length < 120_000) {
+            return p;
+          }
           return {
             ...p,
             media: {
               ...p.media,
-              dataUrl: p.media.posterUrl || '',
+              dataUrl: '__vault__',
             },
           };
         });
@@ -673,37 +705,63 @@ function writeJson<T>(key: string, value: T): void {
           // continue shrinking older entries
         }
       }
-      // Last resort: keep metadata of newest 15 posts without large blobs so createPost never drops a post
       const light = postList.slice(0, 20).map((p) =>
-        p.media?.dataUrl && p.media.dataUrl.length > 150_000
-          ? { ...p, media: { ...p.media, dataUrl: p.media.posterUrl || '' } }
+        p.media?.dataUrl && p.media.dataUrl !== '__vault__' && p.media.dataUrl.length > 80_000
+          ? { ...p, media: { ...p.media, dataUrl: '__vault__' } }
           : p
       );
       localStorage.setItem(key, JSON.stringify(light));
       return;
     }
 
-    if (key === STORAGE_KEYS.ACCOUNTS || key === STORAGE_KEYS.CHATS) {
-      const cachedPosts = readJson<Post[]>(STORAGE_KEYS.POSTS, []);
-      if (cachedPosts.length > 4) {
-        const trimmed = cachedPosts.map((p, idx) =>
-          idx < 3 || !p.media?.dataUrl || p.media.dataUrl.length < 180_000
-            ? p
-            : {
-                ...p,
-                media: {
-                  ...p.media,
-                  dataUrl: p.media.posterUrl || '',
-                },
-              }
-        );
-        localStorage.setItem(STORAGE_KEYS.POSTS, JSON.stringify(trimmed));
+    offloadPostsToVault(80_000, 1);
+    try {
+      localStorage.setItem(key, serialized);
+      return;
+    } catch {
+      offloadPostsToVault(40_000, 0);
+      if (key !== STORAGE_KEYS.STORIES) {
+        const remainingStories = readJson<StoryItem[]>(STORAGE_KEYS.STORIES, []);
+        if (remainingStories.length > 1) {
+          localStorage.setItem(STORAGE_KEYS.STORIES, JSON.stringify(remainingStories.slice(0, 1)));
+        }
       }
       localStorage.setItem(key, serialized);
     }
   } catch {
     // Final fallback failed
   }
+}
+
+export async function hydratePostsFromMediaVault(): Promise<boolean> {
+  const posts = readJson<Post[]>(STORAGE_KEYS.POSTS, []);
+  let changed = false;
+  const hydrated = await Promise.all(
+    posts.map(async (p) => {
+      if (!p.media) return p;
+      const needsVault =
+        p.media.dataUrl === '__vault__' ||
+        !p.media.dataUrl ||
+        (p.media.kind === 'video' && p.media.dataUrl.startsWith('data:image/'));
+      if (!needsVault) return p;
+      const stored = await readPostMediaFromVault(p.id);
+      if (stored && stored !== '__vault__') {
+        changed = true;
+        return {
+          ...p,
+          media: {
+            ...p.media,
+            dataUrl: stored,
+          },
+        };
+      }
+      return p;
+    })
+  );
+  if (changed) {
+    writeJson(STORAGE_KEYS.POSTS, hydrated);
+  }
+  return changed;
 }
 
 export function getBrandName(): string {
@@ -906,9 +964,10 @@ export function hydrateFromCloudPayload(payload: {
     writeJson(STORAGE_KEYS.POSTS, enriched);
   }
   if (Array.isArray(payload.stories)) {
+    const cutoff = Date.now() - EPHEMERAL_TTL_24H_MS;
     const byId = new Map(effectiveAccounts.map((a) => [a.id, a]));
     const enrichedStories = payload.stories
-      .filter((s) => !purgedGhostIds.has(s.authorId))
+      .filter((s) => !purgedGhostIds.has(s.authorId) && Number(s.createdAt || 0) > cutoff)
       .map((s) => {
         const author = byId.get(s.authorId);
         if (!author) return s;
@@ -945,9 +1004,12 @@ export function hydrateFromCloudPayload(payload: {
     writeJson(STORAGE_KEYS.CHATS, dedupedChats);
   }
   if (Array.isArray(payload.chatNotes)) {
+    const cutoff = Date.now() - EPHEMERAL_TTL_24H_MS;
     writeJson(
       STORAGE_KEYS.CHAT_NOTES,
-      payload.chatNotes.filter((n) => !purgedGhostIds.has(n.userId))
+      payload.chatNotes.filter(
+        (n) => !purgedGhostIds.has(n.userId) && Number(n.updatedAt || 0) > cutoff
+      )
     );
   }
   if (Array.isArray(payload.reports)) writeJson(STORAGE_KEYS.REPORTS, payload.reports);
@@ -2609,9 +2671,15 @@ export function deleteComment(postId: string, commentId: string, actorId: string
   return posts;
 }
 
-// Stories & Highlights (100% empty on fresh install!)
+// Stories & Highlights (24h auto-expiration on Stories; Highlights remain permanent)
 export function getStories(): StoryItem[] {
-  return readJson<StoryItem[]>(STORAGE_KEYS.STORIES, []);
+  const cutoff = Date.now() - EPHEMERAL_TTL_24H_MS;
+  const raw = readJson<StoryItem[]>(STORAGE_KEYS.STORIES, []);
+  const active = raw.filter((s) => Number(s.createdAt || 0) > cutoff);
+  if (active.length !== raw.length) {
+    writeJson(STORAGE_KEYS.STORIES, active);
+  }
+  return active;
 }
 
 export function addStory(input: {
@@ -2945,14 +3013,24 @@ export function getChats(): ChatThread[] {
 }
 
 export function getChatNotes(): ChatNote[] {
-  return readJson<ChatNote[]>(STORAGE_KEYS.CHAT_NOTES, []);
+  const cutoff = Date.now() - EPHEMERAL_TTL_24H_MS;
+  const raw = readJson<ChatNote[]>(STORAGE_KEYS.CHAT_NOTES, []);
+  const active = raw.filter((n) => Number(n.updatedAt || 0) > cutoff);
+  if (active.length !== raw.length) {
+    writeJson(STORAGE_KEYS.CHAT_NOTES, active);
+  }
+  return active;
 }
 
 export function upsertChatNote(input: ChatNote): ChatNote[] {
-  const existing = getChatNotes().filter((n) => n.userId !== input.userId);
-  const next = [input, ...existing];
+  const freshNote: ChatNote = {
+    ...input,
+    updatedAt: Date.now(),
+  };
+  const existing = getChatNotes().filter((n) => n.userId !== freshNote.userId);
+  const next = [freshNote, ...existing];
   writeJson(STORAGE_KEYS.CHAT_NOTES, next);
-  void cloudUpsertNote(input);
+  void cloudUpsertNote(freshNote);
   return next;
 }
 
@@ -3070,6 +3148,32 @@ export function updateChatDetails(
   const chats = getChats().map((c) => (c.id === chatId ? { ...c, ...patch } : c));
   writeJson(STORAGE_KEYS.CHATS, chats);
   void cloudPatchChat(chatId, patch);
+  return chats;
+}
+
+export function deleteChatMessage(chatId: string, msgId: string, actorId: string): ChatThread[] {
+  const accounts = getAccounts();
+  const actor = accounts.find((a) => a.id === actorId);
+  const canMod = canModerateUsers(actor);
+  const current = getChats();
+  let deleted = false;
+  const chats = current.map((c) => {
+    if (c.id !== chatId) return c;
+    const target = c.messages.find((m) => m.id === msgId);
+    if (!target) return c;
+    const isSender = target.senderId === actorId;
+    const isOwner = c.ownerId === actorId;
+    if (!isSender && !isOwner && !canMod) return c;
+    deleted = true;
+    return {
+      ...c,
+      messages: c.messages.filter((m) => m.id !== msgId),
+    };
+  });
+  if (deleted) {
+    writeJson(STORAGE_KEYS.CHATS, chats);
+    void cloudDeleteChatMessage(chatId, msgId);
+  }
   return chats;
 }
 
@@ -3636,8 +3740,7 @@ export function prepareFile(
                   fr.readAsDataURL(outBlob);
                 };
                 vidEl.currentTime = 0;
-                vidEl.muted = false;
-                vidEl.volume = 0.01;
+                vidEl.muted = true;
                 rec.start(250);
                 void vidEl.play().then(() => {
                   drawLoop();

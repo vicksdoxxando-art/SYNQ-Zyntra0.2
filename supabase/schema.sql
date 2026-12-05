@@ -843,11 +843,46 @@ alter table public.chat_messages enable row level security;
 alter table public.watch_party_rooms enable row level security;
 
 drop policy if exists "Chats visíveis" on public.chats;
-create policy "Chats visíveis" on public.chats for select using (true);
+create policy "Chats visíveis" on public.chats
+  for select using (
+    is_official = true
+    or (
+      auth.uid() is not null
+      and (
+        owner_id = auth.uid()
+        or (participant_ids @> jsonb_build_array(auth.uid()::text))
+        or exists (select 1 from public.profiles p where p.id = auth.uid() and p.is_founder = true)
+      )
+    )
+  );
 drop policy if exists "Usuários criam chats" on public.chats;
-create policy "Usuários criam chats" on public.chats for insert with check (auth.uid() is not null);
+create policy "Usuários criam chats" on public.chats
+  for insert with check (
+    auth.uid() is not null
+    and (
+      not is_official
+      or exists (select 1 from public.profiles p where p.id = auth.uid() and p.is_founder = true)
+    )
+    and (
+      owner_id = auth.uid()
+      or (participant_ids @> jsonb_build_array(auth.uid()::text))
+    )
+  );
 drop policy if exists "Participantes atualizam chats" on public.chats;
-create policy "Participantes atualizam chats" on public.chats for update using (auth.uid() is not null);
+create policy "Participantes atualizam chats" on public.chats
+  for update using (
+    auth.uid() is not null
+    and (
+      (
+        not is_official
+        and (
+          owner_id = auth.uid()
+          or (participant_ids @> jsonb_build_array(auth.uid()::text))
+        )
+      )
+      or exists (select 1 from public.profiles p where p.id = auth.uid() and p.is_founder = true)
+    )
+  );
 drop policy if exists "Participantes apagam chats" on public.chats;
 create policy "Participantes apagam chats" on public.chats
   for delete using (
@@ -860,7 +895,24 @@ create policy "Participantes apagam chats" on public.chats
     )
   );
 drop policy if exists "Mensagens visíveis" on public.chat_messages;
-create policy "Mensagens visíveis" on public.chat_messages for select using (true);
+create policy "Mensagens visíveis" on public.chat_messages
+  for select using (
+    exists (
+      select 1 from public.chats c
+      where c.id = chat_id
+        and (
+          c.is_official = true
+          or (
+            auth.uid() is not null
+            and (
+              c.owner_id = auth.uid()
+              or (c.participant_ids @> jsonb_build_array(auth.uid()::text))
+              or exists (select 1 from public.profiles p where p.id = auth.uid() and p.is_founder = true)
+            )
+          )
+        )
+    )
+  );
 drop policy if exists "Usuário envia mensagem" on public.chat_messages;
 create policy "Usuário envia mensagem" on public.chat_messages for insert with check (auth.uid() = sender_id);
 drop policy if exists "Participantes apagam mensagens" on public.chat_messages;

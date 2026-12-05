@@ -197,6 +197,9 @@ export async function connectSpotifyOAuth(): Promise<SpotifyLiveResult> {
   });
 
   const authUrl = `https://accounts.spotify.com/authorize?${authParams.toString()}`;
+  if (!authUrl.startsWith('https://accounts.spotify.com/')) {
+    throw new Error('URL de autorização do Spotify inválida.');
+  }
   const popup = window.open(
     authUrl,
     'synq_spotify_oauth',
@@ -216,6 +219,7 @@ export async function connectSpotifyOAuth(): Promise<SpotifyLiveResult> {
     };
 
     const onMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
       const payload = event.data as {
         type?: string;
         code?: string;

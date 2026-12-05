@@ -1,5 +1,14 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
+import { getAuthToken } from '@/services/cloudSync';
+
+function buildSignalHeaders(includeJson = false): HeadersInit {
+  const headers: Record<string, string> = { 'X-Requested-With': 'SYNQ-App' };
+  if (includeJson) headers['Content-Type'] = 'application/json';
+  const token = getAuthToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return headers;
+}
 
 export type CallSignalType =
   | 'call:invite'
@@ -315,6 +324,28 @@ export async function waitForCallRoomReady(callId: string): Promise<void> {
   }
 }
 
+async function postSignalToHttpMailbox(
+  inboxUserId: string | undefined,
+  signal: CallSignalPayload
+): Promise<void> {
+  if (typeof window === 'undefined') return;
+  try {
+    await fetch('/api/calls/signal', {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildSignalHeaders(true),
+      body: JSON.stringify({
+        signal: {
+          ...signal,
+          toUserId: inboxUserId || signal.toId,
+        },
+      }),
+    });
+  } catch {
+    // non-fatal fallback
+  }
+}
+
 export async function sendCallSignal(
   target: { inboxUserId?: string; callId?: string },
   signal: Omit<CallSignalPayload, 'ts' | 'signalId'>
@@ -327,7 +358,9 @@ export async function sendCallSignal(
 
   sendViaWs(fullSignal);
 
-  const tasks: Promise<void>[] = [];
+  const tasks: Promise<void>[] = [
+    postSignalToHttpMailbox(target.inboxUserId, fullSignal),
+  ];
   if (target.inboxUserId) {
     tasks.push(publishToSupabaseChannel(`synq-calls-inbox-${target.inboxUserId}`, fullSignal));
   }
@@ -355,7 +388,55 @@ export function subscribeCallInbox(userId: string, onSignal: SignalHandler): () 
     }
   });
 
+  // HTTP mailbox polling fallback (fixes PC <-> Mobile signaling when WS/Broadcast sleeps)
+  let stopped = false;
+  let lastSince = Date.now() - 12_000;
+  const pollInbox = async () => {
+    if (stopped || typeof window === 'undefined') return;
+    try {
+      const res = await fetch(
+        `/api/calls/signal?userId=${encodeURIComponent(userId)}&since=${lastSince}`,
+        {
+          credentials: 'include',
+          headers: buildSignalHeaders(false),
+        }
+      );
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        signals?: Array<{ ts: number; signal: CallSignalPayload }>;
+      };
+      for (const item of data.signals ?? []) {
+        if (item.ts >= lastSince) lastSince = Math.max(lastSince, item.ts - 500);
+        const payload = item.signal;
+        if (payload && payload.toId === userId && payload.fromId !== userId) {
+          dispatchToListeners(wsInboxListeners.get(userId), payload);
+        }
+      }
+    } catch {
+      // ignore transient network errors
+    }
+  };
+  const onWake = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    ensureCallWs();
+    void pollInbox();
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('focus', onWake);
+    document.addEventListener('visibilitychange', onWake);
+  }
+  void pollInbox();
+  const inboxTimer = window.setInterval(() => {
+    void pollInbox();
+  }, 1100);
+
   return () => {
+    stopped = true;
+    window.clearInterval(inboxTimer);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('focus', onWake);
+      document.removeEventListener('visibilitychange', onWake);
+    }
     const cur = wsInboxListeners.get(userId);
     cur?.delete(onSignal);
     if (cur && cur.size === 0) wsInboxListeners.delete(userId);
@@ -385,7 +466,55 @@ export function subscribeCallRoom(
     }
   });
 
+  // HTTP room mailbox polling for reliable SDP/ICE exchange across mobile & desktop
+  let stopped = false;
+  let lastSince = Date.now() - 15_000;
+  const pollRoom = async () => {
+    if (stopped || typeof window === 'undefined') return;
+    try {
+      const res = await fetch(
+        `/api/calls/signal?callId=${encodeURIComponent(callId)}&since=${lastSince}`,
+        {
+          credentials: 'include',
+          headers: buildSignalHeaders(false),
+        }
+      );
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        signals?: Array<{ ts: number; signal: CallSignalPayload }>;
+      };
+      for (const item of data.signals ?? []) {
+        if (item.ts >= lastSince) lastSince = Math.max(lastSince, item.ts - 500);
+        const payload = item.signal;
+        if (payload && payload.callId === callId && payload.fromId !== currentUserId) {
+          dispatchToListeners(wsRoomListeners.get(callId), payload);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  };
+  const onWake = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    ensureCallWs();
+    void pollRoom();
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('focus', onWake);
+    document.addEventListener('visibilitychange', onWake);
+  }
+  void pollRoom();
+  const roomTimer = window.setInterval(() => {
+    void pollRoom();
+  }, 650);
+
   return () => {
+    stopped = true;
+    window.clearInterval(roomTimer);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('focus', onWake);
+      document.removeEventListener('visibilitychange', onWake);
+    }
     const cur = wsRoomListeners.get(callId);
     cur?.delete(onSignal);
     if (cur && cur.size === 0) wsRoomListeners.delete(callId);
