@@ -1,3 +1,4 @@
+import { cloudLoadUserAddons, cloudSyncUserAddons } from '@/services/cloudSync';
 import { sanitizeSingleLineInput, sanitizeStrictHttpsAddonUrl, sanitizeStrictHttpsStreamUrl } from '@/utils/sanitize';
 import type { CinemaCandidate, CinemaCategory } from '@/components/CinemaView';
 
@@ -47,7 +48,7 @@ export interface LocalAddonSubtitle {
   lang: string;
 }
 
-export type AddonPlaybackMode = 'hls' | 'video' | 'iframe' | 'youtube' | 'external';
+export type AddonPlaybackMode = 'hls' | 'video' | 'iframe' | 'youtube' | 'p2p' | 'external';
 
 export interface LocalAddonStream {
   id: string;
@@ -57,6 +58,10 @@ export interface LocalAddonStream {
   url?: string;
   ytId?: string;
   externalUrl?: string;
+  infoHash?: string;
+  magnetUri?: string;
+  fileIdx?: number;
+  trackers?: string[];
   subtitles?: LocalAddonSubtitle[];
   playbackMode: AddonPlaybackMode;
   isDubbedPtBr?: boolean;
@@ -283,6 +288,52 @@ export function saveLocalAddons(list: LocalAddonEntry[]): void {
   } catch {
     // ignore quota errors
   }
+  void cloudSyncUserAddons(list);
+}
+
+export async function hydrateLocalAddonsFromCloud(): Promise<LocalAddonEntry[]> {
+  const local = readLocalAddons();
+  try {
+    const remote = await cloudLoadUserAddons();
+    if (!Array.isArray(remote) || remote.length === 0) return local;
+    const seen = new Set(local.map((a) => a.manifestUrl));
+    const merged = [...local];
+    for (const raw of remote) {
+      if (!raw || typeof raw !== 'object') continue;
+      const obj = raw as Partial<LocalAddonEntry>;
+      if (typeof obj.id !== 'string' || typeof obj.manifestUrl !== 'string') continue;
+      const safeUrl = sanitizeStrictHttpsAddonUrl(obj.manifestUrl);
+      if (!safeUrl || seen.has(safeUrl)) continue;
+      seen.add(safeUrl);
+      merged.push({
+        id: obj.id,
+        kind: obj.kind === 'm3u' || obj.kind === 'json' ? obj.kind : 'stremio',
+        name: sanitizeSingleLineInput(obj.name || 'Addon Local', 60) || 'Addon Local',
+        manifestUrl: safeUrl,
+        description: obj.description ? sanitizeSingleLineInput(obj.description, 160) : undefined,
+        types: Array.isArray(obj.types) ? obj.types : ['movie', 'series'],
+        streamTypes: Array.isArray(obj.streamTypes) ? obj.streamTypes : undefined,
+        idPrefixes: Array.isArray(obj.idPrefixes) ? obj.idPrefixes : [],
+        catalogs: Array.isArray(obj.catalogs) ? obj.catalogs : [],
+        hasStreamResource: obj.hasStreamResource !== false,
+        hasMetaResource: typeof obj.hasMetaResource === 'boolean' ? obj.hasMetaResource : undefined,
+        configurationRequired: Boolean(obj.configurationRequired),
+        tags: Array.isArray(obj.tags) ? obj.tags : undefined,
+        itemsCount: typeof obj.itemsCount === 'number' ? obj.itemsCount : undefined,
+        addedAt: typeof obj.addedAt === 'number' ? obj.addedAt : Date.now(),
+      });
+    }
+    if (merged.length !== local.length) {
+      try {
+        localStorage.setItem(LOCAL_ADDONS_STORAGE_KEY, JSON.stringify(merged));
+      } catch {
+        // ignore
+      }
+    }
+    return merged;
+  } catch {
+    return local;
+  }
 }
 
 export function removePlaylistCacheForAddon(addonId: string): void {
@@ -324,6 +375,21 @@ function loadPlaylistCacheFromStorage(addonId: string): ParsedPlaylistEntry[] | 
     );
     memoryPlaylistCache.set(addonId, cleaned);
     return cleaned;
+  } catch {
+    return null;
+  }
+}
+
+export function getAddonConfigureUrl(manifestUrl: string): string | null {
+  const safe = sanitizeStrictHttpsAddonUrl(manifestUrl);
+  if (!safe) return null;
+  try {
+    const parsed = new URL(safe);
+    const cleanPath = parsed.pathname
+      .replace(/\/manifest\.json$/i, '')
+      .replace(/\/configure$/i, '')
+      .replace(/\/+$/, '');
+    return `${parsed.origin}${cleanPath}/configure${parsed.search}`;
   } catch {
     return null;
   }
@@ -664,12 +730,6 @@ export async function inspectAndBuildLocalAddon(rawUrlInput: string): Promise<{
           }
 
           const configurationRequired = Boolean(m.behaviorHints?.configurationRequired);
-          if (configurationRequired && catalogs.length === 0) {
-            return {
-              error:
-                'Este addon exige configuração prévia (conta/chave Debrid ou login). Abra o /configure do próprio addon, configure suas opções e cole o link manifest.json personalizado gerado.',
-            };
-          }
 
           const addonName =
             sanitizeSingleLineInput(m.name || new URL(finalManifestUrl).hostname, 60) || 'Addon Stremio';
@@ -781,12 +841,15 @@ export async function resolveExternalIdsForItem(item: CinemaCandidate): Promise<
       : /^tt\d{5,12}$/i.test(rawSrc)
         ? rawSrc
         : undefined;
+  const jwTmdbMatch = item.id.match(/^jw-t[ms](\d{1,12})$/i);
   let tmdbId =
     item.tmdbId && /^\d{1,12}$/.test(item.tmdbId)
       ? item.tmdbId
       : /^tmdb:(\d{1,12})$/i.test(rawSrc)
         ? rawSrc.slice(5)
-        : undefined;
+        : jwTmdbMatch
+          ? jwTmdbMatch[1]
+          : undefined;
   let anilistId =
     item.id.startsWith('al-')
       ? item.id.slice(3)
@@ -808,31 +871,54 @@ export async function resolveExternalIdsForItem(item: CinemaCandidate): Promise<
       (async () => {
         const typesToTry: Array<'movie' | 'series'> =
           item.category === 'Filme' ? ['movie', 'series'] : ['series', 'movie'];
-        for (const type of typesToTry) {
-          for (const q of queries) {
+        if (!imdbId) {
+          for (const type of typesToTry) {
+            for (const q of queries) {
+              try {
+                const res = await fetch(
+                  `https://v3-cinemeta.strem.io/catalog/${type}/top/search=${encodeURIComponent(q.trim())}.json`,
+                  { signal: AbortSignal.timeout(4000) }
+                );
+                if (!res.ok) continue;
+                const json = (await res.json()) as {
+                  metas?: Array<{ id?: string; imdb_id?: string; moviedb_id?: string | number; name?: string }>;
+                };
+                const norm = q.trim().toLowerCase();
+                const hit =
+                  (json.metas ?? []).find((m) => String(m.name || '').trim().toLowerCase() === norm) ||
+                  (json.metas ?? [])[0];
+                const candImdb = String(hit?.imdb_id || hit?.id || '').trim();
+                const candTmdb = hit?.moviedb_id ? String(hit.moviedb_id).trim() : '';
+                if (!imdbId && /^tt\d{5,12}$/i.test(candImdb)) imdbId = candImdb;
+                if (!tmdbId && /^\d{1,12}$/.test(candTmdb)) tmdbId = candTmdb;
+                if (imdbId) break;
+              } catch {
+                // continue
+              }
+            }
+            if (imdbId) break;
+          }
+        }
+
+        // Cinemeta catalog search omits moviedb_id; fetch /meta/{type}/{imdbId}.json when tmdbId is still missing
+        if (imdbId && !tmdbId) {
+          for (const type of typesToTry) {
             try {
-              const res = await fetch(
-                `https://v3-cinemeta.strem.io/catalog/${type}/top/search=${encodeURIComponent(q.trim())}.json`,
-                { signal: AbortSignal.timeout(4000) }
+              const metaRes = await fetch(
+                `https://v3-cinemeta.strem.io/meta/${type}/${encodeURIComponent(imdbId)}.json`,
+                { signal: AbortSignal.timeout(3500) }
               );
-              if (!res.ok) continue;
-              const json = (await res.json()) as {
-                metas?: Array<{ id?: string; imdb_id?: string; moviedb_id?: string | number; name?: string }>;
-              };
-              const norm = q.trim().toLowerCase();
-              const hit =
-                (json.metas ?? []).find((m) => String(m.name || '').trim().toLowerCase() === norm) ||
-                (json.metas ?? [])[0];
-              const candImdb = String(hit?.imdb_id || hit?.id || '').trim();
-              const candTmdb = hit?.moviedb_id ? String(hit.moviedb_id).trim() : '';
-              if (!imdbId && /^tt\d{5,12}$/i.test(candImdb)) imdbId = candImdb;
-              if (!tmdbId && /^\d{1,12}$/.test(candTmdb)) tmdbId = candTmdb;
-              if (imdbId || tmdbId) break;
+              if (!metaRes.ok) continue;
+              const metaJson = (await metaRes.json()) as { meta?: { moviedb_id?: string | number } };
+              const candTmdb = metaJson.meta?.moviedb_id ? String(metaJson.meta.moviedb_id).trim() : '';
+              if (/^\d{1,12}$/.test(candTmdb)) {
+                tmdbId = candTmdb;
+                break;
+              }
             } catch {
               // continue
             }
           }
-          if (imdbId || tmdbId) break;
         }
       })()
     );
@@ -898,6 +984,74 @@ function resolveCandidateStreamUrl(
   return { url: valid, blockedHttp: false };
 }
 
+const DEFAULT_WEBRTC_TRACKERS = [
+  'wss://tracker.openwebtorrent.com',
+  'wss://tracker.btorrent.xyz',
+  'wss://tracker.webtorrent.dev',
+  'wss://tracker.files.fm:7073/announce',
+];
+
+function parseP2pSource(
+  s: Record<string, unknown>,
+  label: string
+): { infoHash: string; magnetUri: string; fileIdx?: number; trackers: string[] } | null {
+  const rawHash = typeof s.infoHash === 'string' ? s.infoHash.trim() : '';
+  const magnetCandidates = [s.magnet, s.magnetUri, s.url, s.externalUrl, s.link];
+  const rawMagnet =
+    magnetCandidates.find((c): c is string => typeof c === 'string' && c.trim().toLowerCase().startsWith('magnet:?'))?.trim() || '';
+  let infoHash = /^[a-f0-9]{40}$/i.test(rawHash)
+    ? rawHash.toLowerCase()
+    : /^[a-z2-7]{32}$/i.test(rawHash)
+      ? rawHash.toUpperCase()
+      : '';
+
+  const trackersSet = new Set<string>();
+  if (Array.isArray(s.sources)) {
+    for (const src of s.sources) {
+      if (typeof src !== 'string') continue;
+      if (src.startsWith('tracker:wss://')) {
+        trackersSet.add(src.slice('tracker:'.length).trim());
+      } else if (src.startsWith('wss://')) {
+        trackersSet.add(src.trim());
+      }
+    }
+  }
+
+  if (rawMagnet.startsWith('magnet:?')) {
+    const btihMatch = rawMagnet.match(/[?&]xt=urn:btih:([a-f0-9]{40}|[a-z2-7]{32})/i);
+    if (!infoHash && btihMatch?.[1]) {
+      infoHash = btihMatch[1];
+    }
+    const trMatches = rawMagnet.matchAll(/[?&]tr=([^&]+)/gi);
+    for (const m of trMatches) {
+      try {
+        const decoded = decodeURIComponent(m[1]).trim();
+        if (decoded.startsWith('wss://')) {
+          trackersSet.add(decoded);
+        }
+      } catch {
+        // ignore invalid tracker URI encoding
+      }
+    }
+  }
+
+  if (!infoHash) return null;
+
+  for (const fallbackTracker of DEFAULT_WEBRTC_TRACKERS) {
+    trackersSet.add(fallbackTracker);
+  }
+  const trackers = Array.from(trackersSet).slice(0, 12);
+  const trackerParams = trackers.map((t) => `tr=${encodeURIComponent(t)}`).join('&');
+  const rawIdx = typeof s.fileIdx === 'number' ? s.fileIdx : typeof s.fileIdx === 'string' && /^\d+$/.test(s.fileIdx.trim()) ? Number(s.fileIdx.trim()) : undefined;
+  const fileIdx =
+    typeof rawIdx === 'number' && Number.isInteger(rawIdx) && rawIdx >= 0
+      ? rawIdx
+      : undefined;
+  const magnetUri = `magnet:?xt=urn:btih:${infoHash}&dn=${encodeURIComponent(label || 'SYNQ Stream')}${trackerParams ? `&${trackerParams}` : ''}`;
+
+  return { infoHash, magnetUri, fileIdx, trackers };
+}
+
 function parseStremioStreamsResponse(
   addon: LocalAddonEntry,
   json: unknown
@@ -931,7 +1085,14 @@ function parseStremioStreamsResponse(
     const rawYt = typeof s.ytId === 'string' ? s.ytId : typeof s.youtube_id === 'string' ? s.youtube_id : '';
     const validYt = /^[A-Za-z0-9_-]{6,20}$/.test(rawYt.trim()) ? rawYt.trim() : undefined;
 
-    if (!validUrl && !validExt && !validYt) {
+    const rawText = [s.name, s.title, s.description]
+      .filter((p): p is string => Boolean(p && typeof p === 'string'))
+      .join(' · ');
+    const cleanLabel = sanitizeSingleLineInput(rawText || addon.name, 95) || addon.name;
+
+    const p2pSource = !validUrl && !validExt && !validYt ? parseP2pSource(s, cleanLabel) : null;
+
+    if (!validUrl && !validExt && !validYt && !p2pSource) {
       if (s.infoHash || s.magnet) sawP2pOnly = true;
       continue;
     }
@@ -956,16 +1117,13 @@ function parseStremioStreamsResponse(
       }
     }
 
-    const rawText = [s.name, s.title, s.description]
-      .filter((p): p is string => Boolean(p && typeof p === 'string'))
-      .join(' · ');
-    const cleanLabel = sanitizeSingleLineInput(rawText || addon.name, 95) || addon.name;
-
     const playbackMode: LocalAddonStream['playbackMode'] = validUrl
       ? classifyUrlPlaybackMode(validUrl, behaviorHints)
-      : validYt
-        ? 'youtube'
-        : 'external';
+      : p2pSource
+        ? 'p2p'
+        : validYt
+          ? 'youtube'
+          : 'external';
 
     const isDubbedPtBr =
       detectPtBrCue(cleanLabel) ||
@@ -980,6 +1138,10 @@ function parseStremioStreamsResponse(
       url: validUrl || undefined,
       ytId: validYt,
       externalUrl: validExt || undefined,
+      infoHash: p2pSource?.infoHash,
+      magnetUri: p2pSource?.magnetUri,
+      fileIdx: p2pSource?.fileIdx,
+      trackers: p2pSource?.trackers,
       subtitles: subtitles.length > 0 ? subtitles : undefined,
       playbackMode,
       isDubbedPtBr,
@@ -992,6 +1154,11 @@ function parseStremioStreamsResponse(
 }
 
 interface EndpointQueryResult {
+  addonId?: string;
+  addonName?: string;
+  manifestUrl?: string;
+  configurationRequired?: boolean;
+  catalogOnly?: boolean;
   streams: LocalAddonStream[];
   sawP2pOnly: boolean;
   httpBlockedCount: number;
@@ -1231,6 +1398,25 @@ async function queryStremioMetaVideosFallback(
   };
 }
 
+export interface AddonQueryReport {
+  id: string;
+  name: string;
+  manifestUrl: string;
+  configureUrl: string | null;
+  outcome:
+    | 'ok'
+    | 'auth'
+    | 'not_found'
+    | 'cors'
+    | 'http_blocked'
+    | 'p2p_invalid'
+    | 'catalog_only'
+    | 'no_id'
+    | 'empty';
+  streamsCount: number;
+  httpStatus?: number;
+}
+
 export async function queryAllLocalAddonsForItem(params: {
   addons: LocalAddonEntry[];
   item: CinemaCandidate;
@@ -1246,9 +1432,17 @@ export async function queryAllLocalAddonsForItem(params: {
   streams: LocalAddonStream[];
   hasP2pOnlyStreams: boolean;
   diagnosticMessagePtBr?: string;
+  authFailedAddons?: Array<{
+    id: string;
+    name: string;
+    manifestUrl: string;
+    configureUrl: string | null;
+    status?: number;
+  }>;
+  addonReports?: AddonQueryReport[];
 }> {
   const { addons, item, season, episode, resolvedIds } = params;
-  if (addons.length === 0) return { streams: [], hasP2pOnlyStreams: false };
+  if (addons.length === 0) return { streams: [], hasP2pOnlyStreams: false, addonReports: [] };
 
   let imdbId = resolvedIds?.imdbId || item.imdbId;
   let tmdbId = resolvedIds?.tmdbId || item.tmdbId;
@@ -1277,7 +1471,6 @@ export async function queryAllLocalAddonsForItem(params: {
   }
 
   let hasOnlyCatalogAddons = true;
-  let sawConfigRequired = false;
 
   const perAddonResults = await Promise.allSettled(
     addons.map(async (addon): Promise<EndpointQueryResult> => {
@@ -1341,19 +1534,23 @@ export async function queryAllLocalAddonsForItem(params: {
         }
 
         return {
+          addonId: addon.id,
+          addonName: addon.name,
+          manifestUrl: addon.manifestUrl,
+          streams: mappedStreams,
           sawP2pOnly: false,
           httpBlockedCount: 0,
           corsOrNetworkError: false,
-          streams: mappedStreams,
         };
       }
-
-      if (addon.configurationRequired) sawConfigRequired = true;
 
       // Never hammer /stream/ on catalog-only addons (which would throw HTTP 404)
       if (!addon.hasStreamResource) {
         if (ownDirectSafeUrl) {
           return {
+            addonId: addon.id,
+            addonName: addon.name,
+            manifestUrl: addon.manifestUrl,
             sawP2pOnly: false,
             httpBlockedCount: 0,
             corsOrNetworkError: false,
@@ -1370,7 +1567,16 @@ export async function queryAllLocalAddonsForItem(params: {
             ],
           };
         }
-        return { streams: [], sawP2pOnly: false, httpBlockedCount: 0, corsOrNetworkError: false };
+        return {
+          addonId: addon.id,
+          addonName: addon.name,
+          manifestUrl: addon.manifestUrl,
+          catalogOnly: true,
+          streams: [],
+          sawP2pOnly: false,
+          httpBlockedCount: 0,
+          corsOrNetworkError: false,
+        };
       }
 
       hasOnlyCatalogAddons = false;
@@ -1614,6 +1820,10 @@ export async function queryAllLocalAddonsForItem(params: {
       }
 
       return {
+        addonId: addon.id,
+        addonName: addon.name,
+        manifestUrl: addon.manifestUrl,
+        configurationRequired: Boolean(addon.configurationRequired),
         streams: collected,
         sawP2pOnly,
         httpBlockedCount,
@@ -1629,39 +1839,101 @@ export async function queryAllLocalAddonsForItem(params: {
   let totalHttpBlocked = 0;
   let corsErrors = 0;
   const httpStatuses: number[] = [];
+  const authFailedAddons: Array<{
+    id: string;
+    name: string;
+    manifestUrl: string;
+    configureUrl: string | null;
+    status?: number;
+  }> = [];
+  const addonReports: AddonQueryReport[] = [];
 
   for (const r of perAddonResults) {
     if (r.status === 'fulfilled') {
-      for (const s of r.value.streams) {
-        const key = `${s.addonId}::${s.url || s.ytId || s.externalUrl || s.id}`;
+      const val = r.value as EndpointQueryResult & {
+        addonId?: string;
+        addonName?: string;
+        manifestUrl?: string;
+        configurationRequired?: boolean;
+        catalogOnly?: boolean;
+      };
+      for (const s of val.streams) {
+        const key = `${s.addonId}::${s.url || s.magnetUri || s.infoHash || s.ytId || s.externalUrl || s.id}`;
         if (seenKeys.has(key)) continue;
         seenKeys.add(key);
         streams.push(s);
       }
-      if (r.value.sawP2pOnly) sawAnyP2p = true;
-      totalHttpBlocked += r.value.httpBlockedCount;
-      if (r.value.corsOrNetworkError) corsErrors += 1;
-      if (r.value.httpStatus) httpStatuses.push(r.value.httpStatus);
+      if (val.sawP2pOnly) sawAnyP2p = true;
+      totalHttpBlocked += val.httpBlockedCount;
+      if (val.corsOrNetworkError) corsErrors += 1;
+      if (val.httpStatus) httpStatuses.push(val.httpStatus);
+      const isAuthFail =
+        val.streams.length === 0 &&
+        (val.httpStatus === 401 || val.httpStatus === 403 || Boolean(val.configurationRequired));
+      if (isAuthFail && val.addonId && val.addonName && val.manifestUrl) {
+        authFailedAddons.push({
+          id: val.addonId,
+          name: val.addonName,
+          manifestUrl: val.manifestUrl,
+          configureUrl: getAddonConfigureUrl(val.manifestUrl),
+          status: val.httpStatus,
+        });
+      }
+
+      if (val.addonId && val.addonName && val.manifestUrl) {
+        const outcome: AddonQueryReport['outcome'] =
+          val.streams.length > 0
+            ? 'ok'
+            : val.catalogOnly
+              ? 'catalog_only'
+              : isAuthFail
+                ? 'auth'
+                : val.httpBlockedCount > 0
+                  ? 'http_blocked'
+                  : val.sawP2pOnly
+                    ? 'p2p_invalid'
+                    : val.corsOrNetworkError && !val.httpStatus
+                      ? 'cors'
+                      : val.httpStatus === 404
+                        ? 'not_found'
+                        : !imdbId && !tmdbId && !kitsuId && !anilistId
+                          ? 'no_id'
+                          : 'empty';
+        addonReports.push({
+          id: val.addonId,
+          name: val.addonName,
+          manifestUrl: val.manifestUrl,
+          configureUrl: getAddonConfigureUrl(val.manifestUrl),
+          outcome,
+          streamsCount: val.streams.length,
+          httpStatus: val.httpStatus,
+        });
+      }
     }
   }
 
-  // Prioritize Dublado PT-BR and playable streams first
+  // Prioritize HTTPS direct > P2P WebTorrent > YouTube > external, preferring Dublado PT-BR within playable tiers
   streams.sort((a, b) => {
-    const aPlayable = Number(a.playbackMode !== 'external');
-    const bPlayable = Number(b.playbackMode !== 'external');
-    if (bPlayable !== aPlayable) return bPlayable - aPlayable;
+    const rank = (m: AddonPlaybackMode) =>
+      m === 'hls' || m === 'video' ? 3 : m === 'p2p' ? 2 : m === 'youtube' ? 1 : 0;
+    const diff = rank(b.playbackMode) - rank(a.playbackMode);
+    if (diff !== 0) return diff;
     return Number(Boolean(b.isDubbedPtBr)) - Number(Boolean(a.isDubbedPtBr));
   });
 
   let diagnosticMessagePtBr: string | undefined;
   if (streams.length === 0 && !sawAnyP2p) {
-    const authStatus = httpStatuses.find((st) => st === 401 || st === 403);
-    if (authStatus || sawConfigRequired) {
+    if (authFailedAddons.length > 0 && addonReports.length === authFailedAddons.length) {
+      const names = authFailedAddons.map((a) => a.name).join(', ');
       diagnosticMessagePtBr =
-        'Este addon exige autenticação/chave configurada (HTTP 401/403). Configure sua conta/Debrid na página /configure do próprio addon e cole o novo link manifest.json gerado.';
+        `O addon (${names}) exige conta/chave configurada (HTTP 401/403). Gere o manifesto com seu token no /configure desse addon ou remova-o se não tiver conta.`;
     } else if (hasOnlyCatalogAddons) {
       diagnosticMessagePtBr =
-        'Os addons instalados fornecem apenas catálogo (capas/sinopses) e não possuem recurso de stream. Adicione também um addon de reprodução HTTPS.';
+        'Os addons instalados fornecem apenas catálogo (capas/sinopses) e não possuem recurso de stream. Adicione também um addon de reprodução HTTPS ou WebTorrent.';
+    } else if (authFailedAddons.length > 0) {
+      const names = authFailedAddons.map((a) => a.name).join(', ');
+      diagnosticMessagePtBr =
+        `Nenhum dos ${addonReports.length} addons retornou fontes para este título (${names} pediu conta/chave 401/403). Veja abaixo o status de cada addon:`;
     } else if (totalHttpBlocked > 0) {
       diagnosticMessagePtBr =
         'Este addon retornou links apenas em http:// inseguro (o player SYNQ exige streams https:// válidos por segurança).';
@@ -1670,12 +1942,15 @@ export async function queryAllLocalAddonsForItem(params: {
         'O servidor deste addon bloqueou a consulta direta pelo navegador (CORS) ou está offline no momento.';
     } else if (httpStatuses.includes(404)) {
       diagnosticMessagePtBr =
-        'Este título/episódio não foi encontrado neste addon (HTTP 404) ou não há fonte HTTPS compatível disponível.';
+        'Este título/episódio não foi encontrado nos seus addons (HTTP 404) ou ainda não possui fontes disponíveis.';
+    } else if (!imdbId && !tmdbId && !kitsuId && !anilistId && item.category !== 'Ao Vivo') {
+      diagnosticMessagePtBr =
+        'Não foi possível identificar o código IMDb/TMDB deste título para consultar os addons. Tente outro título ou pesquise pelo nome em inglês.';
     } else if (httpStatuses.length > 0) {
       diagnosticMessagePtBr = `O addon respondeu com HTTP ${httpStatuses[0]} ao consultar este título/episódio.`;
     } else {
       diagnosticMessagePtBr =
-        'Este addon não retornou nenhuma fonte HTTPS reproduzível para este título/episódio.';
+        'Nenhum dos seus addons retornou fontes para este título/episódio (títulos de 2026 ainda não lançados costumam ter streams vazios).';
     }
   }
 
@@ -1683,6 +1958,8 @@ export async function queryAllLocalAddonsForItem(params: {
     streams,
     hasP2pOnlyStreams: sawAnyP2p && streams.length === 0,
     diagnosticMessagePtBr,
+    authFailedAddons,
+    addonReports,
   };
 }
 

@@ -48,7 +48,8 @@ export function sanitizeRenderText(raw: unknown): string {
  */
 export function sanitizeStrictHttpsAddonUrl(raw: string): string | null {
   let trimmed = String(raw || '').replace(CONTROL_CHARS_RE, '').trim();
-  if (!trimmed || trimmed.length > 1024) return null;
+  if (!trimmed || trimmed.length > 8192) return null;
+  if (/\s/.test(trimmed)) return null;
   if (/^stremio:\/\//i.test(trimmed)) {
     trimmed = `https://${trimmed.slice('stremio://'.length)}`;
   }
@@ -62,7 +63,8 @@ export function sanitizeStrictHttpsAddonUrl(raw: string): string | null {
     if (!parsed.hostname || !parsed.hostname.includes('.')) return null;
     if (PRIVATE_OR_LOCAL_HOST_RE.test(parsed.hostname)) return null;
     if (parsed.username || parsed.password) return null;
-    return parsed.toString();
+    // Preserve original encoded tokens and pipe separators untouched
+    return candidate;
   } catch {
     return null;
   }
@@ -73,8 +75,9 @@ export function sanitizeStrictHttpsAddonUrl(raw: string): string | null {
  */
 export function sanitizeStrictHttpsStreamUrl(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
-  const trimmed = raw.replace(CONTROL_CHARS_RE, '').trim();
-  if (!trimmed || trimmed.length > 2048) return null;
+  const trimmed = raw.replace(CONTROL_CHARS_RE, '').trim().replace(/ /g, '%20');
+  if (!trimmed || trimmed.length > 8192) return null;
+  if (/[\t\r\n]/.test(trimmed)) return null;
   if (DANGEROUS_PROTOCOLS_RE.test(trimmed)) return null;
   try {
     const parsed = new URL(trimmed);
@@ -82,7 +85,7 @@ export function sanitizeStrictHttpsStreamUrl(raw: unknown): string | null {
     if (!parsed.hostname || !parsed.hostname.includes('.')) return null;
     if (PRIVATE_OR_LOCAL_HOST_RE.test(parsed.hostname)) return null;
     if (parsed.username || parsed.password) return null;
-    return parsed.toString();
+    return trimmed;
   } catch {
     return null;
   }

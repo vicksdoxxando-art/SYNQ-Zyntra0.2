@@ -2421,6 +2421,7 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
 
   if (pathname === '/api/bootstrap') {
     sendJson(res, 200, {
+      authoritative: false,
       brandName: 'SYNQ',
       accounts: [
         {

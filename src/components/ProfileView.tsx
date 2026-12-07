@@ -286,30 +286,31 @@ export function ProfileView({
   return (
     <div className="pb-24">
       {/* Cover Banner with quick edit trigger in bottom-right corner (avatar remains unobstructed on left) */}
-      <div className="relative h-36 w-full overflow-hidden bg-surface-2">
+      <div className="relative h-36 w-full overflow-hidden bg-surface-2 sm:h-48 lg:h-56">
         {canRenderBanner ? (
           <img
             src={user.banner}
             alt="Profile banner"
             referrerPolicy="no-referrer"
-            className="h-full w-full object-cover"
+            className="h-full w-full object-cover object-center"
           />
         ) : (
           <div className="h-full w-full bg-gradient-to-br from-surface-2 to-bg" />
         )}
-        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0B0B0D]/75 via-transparent to-transparent" />
+        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0B0B0D]/80 via-transparent to-transparent" />
         <button
           type="button"
           onClick={onEditProfile}
-          className="absolute bottom-2.5 right-3 z-10 flex items-center gap-1.5 rounded-full bg-black/65 px-2.5 py-1 text-[11px] font-medium text-white/90 backdrop-blur-sm transition hover:bg-black/85"
+          className="absolute bottom-2.5 right-3 z-10 flex items-center gap-1.5 rounded-full bg-black/65 px-2.5 py-1 text-[11px] font-medium text-white/90 backdrop-blur-sm transition hover:bg-black/85 lg:bottom-4 lg:right-8"
         >
           <Pencil size={11} />
           Editar capa
         </button>
       </div>
 
-      {/* Avatar cleanly in front of banner (z-20) + Story ring + (+) Story Upload + Status Thought-Bubble */}
-      <div className="relative px-4">
+      {/* Responsive Desktop 2-Column Layout (Identity/Highlights on left, Content Grid filling viewport on right) */}
+      <div className="mx-auto w-full max-w-6xl px-4 lg:grid lg:grid-cols-[360px_minmax(0,1fr)] lg:items-start lg:gap-8 lg:px-8">
+        <div className="relative min-w-0">
         <div className="flex items-end justify-between">
           <div className="relative z-20 -mt-12 flex items-end gap-3">
             <div className="relative z-20">
@@ -792,46 +793,48 @@ export function ProfileView({
             </div>
           );
         })}
-      </div>
-
-      {/* Profile Content Tabs */}
-      <div className="mt-5 grid grid-cols-3 hairline-t hairline-b">
-        <button
-          onClick={() => setTab('posts')}
-          className={`flex min-h-[44px] items-center justify-center gap-1.5 text-xs font-medium transition ${
-            tab === 'posts' ? 'border-b-2 border-white text-white' : 'text-text-3 hover:text-text-2'
-          }`}
-        >
-          <Grid3X3 size={15} />
-          Posts
-        </button>
-        <button
-          onClick={() => setTab('reels')}
-          className={`flex min-h-[44px] items-center justify-center gap-1.5 text-xs font-medium transition ${
-            tab === 'reels' ? 'border-b-2 border-white text-white' : 'text-text-3 hover:text-text-2'
-          }`}
-        >
-          <Play size={14} fill={tab === 'reels' ? 'currentColor' : 'none'} />
-          Takes
-        </button>
-        <button
-          onClick={() => setTab('saved')}
-          className={`flex min-h-[44px] items-center justify-center gap-1.5 text-xs font-medium transition ${
-            tab === 'saved' ? 'border-b-2 border-white text-white' : 'text-text-3 hover:text-text-2'
-          }`}
-        >
-          <Bookmark size={15} />
-          Salvos
-        </button>
-      </div>
-
-      {/* Responsive 3/4-Column Grid */}
-      {gridItems.length === 0 ? (
-        <div className="py-12 text-center text-xs text-text-3">
-          {tab === 'saved' ? 'Nenhum post salvo ainda.' : 'Nenhuma publicação ainda.'}
         </div>
-      ) : (
-        <div className="grid grid-cols-3 gap-1 pt-0.5 md:grid-cols-4">
+
+        {/* Right Desktop Column: Profile Content Tabs & Responsive Grid */}
+        <div className="min-w-0 lg:pt-4">
+          {/* Profile Content Tabs */}
+          <div className="mt-5 grid grid-cols-3 hairline-t hairline-b lg:mt-0">
+            <button
+              onClick={() => setTab('posts')}
+              className={`flex min-h-[44px] items-center justify-center gap-1.5 text-xs font-medium transition ${
+                tab === 'posts' ? 'border-b-2 border-white text-white' : 'text-text-3 hover:text-text-2'
+              }`}
+            >
+              <Grid3X3 size={15} />
+              Posts
+            </button>
+            <button
+              onClick={() => setTab('reels')}
+              className={`flex min-h-[44px] items-center justify-center gap-1.5 text-xs font-medium transition ${
+                tab === 'reels' ? 'border-b-2 border-white text-white' : 'text-text-3 hover:text-text-2'
+              }`}
+            >
+              <Play size={14} fill={tab === 'reels' ? 'currentColor' : 'none'} />
+              Takes
+            </button>
+            <button
+              onClick={() => setTab('saved')}
+              className={`flex min-h-[44px] items-center justify-center gap-1.5 text-xs font-medium transition ${
+                tab === 'saved' ? 'border-b-2 border-white text-white' : 'text-text-3 hover:text-text-2'
+              }`}
+            >
+              <Bookmark size={15} />
+              Salvos
+            </button>
+          </div>
+
+          {/* Responsive 3/4-Column Grid */}
+          {gridItems.length === 0 ? (
+            <div className="py-12 text-center text-xs text-text-3">
+              {tab === 'saved' ? 'Nenhum post salvo ainda.' : 'Nenhuma publicação ainda.'}
+            </div>
+          ) : (
+            <div className="grid grid-cols-3 gap-1.5 pt-2 xl:grid-cols-4">
           {gridItems.map((item) => {
             const imgSrc =
               item.media?.posterUrl ||
@@ -879,8 +882,10 @@ export function ProfileView({
               </button>
             );
           })}
+          </div>
+          )}
         </div>
-      )}
+      </div>
 
       {/* Full Basic & Advanced Settings Sheet */}
       <SettingsSheet

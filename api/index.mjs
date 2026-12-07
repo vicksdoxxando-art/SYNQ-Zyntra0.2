@@ -55,7 +55,7 @@ function slugifyId(title, category, idx) {
   return `cin-${category.toLowerCase().slice(0, 3)}-${slug || idx}-${idx}`;
 }
 var youtubeOembedCache = /* @__PURE__ */ new Map();
-var UNOFFICIAL_TRAILER_RE = /trailers?\s*exclusiv|trailers?\s*br\b|mundo\s*dos\s*trailers|canal\s*dos\s*trailers|cine\s*trailer|screen\s*culture|kh\s*studio|royal\s*trailer|teaser\s*pro|fan[\s-]?made|concept\s*trailer|top\s*trailers|trailer\s*city|fandub|dublagem\s*de\s*f[aã]|rapid\s*trailer|trailer\s*spot|one\s*media\b|joblo|kinocheck|\b(react|reaction|review|an[aá]lise|explicado|resumo|recap|parody|ai\s*trailer|fake|shorts?|gameplay|making\s*of|behind\s*the\s*scenes|bastidores|interview|entrevista|podcast|soundtrack|ost|breakdown|ending\s*explained)\b/i;
+var UNOFFICIAL_TRAILER_RE = /trailers?\s*exclusiv|trailers?\s*br\b|mundo\s*dos\s*trailers|canal\s*dos\s*trailers|cine\s*trailer|screen\s*culture|kh\s*studio|royal\s*trailer|teaser\s*pro|fan[\s-]?made|concept\s*trailer|top\s*trailers|trailer\s*city|fandub|dublagem\s*de\s*f[aã]|rapid\s*trailer|trailer\s*spot|one\s*media\b|joblo|kinocheck|#shorts|\b(shorts?|react|reaction|review|an[aá]lise|explicado|resumo|recap|parody|ai\s*trailer|fake|gameplay|making\s*of|behind\s*the\s*scenes|bastidores|interview|entrevista|red\s*carpet|tapete\s*vermelho|premiere|q\s*&\s*a|bts|podcast|soundtrack|ost|breakdown|ending\s*explained)\b/i;
 var OFFICIAL_PTBR_CHANNEL_RE = /sony\s*pictures\s*brasil|warner\s*bros\.?\s*(pictures\s*)?brasil|universal\s*pictures\s*brasil|paramount\s*(pictures\s*)?brasil|disney\s*(brasil|plus)|20th\s*century\s*(studios\s*)?brasil|marvel\s*brasil|dc\s*brasil|netflix\s*brasil|prime\s*video\s*brasil|max\s*brasil|hbo\s*(brasil|max)|apple\s*tv|paris\s*filmes|diamond\s*films|imagem\s*filmes|globoplay|playarte|crunchyroll\s*brasil|star\+|telecine|lionsgate\s*brasil/i;
 var OFFICIAL_GLOBAL_CHANNEL_RE = /warner\s*bros|universal\s*pictures|sony\s*pictures|paramount\s*pictures|walt\s*disney|marvel\s*entertainment|20th\s*century|netflix|prime\s*video|amazon\s*mgm|hbo\s*max|hbo\b|stream\s*on\s*max|max\s*brasil|apple\s*tv|a24|lionsgate|blumhouse|focus\s*features|neon|searchlight|mgm|pixar|dreamworks|illumination|peacock|hulu|showtime|starz|fx\s*networks|amc|syfy|legendary|miramax|studio\s*canal|dc\s*(comics|entertainment|studios?)\b/i;
 var OFFICIAL_ANIME_CHANNEL_RE = /crunchyroll|toho(\s*animation)?|aniplex|kadokawa|mappa|bandai(\s*namco)?|shonen\s*jump|jump\s*comics|viz\s*media|pony\s*canyon|avex|ufotable|kyoto\s*animation|bones|studio\s*ghibli|trigger|wit\s*studio|cloverworks|toei\s*animation|kodansha|tms\s*entertainment|shochiku|king\s*records|netflix\s*anime/i;
@@ -105,6 +105,9 @@ var TITLE_MATCH_STOPWORDS = /* @__PURE__ */ new Set([
   "trailer",
   "teaser"
 ]);
+function isVerticalYoutubeVideo(meta) {
+  return Boolean(meta && meta.width && meta.height && meta.height > meta.width);
+}
 function isUnofficialTrailerSource(authorName, videoTitle) {
   const author = String(authorName || "").trim();
   const title = String(videoTitle || "").trim();
@@ -179,7 +182,13 @@ async function fetchYoutubeOembedMeta(youtubeId) {
   if (!clean) return { ok: false };
   const cached = youtubeOembedCache.get(clean);
   if (cached && cached.expiresAt > Date.now()) {
-    return { ok: cached.ok, title: cached.title, authorName: cached.authorName };
+    return {
+      ok: cached.ok,
+      title: cached.title,
+      authorName: cached.authorName,
+      width: cached.width,
+      height: cached.height
+    };
   }
   try {
     const res = await fetch(
@@ -194,7 +203,9 @@ async function fetchYoutubeOembedMeta(youtubeId) {
     const meta = {
       ok: true,
       title: String(json.title || "").trim(),
-      authorName: String(json.author_name || "").trim()
+      authorName: String(json.author_name || "").trim(),
+      width: typeof json.width === "number" ? json.width : void 0,
+      height: typeof json.height === "number" ? json.height : void 0
     };
     youtubeOembedCache.set(clean, {
       ...meta,
@@ -308,7 +319,7 @@ async function fetchYoutubeOfficialChannelFeeds() {
         const desc = block.match(/<media:description>([\s\S]*?)<\/media:description>/)?.[1]?.trim() || "";
         const pub = block.match(/<published>([^<]+)<\/published>/)?.[1] || "";
         if (!vid || !YOUTUBE_ID_REGEX.test(vid) || !rawTitle) continue;
-        if (/#shorts|\b(shorts|clip|featurette|interview|entrevista|podcast|making\s*of|behind\s*the\s*scenes|recap|opening|ending)\b/i.test(
+        if (/#shorts|\b(shorts?|clip|featurette|interview|entrevista|red\s*carpet|tapete\s*vermelho|premiere|q\s*&\s*a|bts|podcast|making\s*of|behind\s*the\s*scenes|bastidores|recap|opening|ending)\b/i.test(
           rawTitle
         )) {
           continue;
@@ -349,6 +360,11 @@ function pickBestPtBrClip(clips) {
     const id = extractYoutubeIdFromAny(clip.externalId);
     if (!id) continue;
     const name = String(clip.name || "").trim();
+    if (/#shorts|\b(shorts?|interview|entrevista|red\s*carpet|tapete\s*vermelho|featurette|making\s*of|behind\s*the\s*scenes|bastidores|clip|cena|premiere|q\s*&\s*a|bts|reaction|react|ost|soundtrack)\b/i.test(
+      name
+    )) {
+      continue;
+    }
     const isDub = /\b(dublado|dub|áudio\s+pt|pt-br|portugu[eê]s|versão\s+brasileira)\b/i.test(name);
     const isLeg = /\blegendado\b/i.test(name);
     const isTrailer = /\b(trailer|teaser|oficial|brasileiro)\b/i.test(name);
@@ -520,7 +536,7 @@ async function fetchJustWatchBrazilCatalog(options) {
         if (!item.trailerYoutubeId) return;
         const meta = await fetchYoutubeOembedMeta(item.trailerYoutubeId);
         const matchesTitle = meta.title && isRelevantTrailerTitle(meta.title, item.title, item.originalTitle);
-        if (!meta.ok || isUnofficialTrailerSource(meta.authorName, meta.title) || !matchesTitle) {
+        if (!meta.ok || isVerticalYoutubeVideo(meta) || isUnofficialTrailerSource(meta.authorName, meta.title) || !matchesTitle) {
           item.trailerYoutubeId = "";
           item.dubbedPtBr = false;
         }
@@ -869,7 +885,7 @@ async function fetchCinemetaOfficialTrailer(imdbId, category = "Filme", expected
         const ytId = extractYoutubeIdFromAny(rawId);
         if (!ytId) continue;
         const meta = await fetchYoutubeOembedMeta(ytId);
-        if (!meta.ok || isUnofficialTrailerSource(meta.authorName, meta.title)) continue;
+        if (!meta.ok || isVerticalYoutubeVideo(meta) || isUnofficialTrailerSource(meta.authorName, meta.title)) continue;
         if (meta.title && (expectedTitle || metaName) && !isRelevantTrailerTitle(
           meta.title,
           expectedTitle || metaName || "",
@@ -949,7 +965,7 @@ async function resolveYoutubeTrailerLive(query, preferDubbedPtBr = true, mode = 
         const checks = await Promise.all(
           rawIds.map(async (id) => {
             const meta = await fetchYoutubeOembedMeta(id);
-            if (!meta.ok) return null;
+            if (!meta.ok || isVerticalYoutubeVideo(meta)) return null;
             const titleLower = String(meta.title || "").toLowerCase();
             if (mode === "trailer" && (titleLower.includes("#shorts") || titleLower.includes("/shorts/") || titleLower.includes("youtube shorts"))) {
               return null;
@@ -1357,7 +1373,7 @@ async function buildDeterministicCurationCandidates(combinedSeeds, previousVotes
       let ytId = extractYoutubeIdFromAny(seed.trailerYoutubeId) || "";
       if (ytId) {
         const meta = await fetchYoutubeOembedMeta(ytId);
-        if (!meta.ok || isUnofficialTrailerSource(meta.authorName, meta.title)) {
+        if (!meta.ok || isVerticalYoutubeVideo(meta) || isUnofficialTrailerSource(meta.authorName, meta.title)) {
           ytId = "";
         }
       }
@@ -1566,7 +1582,7 @@ Regras obrigat\xF3rias:
                 const origTitle = typeof item.originalTitle === "string" && item.originalTitle.trim() ? item.originalTitle.trim() : exactSeed?.originalTitle;
                 if (ytId) {
                   const ytMeta = await fetchYoutubeOembedMeta(ytId);
-                  if (!ytMeta.ok || isUnofficialTrailerSource(ytMeta.authorName, ytMeta.title) || ytMeta.title && !isRelevantTrailerTitle(ytMeta.title, title, origTitle)) {
+                  if (!ytMeta.ok || isVerticalYoutubeVideo(ytMeta) || isUnofficialTrailerSource(ytMeta.authorName, ytMeta.title) || ytMeta.title && !isRelevantTrailerTitle(ytMeta.title, title, origTitle)) {
                     ytId = "";
                   }
                 }
@@ -1786,7 +1802,7 @@ async function resolveCinemaTrailerLive(options) {
     tmdbPromise
   ]);
   const existingIsOfficialAndRelevant = Boolean(
-    existing && existingMeta.ok && !isUnofficialTrailerSource(existingMeta.authorName, existingMeta.title) && (!existingMeta.title || isRelevantTrailerTitle(existingMeta.title, title, effectiveOriginalTitle))
+    existing && existingMeta.ok && !isVerticalYoutubeVideo(existingMeta) && !isUnofficialTrailerSource(existingMeta.authorName, existingMeta.title) && (!existingMeta.title || isRelevantTrailerTitle(existingMeta.title, title, effectiveOriginalTitle))
   );
   const existingIsPtBr = Boolean(
     existingMeta.ok && (OFFICIAL_PTBR_CHANNEL_RE.test(existingMeta.authorName || "") || /\b(dublado|portugu[eê]s|pt-br|brasil|legendado)\b/i.test(
@@ -1804,7 +1820,7 @@ async function resolveCinemaTrailerLive(options) {
   }
   if (jwHit?.trailerYoutubeId && mode === "trailer" && !options.forceReplace) {
     const jwMeta = await fetchYoutubeOembedMeta(jwHit.trailerYoutubeId);
-    if (jwMeta.ok && !isUnofficialTrailerSource(jwMeta.authorName, jwMeta.title) && (!jwMeta.title || isRelevantTrailerTitle(jwMeta.title, title, effectiveOriginalTitle))) {
+    if (jwMeta.ok && !isVerticalYoutubeVideo(jwMeta) && !isUnofficialTrailerSource(jwMeta.authorName, jwMeta.title) && (!jwMeta.title || isRelevantTrailerTitle(jwMeta.title, title, effectiveOriginalTitle))) {
       return {
         youtubeId: jwHit.trailerYoutubeId,
         imdbId,
@@ -1885,7 +1901,7 @@ async function healCinemaStateIfNeeded(state) {
     let next = { ...item };
     let itemChanged = false;
     const ytMeta = next.trailerYoutubeId ? await fetchYoutubeOembedMeta(next.trailerYoutubeId) : { ok: false };
-    const ytOfficialAndValid = ytMeta.ok && (next.category === "Ao Vivo" || !isUnofficialTrailerSource(ytMeta.authorName, ytMeta.title));
+    const ytOfficialAndValid = ytMeta.ok && !isVerticalYoutubeVideo(ytMeta) && (next.category === "Ao Vivo" || !isUnofficialTrailerSource(ytMeta.authorName, ytMeta.title));
     if (!ytOfficialAndValid && !next.directVideoUrl) {
       const resolved = await resolveCinemaTrailerLive({
         title: next.title,
@@ -1941,7 +1957,7 @@ async function healCinemaStateIfNeeded(state) {
       if (cand.trailerYoutubeId) {
         const meta = await fetchYoutubeOembedMeta(cand.trailerYoutubeId);
         const matchesTitle = !meta.title || isRelevantTrailerTitle(meta.title, cand.title, cand.originalTitle);
-        if (!meta.ok || cand.category !== "Ao Vivo" && (isUnofficialTrailerSource(meta.authorName, meta.title) || !matchesTitle)) {
+        if (!meta.ok || isVerticalYoutubeVideo(meta) || cand.category !== "Ao Vivo" && (isUnofficialTrailerSource(meta.authorName, meta.title) || !matchesTitle)) {
           const resolved = await resolveYoutubeTrailerLive(cand.title, true, "trailer", {
             originalTitle: cand.originalTitle,
             category: cand.category,
@@ -3889,6 +3905,7 @@ async function handler(req, res) {
     }
     if (pathname === "/api/bootstrap") {
       sendJson(res, 200, {
+        authoritative: false,
         brandName: "SYNQ",
         accounts: [
           {

@@ -60,7 +60,10 @@ const pendingChats = new Map<string, ChatThread>();
 const pendingMessages = new Map<string, ChatMessage[]>();
 const pendingDeletedChatIds = new Set<string>();
 const pendingDeletedMessageIds = new Set<string>();
+const pendingHighlights = new Map<string, ProfileHighlight>();
+const pendingDeletedHighlightIds = new Set<string>();
 const DELETED_MESSAGES_KEY = 'synq_v4_deleted_messages';
+const DELETED_HIGHLIGHTS_KEY = 'synq_v4_deleted_highlights';
 const badgeMutationKey = 'synq_v4_badge_overrides';
 const modMutationKey = 'synq_v4_mod_overrides';
 const deletedAccountsKey = 'synq_v4_deleted_accounts';
@@ -548,6 +551,39 @@ function readLocalChatsCache(): ChatThread[] {
   }
 }
 
+function readDeletedHighlightIds(): Set<string> {
+  try {
+    const raw = localStorage.getItem(DELETED_HIGHLIGHTS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.filter((x): x is string => typeof x === 'string')) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function addDeletedHighlightId(highlightId: string): void {
+  pendingDeletedHighlightIds.add(highlightId);
+  try {
+    const set = readDeletedHighlightIds();
+    set.add(highlightId);
+    localStorage.setItem(DELETED_HIGHLIGHTS_KEY, JSON.stringify(Array.from(set).slice(-200)));
+  } catch {
+    // ignore
+  }
+}
+
+function readLocalHighlightsCache(): ProfileHighlight[] {
+  try {
+    const raw = localStorage.getItem('synq_v4_highlights');
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as ProfileHighlight[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 function mergeSupabaseAndBridgedUser(profileUser: AuthUser, bridged: AuthUser | null): AuthUser {
   if (!bridged) return profileUser;
   const followersList = Array.from(
@@ -956,6 +992,7 @@ async function ensureSupabaseProfileRow(
 }
 
 export interface CloudBootstrapPayload {
+  authoritative?: boolean;
   brandName?: string;
   accounts?: AuthUser[];
   posts?: Post[];
@@ -1282,17 +1319,44 @@ async function runBootstrapFromCloud(): Promise<CloudBootstrapPayload | null> {
       const { data: authSess } = await supabase.auth.getSession();
       const currentAuthUser = authSess?.session?.user;
 
-      const [initialProfilesRes, postsRes, likesRes, commentsRes, chatsRes, msgsRes, storiesRes, notesRes] =
-        await Promise.all([
-          supabase.from('profiles').select(PUBLIC_PROFILE_COLUMNS).order('created_at', { ascending: true }),
-          supabase.from('posts').select('*').order('created_at', { ascending: false }),
-          supabase.from('likes').select('*'),
-          supabase.from('comments').select('*').order('created_at', { ascending: true }),
-          supabase.from('chats').select('*').order('created_at', { ascending: true }),
-          supabase.from('chat_messages').select('*').order('created_at', { ascending: true }),
-          supabase.from('stories').select('*').order('created_at', { ascending: false }),
-          supabase.from('chat_notes').select('*').order('updated_at', { ascending: false }),
-        ]);
+      const [
+        initialProfilesRes,
+        postsRes,
+        likesRes,
+        commentsRes,
+        chatsRes,
+        msgsRes,
+        storiesRes,
+        notesRes,
+        highlightsRes,
+        reportsRes,
+        requestsRes,
+        announcementsRes,
+        notificationsRes,
+        sentinelaRes,
+      ] = await Promise.all([
+        supabase.from('profiles').select(PUBLIC_PROFILE_COLUMNS).order('created_at', { ascending: true }),
+        supabase.from('posts').select('*').order('created_at', { ascending: false }),
+        supabase.from('likes').select('*'),
+        supabase.from('comments').select('*').order('created_at', { ascending: true }),
+        supabase.from('chats').select('*').order('created_at', { ascending: true }),
+        supabase.from('chat_messages').select('*').order('created_at', { ascending: true }),
+        supabase.from('stories').select('*').order('created_at', { ascending: false }),
+        supabase.from('chat_notes').select('*').order('updated_at', { ascending: false }),
+        supabase.from('highlights').select('*').order('created_at', { ascending: false }),
+        supabase.from('reports').select('*').order('created_at', { ascending: false }),
+        supabase.from('community_requests').select('*').order('created_at', { ascending: false }),
+        supabase.from('official_announcements').select('*').order('created_at', { ascending: false }),
+        currentAuthUser
+          ? supabase
+              .from('notifications')
+              .select('*')
+              .eq('recipient_id', currentAuthUser.id)
+              .order('created_at', { ascending: false })
+              .limit(60)
+          : Promise.resolve({ data: null, error: null }),
+        supabase.from('sentinela_alerts').select('*').order('created_at', { ascending: false }),
+      ]);
 
       let profilesData = initialProfilesRes.data as SupabaseProfileRow[] | null;
       let profilesError = initialProfilesRes.error;
@@ -1562,12 +1626,148 @@ async function runBootstrapFromCloud(): Promise<CloudBootstrapPayload | null> {
               })
               .filter((n) => n.updatedAt > cutoff24h);
 
+        let highlights: ProfileHighlight[] | undefined;
+        if (!highlightsRes.error) {
+          const deletedHlSet = new Set([
+            ...Array.from(pendingDeletedHighlightIds),
+            ...Array.from(readDeletedHighlightIds()),
+          ]);
+          const hlMap = new Map<string, ProfileHighlight>();
+          for (const rawHl of highlightsRes.data || []) {
+            const h = rawHl as Record<string, unknown>;
+            const id = String(h.id || '');
+            if (!id || deletedHlSet.has(id)) continue;
+            const ownerId = String(h.owner_id || '');
+            const owner = accMap.get(ownerId);
+            const rawItems = Array.isArray(h.items) ? (h.items as StoryItem[]) : [];
+            const items = rawItems.map((it) => ({
+              ...it,
+              authorName: owner?.name || it.authorName,
+              authorHandle: owner?.handle || it.authorHandle,
+              authorAvatar: owner?.avatar ?? it.authorAvatar,
+            }));
+            hlMap.set(id, {
+              id,
+              ownerId,
+              title: String(h.title || 'Destaque'),
+              coverUrl: String(h.cover_url || ''),
+              music: (h.music as ProfileHighlight['music']) || undefined,
+              items,
+            });
+          }
+          for (const [pendingId, pendingHl] of pendingHighlights.entries()) {
+            if (!deletedHlSet.has(pendingId) && !hlMap.has(pendingId)) {
+              hlMap.set(pendingId, pendingHl);
+            }
+          }
+          for (const localHl of readLocalHighlightsCache()) {
+            if (!deletedHlSet.has(localHl.id) && !hlMap.has(localHl.id)) {
+              hlMap.set(localHl.id, localHl);
+            }
+          }
+          highlights = Array.from(hlMap.values());
+        }
+
+        const reports: ReportEntry[] | undefined = reportsRes.error
+          ? undefined
+          : (reportsRes.data || []).map((r: Record<string, unknown>) => ({
+              id: String(r.id),
+              reporterId: String(r.reporter_id || ''),
+              reporterHandle: String(r.reporter_handle || ''),
+              targetType: (r.target_type as ReportEntry['targetType']) || 'post',
+              targetId: String(r.target_id || ''),
+              targetUserId: String(r.target_user_id || ''),
+              targetHandle: String(r.target_handle || ''),
+              reason: String(r.reason || ''),
+              contentPreview: String(r.content_preview || ''),
+              status: (r.status as ReportEntry['status']) || 'open',
+              createdAt: new Date(String(r.created_at || Date.now())).getTime(),
+            }));
+
+        const requests: CommunityRequest[] | undefined = requestsRes.error
+          ? undefined
+          : (requestsRes.data || []).map((reqRow: Record<string, unknown>) => ({
+              id: String(reqRow.id),
+              title: String(reqRow.title || ''),
+              category: (reqRow.category as CommunityRequest['category']) || 'Movie',
+              note: String(reqRow.note || ''),
+              authorId: String(reqRow.author_id || ''),
+              authorHandle: String(reqRow.author_handle || ''),
+              upvoterIds: Array.isArray(reqRow.upvoter_ids) ? (reqRow.upvoter_ids as string[]) : [],
+              status: (reqRow.status as CommunityRequest['status']) || 'Pending',
+              createdAt: new Date(String(reqRow.created_at || Date.now())).getTime(),
+            }));
+
+        const officialAnnouncements: OfficialAnnouncement[] | undefined = announcementsRes.error
+          ? undefined
+          : (announcementsRes.data || []).map((ann: Record<string, unknown>) => ({
+              id: String(ann.id),
+              title: String(ann.title || ''),
+              body: String(ann.body || ''),
+              tag: (ann.tag as OfficialAnnouncement['tag']) || 'Announcement',
+              videoUrl: ann.video_url ? String(ann.video_url) : undefined,
+              createdAt: new Date(String(ann.created_at || Date.now())).getTime(),
+            }));
+
+        const notifications: NotificationItem[] | undefined =
+          notificationsRes.error || !notificationsRes.data
+            ? undefined
+            : (notificationsRes.data || []).map((n: Record<string, unknown>) => ({
+                id: String(n.id),
+                recipientId: String(n.recipient_id || ''),
+                actorId: String(n.actor_id || ''),
+                actorHandle: String(n.actor_handle || ''),
+                actorName: String(n.actor_name || ''),
+                category: (n.category as NotificationItem['category']) || 'system',
+                text: String(n.text || ''),
+                targetId: n.target_id ? String(n.target_id) : undefined,
+                read: Boolean(n.read),
+                createdAt: new Date(String(n.created_at || Date.now())).getTime(),
+              }));
+
+        const sentinelaAlerts: SentinelaAlert[] | undefined = sentinelaRes.error
+          ? undefined
+          : (sentinelaRes.data || []).map((sa: Record<string, unknown>) => ({
+              id: String(sa.id),
+              code: 'CRITICAL_CSAM' as const,
+              timestamp: String(sa.timestamp || ''),
+              createdAt: new Date(String(sa.created_at || Date.now())).getTime(),
+              roomId: String(sa.room_id || ''),
+              roomTitle: String(sa.room_title || ''),
+              offendingLink: String(sa.offending_link || ''),
+              detectedTrigger: (sa.detected_trigger as SentinelaAlert['detectedTrigger']) || 'link',
+              reason: String(sa.reason || ''),
+              roomOwner: (sa.room_owner as SentinelaAlert['roomOwner']) || {
+                uid: '',
+                handle: '',
+                name: '',
+                sessionIp: '',
+              },
+              uploader: (sa.uploader as SentinelaAlert['uploader']) || {
+                uid: '',
+                handle: '',
+                name: '',
+                sessionIp: '',
+              },
+              participants: Array.isArray(sa.participants)
+                ? (sa.participants as SentinelaAlert['participants'])
+                : [],
+              status: (sa.status as SentinelaAlert['status']) || 'active_freeze',
+            }));
+
         const payload: CloudBootstrapPayload = {
+          authoritative: true,
           accounts,
           posts,
           chats,
           ...(stories ? { stories } : {}),
           ...(chatNotes ? { chatNotes } : {}),
+          ...(highlights ? { highlights } : {}),
+          ...(reports ? { reports } : {}),
+          ...(requests ? { requests } : {}),
+          ...(officialAnnouncements ? { officialAnnouncements } : {}),
+          ...(notifications ? { notifications } : {}),
+          ...(sentinelaAlerts ? { sentinelaAlerts } : {}),
         };
         hydrateFromCloudPayload(payload);
         return payload;
@@ -1606,6 +1806,7 @@ async function runBootstrapFromCloud(): Promise<CloudBootstrapPayload | null> {
       : undefined;
     const nextPayload: CloudBootstrapPayload = {
       ...payload,
+      authoritative: payload.authoritative ?? false,
       chats: filteredChats,
       ...(payload.accounts && payload.accounts.length > 0 ? { accounts: applied.accounts } : {}),
       ...(payload.posts ? { posts: applied.posts } : {}),
@@ -2632,6 +2833,28 @@ export async function cloudAddStory(story: StoryItem): Promise<void> {
 }
 
 export async function cloudViewStory(storyId: string): Promise<void> {
+  if ((await isSupabaseSchemaReady()) && supabase) {
+    try {
+      const { data: authData } = await supabase.auth.getUser();
+      const uid = authData.user?.id;
+      if (uid) {
+        const { data: row } = await supabase
+          .from('stories')
+          .select('viewed_by_ids')
+          .eq('id', storyId)
+          .maybeSingle();
+        const existing = Array.isArray(row?.viewed_by_ids) ? (row.viewed_by_ids as string[]) : [];
+        if (!existing.includes(uid)) {
+          await supabase
+            .from('stories')
+            .update({ viewed_by_ids: [...existing, uid] })
+            .eq('id', storyId);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
   try {
     await apiFetch(`/api/stories/${encodeURIComponent(storyId)}/view`, { method: 'POST' });
   } catch {
@@ -2655,18 +2878,82 @@ export async function cloudDeleteStory(storyId: string): Promise<void> {
 }
 
 export async function cloudAddHighlight(hl: ProfileHighlight): Promise<void> {
+  pendingDeletedHighlightIds.delete(hl.id);
+  pendingHighlights.set(hl.id, hl);
   try {
-    await apiFetch('/api/highlights', { method: 'POST', body: JSON.stringify(hl) });
-  } catch {
-    // ignore
+    if ((await isSupabaseSchemaReady()) && supabase && UUID_RE.test(hl.ownerId)) {
+      try {
+        await supabase.from('highlights').upsert({
+          id: hl.id,
+          owner_id: hl.ownerId,
+          title: hl.title,
+          cover_url: hl.coverUrl || '',
+          music: hl.music || null,
+          items: hl.items || [],
+          updated_at: new Date().toISOString(),
+        });
+      } catch {
+        // ignore if highlights table not yet created
+      }
+    }
+    try {
+      await apiFetch('/api/highlights', { method: 'POST', body: JSON.stringify(hl) });
+    } catch {
+      // ignore
+    }
+  } finally {
+    window.setTimeout(() => {
+      pendingHighlights.delete(hl.id);
+    }, 10_000);
+  }
+}
+
+export async function cloudUpdateHighlight(hl: ProfileHighlight): Promise<void> {
+  pendingHighlights.set(hl.id, hl);
+  try {
+    if ((await isSupabaseSchemaReady()) && supabase && UUID_RE.test(hl.ownerId)) {
+      try {
+        await supabase
+          .from('highlights')
+          .update({
+            title: hl.title,
+            cover_url: hl.coverUrl || '',
+            music: hl.music || null,
+            items: hl.items || [],
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', hl.id);
+      } catch {
+        // ignore
+      }
+    }
+  } finally {
+    window.setTimeout(() => {
+      pendingHighlights.delete(hl.id);
+    }, 8_000);
   }
 }
 
 export async function cloudDeleteHighlight(highlightId: string): Promise<void> {
+  pendingHighlights.delete(highlightId);
+  addDeletedHighlightId(highlightId);
   try {
-    await apiFetch(`/api/highlights/${encodeURIComponent(highlightId)}`, { method: 'DELETE' });
-  } catch {
-    // ignore
+    if ((await isSupabaseSchemaReady()) && supabase) {
+      try {
+        await supabase.from('highlights').delete().eq('id', highlightId);
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      await apiFetch(`/api/highlights/${encodeURIComponent(highlightId)}`, { method: 'DELETE' });
+    } catch {
+      // ignore
+    }
+  } finally {
+    window.setTimeout(() => {
+      pendingDeletedHighlightIds.delete(highlightId);
+    }, 10_000);
   }
 }
 
@@ -3125,11 +3412,35 @@ export async function cloudSaveWatchParty(state: WatchPartyState): Promise<void>
   }
 }
 
-export async function cloudCreateRequest(input: {
-  title: string;
-  category: 'Movie' | 'Series' | 'Anime';
-  note: string;
-}): Promise<void> {
+export async function cloudCreateRequest(
+  input: {
+    id?: string;
+    title: string;
+    category: 'Movie' | 'Series' | 'Anime';
+    note: string;
+    authorId?: string;
+    authorHandle?: string;
+    upvoterIds?: string[];
+  }
+): Promise<void> {
+  if ((await isSupabaseSchemaReady()) && supabase) {
+    try {
+      const { data: authData } = await supabase.auth.getUser();
+      const uid = authData.user?.id || input.authorId;
+      await supabase.from('community_requests').upsert({
+        id: input.id || `req-${Date.now()}`,
+        title: input.title,
+        category: input.category,
+        note: input.note,
+        author_id: uid && UUID_RE.test(uid) ? uid : null,
+        author_handle: input.authorHandle || '@synq',
+        upvoter_ids: input.upvoterIds || (uid ? [uid] : []),
+        status: 'Pending',
+      });
+    } catch {
+      // ignore
+    }
+  }
   try {
     await apiFetch('/api/requests', { method: 'POST', body: JSON.stringify(input) });
   } catch {
@@ -3137,7 +3448,17 @@ export async function cloudCreateRequest(input: {
   }
 }
 
-export async function cloudUpvoteRequest(requestId: string): Promise<void> {
+export async function cloudUpvoteRequest(requestId: string, upvoterIds?: string[]): Promise<void> {
+  if ((await isSupabaseSchemaReady()) && supabase && Array.isArray(upvoterIds)) {
+    try {
+      await supabase
+        .from('community_requests')
+        .update({ upvoter_ids: upvoterIds })
+        .eq('id', requestId);
+    } catch {
+      // ignore
+    }
+  }
   try {
     await apiFetch(`/api/requests/${encodeURIComponent(requestId)}/upvote`, { method: 'POST' });
   } catch {
@@ -3146,6 +3467,26 @@ export async function cloudUpvoteRequest(requestId: string): Promise<void> {
 }
 
 export async function cloudSubmitReport(input: Record<string, unknown>): Promise<void> {
+  if ((await isSupabaseSchemaReady()) && supabase) {
+    try {
+      const repId = String(input.id || `rep-${Date.now()}`);
+      const reporterId = String(input.reporterId || '');
+      await supabase.from('reports').upsert({
+        id: repId,
+        reporter_id: UUID_RE.test(reporterId) ? reporterId : null,
+        reporter_handle: String(input.reporterHandle || ''),
+        target_type: String(input.targetType || 'post'),
+        target_id: String(input.targetId || ''),
+        target_user_id: String(input.targetUserId || ''),
+        target_handle: String(input.targetHandle || ''),
+        reason: String(input.reason || 'Violação das diretrizes'),
+        content_preview: String(input.contentPreview || ''),
+        status: String(input.status || 'open'),
+      });
+    } catch {
+      // ignore
+    }
+  }
   try {
     await apiFetch('/api/reports', { method: 'POST', body: JSON.stringify(input) });
   } catch {
@@ -3154,11 +3495,25 @@ export async function cloudSubmitReport(input: Record<string, unknown>): Promise
 }
 
 export async function cloudPublishAnnouncement(input: {
+  id?: string;
   title: string;
   body: string;
   tag: string;
   videoUrl?: string;
 }): Promise<void> {
+  if ((await isSupabaseSchemaReady()) && supabase) {
+    try {
+      await supabase.from('official_announcements').upsert({
+        id: input.id || `ann-${Date.now()}`,
+        title: input.title,
+        body: input.body,
+        tag: input.tag || 'Announcement',
+        video_url: input.videoUrl || null,
+      });
+    } catch {
+      // ignore
+    }
+  }
   try {
     await apiFetch('/api/announcements', { method: 'POST', body: JSON.stringify(input) });
   } catch {
@@ -3166,7 +3521,40 @@ export async function cloudPublishAnnouncement(input: {
   }
 }
 
+export async function cloudAddNotification(notification: NotificationItem): Promise<void> {
+  if ((await isSupabaseSchemaReady()) && supabase && notification.recipientId && UUID_RE.test(notification.recipientId)) {
+    try {
+      await supabase.from('notifications').upsert({
+        id: notification.id,
+        recipient_id: notification.recipientId,
+        actor_id: notification.actorId,
+        actor_handle: notification.actorHandle,
+        actor_name: notification.actorName,
+        category: notification.category,
+        text: notification.text,
+        target_id: notification.targetId || null,
+        read: Boolean(notification.read),
+      });
+    } catch {
+      // ignore
+    }
+  }
+}
+
 export async function cloudMarkNotificationsRead(): Promise<void> {
+  if ((await isSupabaseSchemaReady()) && supabase) {
+    try {
+      const { data } = await supabase.auth.getUser();
+      if (data.user?.id) {
+        await supabase
+          .from('notifications')
+          .update({ read: true })
+          .eq('recipient_id', data.user.id);
+      }
+    } catch {
+      // ignore
+    }
+  }
   try {
     await apiFetch('/api/notifications/read', { method: 'POST' });
   } catch {
@@ -3175,10 +3563,68 @@ export async function cloudMarkNotificationsRead(): Promise<void> {
 }
 
 export async function cloudSentinelaShutdown(input: Record<string, unknown>): Promise<void> {
+  if ((await isSupabaseSchemaReady()) && supabase) {
+    try {
+      await supabase.from('sentinela_alerts').upsert({
+        id: String(input.id || `sent-${Date.now()}`),
+        code: String(input.code || 'CRITICAL_CSAM'),
+        timestamp: String(input.timestamp || new Date().toISOString()),
+        room_id: String(input.roomId || ''),
+        room_title: String(input.roomTitle || ''),
+        offending_link: String(input.offendingLink || ''),
+        detected_trigger: String(input.detectedTrigger || 'link'),
+        reason: String(input.reason || ''),
+        room_owner: input.roomOwner || {},
+        uploader: input.uploader || {},
+        participants: Array.isArray(input.participants) ? input.participants : [],
+        status: String(input.status || 'active_freeze'),
+      });
+    } catch {
+      // ignore
+    }
+  }
   try {
     await apiFetch('/api/sentinela/shutdown', { method: 'POST', body: JSON.stringify(input) });
   } catch {
     // ignore
+  }
+}
+
+export async function cloudLoadUserAddons(): Promise<unknown[] | null> {
+  if ((await isSupabaseSchemaReady()) && supabase) {
+    try {
+      const { data: authData } = await supabase.auth.getUser();
+      const uid = authData.user?.id;
+      if (!uid) return null;
+      const { data, error } = await supabase
+        .from('user_addons')
+        .select('addons')
+        .eq('user_id', uid)
+        .maybeSingle();
+      if (!error && Array.isArray(data?.addons)) {
+        return data.addons as unknown[];
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return null;
+}
+
+export async function cloudSyncUserAddons(addons: unknown[]): Promise<void> {
+  if ((await isSupabaseSchemaReady()) && supabase) {
+    try {
+      const { data: authData } = await supabase.auth.getUser();
+      const uid = authData.user?.id;
+      if (!uid) return;
+      await supabase.from('user_addons').upsert({
+        user_id: uid,
+        addons,
+        updated_at: new Date().toISOString(),
+      });
+    } catch {
+      // ignore
+    }
   }
 }
 
@@ -3456,6 +3902,43 @@ export async function cloudAdminAction(
         await broadcastChatLive('profiles');
       }
     }
+  } else if (action === 'resolve_report' && payload?.reportId) {
+    if ((await isSupabaseSchemaReady()) && supabase) {
+      try {
+        const nextStatus = payload.resolution === 'dismiss' ? 'dismissed' : 'resolved';
+        const { error } = await supabase
+          .from('reports')
+          .update({ status: nextStatus })
+          .eq('id', String(payload.reportId));
+        if (!error) rpcOk = true;
+      } catch {
+        // ignore
+      }
+    }
+  } else if (action === 'update_request_status' && payload?.requestId) {
+    if ((await isSupabaseSchemaReady()) && supabase) {
+      try {
+        const { error } = await supabase
+          .from('community_requests')
+          .update({ status: String(payload.status || 'Pending') })
+          .eq('id', String(payload.requestId));
+        if (!error) rpcOk = true;
+      } catch {
+        // ignore
+      }
+    }
+  } else if (action === 'ban_sentinela' && payload?.alertId) {
+    if ((await isSupabaseSchemaReady()) && supabase) {
+      try {
+        const { error } = await supabase
+          .from('sentinela_alerts')
+          .update({ status: 'banned' })
+          .eq('id', String(payload.alertId));
+        if (!error) rpcOk = true;
+      } catch {
+        // ignore
+      }
+    }
   }
 
   try {
@@ -3689,9 +4172,14 @@ export function connectCloudSocket(onSync: (scope: string) => void): () => void 
       .on('postgres_changes', { event: '*', schema: 'public', table: 'likes' }, () => onSync('posts'))
       .on('postgres_changes', { event: '*', schema: 'public', table: 'comments' }, () => onSync('posts'))
       .on('postgres_changes', { event: '*', schema: 'public', table: 'stories' }, () => onSync('stories'))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'highlights' }, () => onSync('highlights'))
       .on('postgres_changes', { event: '*', schema: 'public', table: 'chat_notes' }, () => onSync('notes'))
       .on('postgres_changes', { event: '*', schema: 'public', table: 'chats' }, () => onSync('chats'))
       .on('postgres_changes', { event: '*', schema: 'public', table: 'chat_messages' }, () => onSync('chats'))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'notifications' }, () => onSync('notifications'))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'community_requests' }, () => onSync('requests'))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'official_announcements' }, () => onSync('announcements'))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'reports' }, () => onSync('reports'))
       .subscribe();
   });
 

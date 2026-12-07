@@ -32,9 +32,12 @@ import {
 } from '@/utils/sanitize';
 import {
   ADDON_PRESET_TAGS,
+  type AddonQueryReport,
   type LocalAddonEntry,
   type LocalAddonStream,
   fetchUserAddonsCatalogPreview,
+  getAddonConfigureUrl,
+  hydrateLocalAddonsFromCloud,
   inspectAndBuildLocalAddon,
   matchesAddonGenreFilter,
   queryAllLocalAddonsForItem,
@@ -405,6 +408,13 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
   const [loadingLocalStreams, setLoadingLocalStreams] = useState(false);
   const [hasP2pOnlyStreams, setHasP2pOnlyStreams] = useState(false);
   const [addonStreamDiagnostic, setAddonStreamDiagnostic] = useState('');
+  const [authFailedAddons, setAuthFailedAddons] = useState<
+    Array<{ id: string; name: string; manifestUrl: string; configureUrl: string | null; status?: number }>
+  >([]);
+  const [addonReports, setAddonReports] = useState<AddonQueryReport[]>([]);
+  const [editingAddonId, setEditingAddonId] = useState<string | null>(null);
+  const [editingAddonUrl, setEditingAddonUrl] = useState('');
+  const [updatingAddonBusy, setUpdatingAddonBusy] = useState(false);
   const [userAddonsCatalog, setUserAddonsCatalog] = useState<CinemaCandidate[]>([]);
   const [loadingUserAddonsCatalog, setLoadingUserAddonsCatalog] = useState(false);
   const [addonLangFilter, setAddonLangFilter] = useState<'all' | 'ptbr' | 'orig'>('all');
@@ -455,6 +465,18 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
 
   useEffect(() => {
     setSavedItems(readInitialSavedCinema(user));
+  }, [user.id]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void hydrateLocalAddonsFromCloud().then((merged) => {
+      if (!cancelled && merged.length > 0) {
+        setLocalAddons(merged);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [user.id]);
 
   const savedIds = new Set(savedItems.map((s) => s.id));
@@ -825,13 +847,15 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
     };
   }, [localAddons, addonDisclaimerAccepted]);
 
-  // Client-side execution of user's own local Stremio / M3U / HLS / JSON addons (never proxied through SYNQ backend)
+  // Client-side execution of user's own local Stremio / M3U / HLS / JSON / WebTorrent P2P addons
   useEffect(() => {
     if (!previewItem || !addonDisclaimerAccepted || localAddons.length === 0) {
       setLocalStreams([]);
       setSelectedLocalStream(null);
       setHasP2pOnlyStreams(false);
       setAddonStreamDiagnostic('');
+      setAuthFailedAddons([]);
+      setAddonReports([]);
       setLoadingLocalStreams(false);
       return;
     }
@@ -840,10 +864,12 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
     setLoadingLocalStreams(true);
     setHasP2pOnlyStreams(false);
     setAddonStreamDiagnostic('');
+    setAuthFailedAddons([]);
+    setAddonReports([]);
 
     void (async () => {
       const resolvedIds = await resolveExternalIdsForItem(previewItem);
-      const { streams, hasP2pOnlyStreams: p2pOnly, diagnosticMessagePtBr } = await queryAllLocalAddonsForItem({
+      const result = await queryAllLocalAddonsForItem({
         addons: localAddons,
         item: previewItem,
         season: episodeSeason,
@@ -852,15 +878,20 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
       });
 
       if (cancelled) return;
+      const { streams, hasP2pOnlyStreams: p2pOnly, diagnosticMessagePtBr } = result;
       setLocalStreams(streams);
       setHasP2pOnlyStreams(p2pOnly);
       setAddonStreamDiagnostic(diagnosticMessagePtBr || '');
+      setAuthFailedAddons(result.authFailedAddons || []);
+      setAddonReports(result.addonReports || []);
       const firstPlayable = streams.find((c) => c.playbackMode !== 'external') ?? streams[0] ?? null;
       setSelectedLocalStream((prev) =>
         prev &&
         streams.some(
           (c) =>
             (c.url && c.url === prev.url) ||
+            (c.infoHash && c.infoHash === prev.infoHash) ||
+            (c.magnetUri && c.magnetUri === prev.magnetUri) ||
             (c.ytId && c.ytId === prev.ytId) ||
             (c.externalUrl && c.externalUrl === prev.externalUrl)
         )
@@ -937,11 +968,63 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
   const handleRemoveLocalAddon = (id: string) => {
     removePlaylistCacheForAddon(id);
     if (addonSourceFilter === id) setAddonSourceFilter('all');
+    if (editingAddonId === id) {
+      setEditingAddonId(null);
+      setEditingAddonUrl('');
+      setAddonError('');
+    }
     setLocalAddons((prev) => {
       const next = prev.filter((a) => a.id !== id);
       saveLocalAddons(next);
       return next;
     });
+  };
+
+  const handleUpdateAddonManifestUrl = async (addonId: string, nextRawUrl: string) => {
+    setAddonError('');
+    setAddonSuccessMessage('');
+    const valid = sanitizeStrictHttpsAddonUrl(nextRawUrl);
+    if (!valid) {
+      setAddonError('URL inválida. Cole o novo link manifest.json ou stremio:// gerado na página /configure.');
+      return;
+    }
+    const unchangedAuthFailed = authFailedAddons.find(
+      (af) => af.id === addonId && af.manifestUrl === valid
+    );
+    if (unchangedAuthFailed) {
+      setAddonError(
+        `Este ainda é o link base sem conta/token. Abra /configure de "${unchangedAuthFailed.name}", configure sua conta lá e cole o NOVO link manifest.json gerado (com token), ou clique em Remover.`
+      );
+      return;
+    }
+    setUpdatingAddonBusy(true);
+    try {
+      const result = await inspectAndBuildLocalAddon(nextRawUrl);
+      if (result.error || !result.entry) {
+        setAddonError(result.error || 'Não foi possível validar o novo link deste addon.');
+        return;
+      }
+      const updated = result.entry;
+      setLocalAddons((prev) => {
+        const next = prev.map((a) =>
+          a.id === addonId
+            ? {
+                ...updated,
+                id: a.id,
+                tags: a.tags && a.tags.length > 0 ? a.tags : updated.tags,
+                addedAt: a.addedAt,
+              }
+            : a
+        );
+        saveLocalAddons(next);
+        return next;
+      });
+      setEditingAddonId(null);
+      setEditingAddonUrl('');
+      setAddonSuccessMessage(`"${updated.name}" atualizado com seu link configurado!`);
+    } finally {
+      setUpdatingAddonBusy(false);
+    }
   };
 
   const handleToggleAddonTag = (addonId: string, tag: string) => {
@@ -967,6 +1050,11 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
     setSelectedLocalStream(null);
     setHasP2pOnlyStreams(false);
     setAddonStreamDiagnostic('');
+    setAuthFailedAddons([]);
+    setAddonReports([]);
+    setEditingAddonId(null);
+    setEditingAddonUrl('');
+    setAddonError('');
     setLocalRenderOverride('auto');
     setModalOnlyPtBrStreams(false);
     if (item.isLiveChannel || item.category === 'Ao Vivo') {
@@ -1228,6 +1316,26 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
       ? selectedLocalStream?.ytId
       : undefined;
 
+  const activeLocalP2pMagnet =
+    modalStreamMode === 'local_addon' && selectedLocalStream?.playbackMode === 'p2p'
+      ? selectedLocalStream.magnetUri
+      : undefined;
+
+  const activeLocalP2pInfoHash =
+    modalStreamMode === 'local_addon' && selectedLocalStream?.playbackMode === 'p2p'
+      ? selectedLocalStream.infoHash
+      : undefined;
+
+  const activeLocalP2pFileIdx =
+    modalStreamMode === 'local_addon' && selectedLocalStream?.playbackMode === 'p2p'
+      ? selectedLocalStream.fileIdx
+      : undefined;
+
+  const activeLocalP2pTrackers =
+    modalStreamMode === 'local_addon' && selectedLocalStream?.playbackMode === 'p2p'
+      ? selectedLocalStream.trackers
+      : undefined;
+
   // Derived filtered addons & catalog for the dedicated "Meus Addons" category
   const filteredInstalledAddons = localAddons.filter((addon) => {
     const tags = addon.tags || [];
@@ -1458,7 +1566,7 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
         <section
           onMouseEnter={() => setHeroPaused(true)}
           onMouseLeave={() => setHeroPaused(false)}
-          className="relative h-[430px] w-full overflow-hidden bg-[#10141E] sm:h-[500px] lg:h-[560px]"
+          className="relative h-[380px] w-full overflow-hidden bg-[#10141E] sm:h-[480px] lg:h-[540px]"
         >
           <CinemaTrailerFrame
             key={`hero-${heroItem.id}-${heroItem.trailerYoutubeId || heroItem.directVideoUrl || heroItem.imdbId || 'art'}`}
@@ -2185,7 +2293,7 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
               </div>
             </div>
 
-            {/* Neutral Official YouTube / Direct Video / HLS / Local Global Addon Player */}
+            {/* Neutral Official YouTube / Direct Video / HLS / WebTorrent P2P / Local Global Addon Player */}
             <CinemaTrailerFrame
               key={`modal-${previewItem.id}-${modalStreamMode}-${selectedLocalStream?.id || 'none'}-${localRenderOverride}-${episodeSeason}-${episodeNumber}-${previewItem.trailerYoutubeId || previewItem.directVideoUrl || previewItem.imdbId || 'art'}`}
               addonUrl={activeLocalIframeUrl}
@@ -2198,11 +2306,19 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
                 activeLocalVideoUrl ||
                 (modalStreamMode === 'mp4'
                   ? previewItem.directVideoUrl
-                  : !activeLocalIframeUrl && !activeLocalYoutubeId && !previewItem.trailerYoutubeId
+                  : !activeLocalIframeUrl &&
+                      !activeLocalYoutubeId &&
+                      !activeLocalP2pMagnet &&
+                      !activeLocalP2pInfoHash &&
+                      !previewItem.trailerYoutubeId
                     ? previewItem.directVideoUrl
                     : undefined)
               }
               isHlsStream={activeLocalIsHls}
+              p2pMagnetUri={activeLocalP2pMagnet}
+              p2pInfoHash={activeLocalP2pInfoHash}
+              p2pFileIdx={activeLocalP2pFileIdx}
+              p2pTrackers={activeLocalP2pTrackers}
               subtitles={activeLocalSubtitles}
               title={previewItem.title}
               autoPlay
@@ -2310,6 +2426,11 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
                             PT-BR
                           </span>
                         )}
+                        {ls.playbackMode === 'p2p' && (
+                          <span className="shrink-0 rounded bg-sky-400/20 px-1 py-0.5 text-[9px] font-black text-sky-300">
+                            P2P
+                          </span>
+                        )}
                         <span className="truncate">{ls.addonName}: {ls.title}</span>
                       </button>
                     )
@@ -2353,12 +2474,110 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
                 {!loadingLocalStreams &&
                   addonDisclaimerAccepted &&
                   localAddons.length > 0 &&
-                  localStreams.length === 0 &&
-                  !hasP2pOnlyStreams && (
-                    <p className="w-full text-[11px] text-text-3">
-                      {addonStreamDiagnostic ||
-                        'Nenhuma fonte HTTPS direta foi retornada para este título pelos seus addons ativos (exibindo o trailer oficial).'}
-                    </p>
+                  localStreams.length === 0 && (
+                    <div className="w-full space-y-2">
+                      <p className="text-[11px] text-text-3">
+                        {addonStreamDiagnostic ||
+                          'Nenhuma fonte compatível foi retornada para este título pelos seus addons ativos (exibindo o trailer oficial).'}
+                      </p>
+                      {addonReports.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {addonReports.map((rep) => {
+                            const statusLabel =
+                              rep.outcome === 'auth'
+                                ? `Exige conta/token (HTTP ${rep.httpStatus || 401})`
+                                : rep.outcome === 'catalog_only'
+                                  ? 'Apenas catálogo'
+                                  : rep.outcome === 'cors'
+                                    ? 'Bloqueado (CORS/offline)'
+                                    : rep.outcome === 'http_blocked'
+                                      ? 'Só HTTP inseguro'
+                                      : rep.outcome === 'p2p_invalid'
+                                        ? 'Torrent sem magnet/hash'
+                                        : rep.outcome === 'not_found'
+                                          ? 'Não encontrado (404)'
+                                          : rep.outcome === 'no_id'
+                                            ? 'Sem ID IMDb/TMDB'
+                                            : '0 fontes neste título';
+                            const toneClass =
+                              rep.outcome === 'auth'
+                                ? 'bg-amber-500/15 text-amber-200 border-amber-500/30'
+                                : rep.outcome === 'cors' || rep.outcome === 'http_blocked'
+                                  ? 'bg-down/10 text-down border-down/25'
+                                  : 'bg-surface-2 text-text-3 border-white/10';
+                            return (
+                              <div
+                                key={`rep-${rep.id}`}
+                                className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[10px] ${toneClass}`}
+                              >
+                                <span className="font-semibold text-white/90">{rep.name}</span>
+                                <span>· {statusLabel}</span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                      {authFailedAddons.length > 0 && (
+                        <div className="space-y-2 rounded-xl bg-amber-500/10 p-3 text-[11px] text-amber-100 hairline">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {authFailedAddons.map((af) => (
+                              <div key={`cfg-${af.id}`} className="flex flex-wrap items-center gap-1.5">
+                                {af.configureUrl && (
+                                  <a
+                                    href={af.configureUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex min-h-[30px] items-center gap-1 rounded-lg bg-amber-400 px-2.5 text-[11px] font-bold text-black hover:bg-amber-300"
+                                  >
+                                    <ExternalLink size={11} />
+                                    <span>Abrir /configure de {af.name}</span>
+                                  </a>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingAddonId(af.id);
+                                    setEditingAddonUrl(af.manifestUrl);
+                                    setAddonError('');
+                                  }}
+                                  className="inline-flex min-h-[30px] items-center rounded-lg bg-surface-2 px-2.5 text-[11px] font-semibold text-white hairline hover:bg-surface-3"
+                                >
+                                  Atualizar Link manifest.json
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveLocalAddon(af.id)}
+                                  title={`Remover ${af.name}`}
+                                  className="inline-flex min-h-[30px] items-center gap-1 rounded-lg bg-down/15 px-2.5 text-[11px] font-semibold text-down hover:bg-down/25"
+                                >
+                                  <Trash2 size={11} />
+                                  <span>Remover</span>
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                          {editingAddonId && (
+                            <div className="flex flex-wrap items-center gap-2 pt-1">
+                              <input
+                                value={editingAddonUrl}
+                                onChange={(e) => setEditingAddonUrl(e.target.value)}
+                                placeholder="Cole o novo link .../manifest.json gerado após /configure"
+                                className="min-w-[200px] flex-1 rounded-lg bg-black/50 px-3 py-1.5 text-[11px] text-white outline-none hairline placeholder:text-text-3"
+                              />
+                              <button
+                                type="button"
+                                disabled={updatingAddonBusy || !editingAddonUrl.trim()}
+                                onClick={() => void handleUpdateAddonManifestUrl(editingAddonId, editingAddonUrl)}
+                                className="min-h-[30px] rounded-lg bg-up px-3 text-[11px] font-bold text-black disabled:opacity-45"
+                              >
+                                {updatingAddonBusy ? 'Salvando…' : 'Salvar e Recarregar'}
+                              </button>
+                            </div>
+                          )}
+                          {addonError && <p className="text-[11px] text-down">{addonError}</p>}
+                        </div>
+                      )}
+                    </div>
                   )}
 
                 {!loadingLocalStreams &&
@@ -2369,10 +2588,9 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
                     </p>
                   )}
 
-                {hasP2pOnlyStreams && (
+                {hasP2pOnlyStreams && localStreams.length === 0 && (
                   <p className="w-full text-[11px] text-amber-300/90">
-                    Este addon retornou apenas fontes P2P/torrent (<code>infoHash</code>). Para rodar direto no navegador,
-                    use addons configurados com HTTPS direto (MP4, HLS/M3U8, Debrid HTTPS ou YouTube).
+                    Torrent sem hash/magnet válido neste retorno. Tente outra fonte ou recarregue o addon.
                   </p>
                 )}
 
@@ -2672,67 +2890,120 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
                 </p>
               ) : (
                 <div className="max-h-56 space-y-2.5 overflow-y-auto">
-                  {localAddons.map((addon) => (
-                    <div
-                      key={addon.id}
-                      className="space-y-2 rounded-xl bg-surface-1 px-3 py-2.5 hairline"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="truncate text-xs font-semibold text-white">
-                              {sanitizeRenderText(addon.name)}
-                            </span>
-                            <span className="shrink-0 rounded bg-up/15 px-1.5 py-0.5 text-[9px] font-bold uppercase text-up">
-                              {addon.kind === 'm3u' ? 'M3U/HLS' : addon.kind === 'json' ? 'JSON' : 'STREMIO'}
-                            </span>
-                            {addon.kind === 'stremio' && !addon.hasStreamResource && (
-                              <span className="shrink-0 rounded bg-white/10 px-1.5 py-0.5 text-[9px] font-semibold text-text-2">
-                                Apenas Catálogo
+                  {localAddons.map((addon) => {
+                    const configureHref = addon.kind === 'stremio' ? getAddonConfigureUrl(addon.manifestUrl) : null;
+                    const isEditing = editingAddonId === addon.id;
+                    return (
+                      <div
+                        key={addon.id}
+                        className="space-y-2 rounded-xl bg-surface-1 px-3 py-2.5 hairline"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="truncate text-xs font-semibold text-white">
+                                {sanitizeRenderText(addon.name)}
                               </span>
-                            )}
-                            {addon.configurationRequired && (
-                              <span className="shrink-0 rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold text-amber-300">
-                                Requer /configure
+                              <span className="shrink-0 rounded bg-up/15 px-1.5 py-0.5 text-[9px] font-bold uppercase text-up">
+                                {addon.kind === 'm3u' ? 'M3U/HLS' : addon.kind === 'json' ? 'JSON' : 'STREMIO'}
                               </span>
-                            )}
+                              {addon.kind === 'stremio' && !addon.hasStreamResource && (
+                                <span className="shrink-0 rounded bg-white/10 px-1.5 py-0.5 text-[9px] font-semibold text-text-2">
+                                  Apenas Catálogo
+                                </span>
+                              )}
+                              {addon.configurationRequired && (
+                                <span className="shrink-0 rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold text-amber-300">
+                                  Requer /configure
+                                </span>
+                              )}
+                            </div>
+                            <div className="truncate font-mono text-[10px] text-text-3">
+                              {addon.manifestUrl}
+                            </div>
                           </div>
-                          <div className="truncate font-mono text-[10px] text-text-3">
-                            {addon.manifestUrl}
+
+                          <div className="flex shrink-0 items-center gap-1">
+                            {configureHref && (
+                              <a
+                                href={configureHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title="Abrir página /configure deste addon"
+                                className="inline-flex h-8 items-center gap-1 rounded-lg bg-surface-2 px-2 text-[10px] font-semibold text-amber-300 hairline hover:bg-surface-3"
+                              >
+                                <ExternalLink size={11} />
+                                <span>/configure</span>
+                              </a>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (isEditing) {
+                                  setEditingAddonId(null);
+                                  setEditingAddonUrl('');
+                                } else {
+                                  setEditingAddonId(addon.id);
+                                  setEditingAddonUrl(addon.manifestUrl);
+                                }
+                              }}
+                              className="h-8 rounded-lg bg-surface-2 px-2 text-[10px] font-semibold text-text-2 hairline hover:text-white"
+                            >
+                              {isEditing ? 'Cancelar' : 'Editar URL'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveLocalAddon(addon.id)}
+                              aria-label={`Remover addon ${addon.name}`}
+                              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-text-3 hover:bg-down/15 hover:text-down"
+                            >
+                              <Trash2 size={14} />
+                            </button>
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveLocalAddon(addon.id)}
-                          aria-label={`Remover addon ${addon.name}`}
-                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-text-3 hover:bg-down/15 hover:text-down"
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </div>
 
-                      {/* Editable Language & Genre Category Tags for this Addon */}
-                      <div className="flex flex-wrap items-center gap-1">
-                        {ADDON_PRESET_TAGS.map((tag) => {
-                          const active = (addon.tags || []).includes(tag);
-                          return (
+                        {isEditing && (
+                          <div className="flex gap-2">
+                            <input
+                              value={editingAddonUrl}
+                              onChange={(e) => setEditingAddonUrl(e.target.value)}
+                              placeholder="Cole o link manifest.json gerado em /configure"
+                              className="flex-1 rounded-lg bg-surface-2 px-2.5 py-1.5 text-[11px] text-white outline-none hairline placeholder:text-text-3"
+                            />
                             <button
-                              key={`${addon.id}-${tag}`}
                               type="button"
-                              onClick={() => handleToggleAddonTag(addon.id, tag)}
-                              className={`rounded-lg px-2 py-0.5 text-[10px] font-semibold transition ${
-                                active
-                                  ? 'bg-up text-black font-bold'
-                                  : 'bg-surface-2 text-text-3 hover:text-white'
-                              }`}
+                              disabled={updatingAddonBusy || !editingAddonUrl.trim()}
+                              onClick={() => void handleUpdateAddonManifestUrl(addon.id, editingAddonUrl)}
+                              className="rounded-lg bg-up px-3 text-[11px] font-bold text-black disabled:opacity-45"
                             >
-                              {tag}
+                              {updatingAddonBusy ? 'Salvando…' : 'Salvar'}
                             </button>
-                          );
-                        })}
+                          </div>
+                        )}
+
+                        {/* Editable Language & Genre Category Tags for this Addon */}
+                        <div className="flex flex-wrap items-center gap-1">
+                          {ADDON_PRESET_TAGS.map((tag) => {
+                            const active = (addon.tags || []).includes(tag);
+                            return (
+                              <button
+                                key={`${addon.id}-${tag}`}
+                                type="button"
+                                onClick={() => handleToggleAddonTag(addon.id, tag)}
+                                className={`rounded-lg px-2 py-0.5 text-[10px] font-semibold transition ${
+                                  active
+                                    ? 'bg-up text-black font-bold'
+                                    : 'bg-surface-2 text-text-3 hover:text-white'
+                                }`}
+                              >
+                                {tag}
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>

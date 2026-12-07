@@ -14,7 +14,9 @@ import {
   Phone,
   PhoneIncoming,
   PhoneOff,
+  Plus,
   Shield,
+  Sparkles,
   TrendingUp,
   User,
   Video,
@@ -1447,29 +1449,55 @@ export default function App() {
               </button>
             )}
           </nav>
+
+          <div className="space-y-2 border-t border-white/[0.06] pt-4">
+            <button
+              type="button"
+              onClick={() => {
+                setComposerKind('post');
+                setComposerNiche('');
+                setComposerOpen(true);
+              }}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-white py-2.5 text-xs font-bold text-black transition hover:bg-white/90 active:scale-[0.98]"
+            >
+              <Plus size={15} strokeWidth={2.5} />
+              <span>Criar publicação</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setStoryComposerOpen(true)}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-surface-1 py-2 text-xs font-semibold text-text-2 hairline transition hover:bg-surface-2 hover:text-white"
+            >
+              <Sparkles size={13} className="text-up" />
+              <span>Novo Momento</span>
+            </button>
+          </div>
         </div>
 
-        <div className="flex items-center gap-1.5 rounded-xl bg-surface-1 p-1.5 hairline">
-          <button
-            type="button"
-            onClick={() => setTab('profile')}
-            className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-1.5 py-1 text-left transition hover:bg-surface-2"
-          >
-            <Avatar name={user.name} src={user.avatar} size={34} />
-            <div className="min-w-0 flex-1">
-              <div className="truncate text-xs font-semibold text-white">{user.name}</div>
-              <div className="truncate text-[11px] text-text-3">{user.handle}</div>
-            </div>
-          </button>
-          <button
-            type="button"
-            onClick={() => setAccountSwitcherOpen(true)}
-            aria-label="Trocar de perfil"
-            title="Trocar de perfil"
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-text-2 transition hover:bg-surface-2 hover:text-white"
-          >
-            <ArrowLeftRight size={15} />
-          </button>
+        <div className="border-t border-white/[0.06] pt-3">
+          <div className="flex items-center gap-1.5 rounded-xl bg-surface-1 p-1.5 hairline">
+            <button
+              type="button"
+              onClick={() => setTab('profile')}
+              className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-1.5 py-1 text-left transition hover:bg-surface-2"
+            >
+              <Avatar name={user.name} src={user.avatar} size={34} />
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-xs font-semibold text-white">{user.name}</div>
+                <div className="truncate text-[11px] text-text-3">{user.handle}</div>
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setAccountSwitcherOpen(true)}
+              aria-label="Trocar de perfil"
+              title="Trocar de perfil"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-text-2 transition hover:bg-surface-2 hover:text-white"
+            >
+              <ArrowLeftRight size={15} />
+            </button>
+          </div>
         </div>
       </aside>
 
@@ -1605,7 +1633,7 @@ export default function App() {
           )}
 
           {tab === 'profile' && (
-            <div className="md:mx-auto md:min-h-dvh md:max-w-4xl md:border-x md:border-white/[0.06]">
+            <div className="md:min-h-dvh md:w-full">
             <ProfileView
               user={user}
               accounts={accounts}

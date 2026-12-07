@@ -148,12 +148,14 @@ export interface YoutubeOembedMeta {
   ok: boolean;
   title?: string;
   authorName?: string;
+  width?: number;
+  height?: number;
 }
 
 const youtubeOembedCache = new Map<string, YoutubeOembedMeta & { expiresAt: number }>();
 
 const UNOFFICIAL_TRAILER_RE =
-  /trailers?\s*exclusiv|trailers?\s*br\b|mundo\s*dos\s*trailers|canal\s*dos\s*trailers|cine\s*trailer|screen\s*culture|kh\s*studio|royal\s*trailer|teaser\s*pro|fan[\s-]?made|concept\s*trailer|top\s*trailers|trailer\s*city|fandub|dublagem\s*de\s*f[aã]|rapid\s*trailer|trailer\s*spot|one\s*media\b|joblo|kinocheck|\b(react|reaction|review|an[aá]lise|explicado|resumo|recap|parody|ai\s*trailer|fake|shorts?|gameplay|making\s*of|behind\s*the\s*scenes|bastidores|interview|entrevista|podcast|soundtrack|ost|breakdown|ending\s*explained)\b/i;
+  /trailers?\s*exclusiv|trailers?\s*br\b|mundo\s*dos\s*trailers|canal\s*dos\s*trailers|cine\s*trailer|screen\s*culture|kh\s*studio|royal\s*trailer|teaser\s*pro|fan[\s-]?made|concept\s*trailer|top\s*trailers|trailer\s*city|fandub|dublagem\s*de\s*f[aã]|rapid\s*trailer|trailer\s*spot|one\s*media\b|joblo|kinocheck|#shorts|\b(shorts?|react|reaction|review|an[aá]lise|explicado|resumo|recap|parody|ai\s*trailer|fake|gameplay|making\s*of|behind\s*the\s*scenes|bastidores|interview|entrevista|red\s*carpet|tapete\s*vermelho|premiere|q\s*&\s*a|bts|podcast|soundtrack|ost|breakdown|ending\s*explained)\b/i;
 
 const OFFICIAL_PTBR_CHANNEL_RE =
   /sony\s*pictures\s*brasil|warner\s*bros\.?\s*(pictures\s*)?brasil|universal\s*pictures\s*brasil|paramount\s*(pictures\s*)?brasil|disney\s*(brasil|plus)|20th\s*century\s*(studios\s*)?brasil|marvel\s*brasil|dc\s*brasil|netflix\s*brasil|prime\s*video\s*brasil|max\s*brasil|hbo\s*(brasil|max)|apple\s*tv|paris\s*filmes|diamond\s*films|imagem\s*filmes|globoplay|playarte|crunchyroll\s*brasil|star\+|telecine|lionsgate\s*brasil/i;
@@ -170,6 +172,10 @@ const TITLE_MATCH_STOPWORDS = new Set([
   'filme', 'movie', 'serie', 'series', 'anime', 'part', 'parte', 'season', 'temporada', 'vol', 'volume',
   'episode', 'episodio', 'official', 'oficial', 'trailer', 'teaser',
 ]);
+
+export function isVerticalYoutubeVideo(meta?: YoutubeOembedMeta | null): boolean {
+  return Boolean(meta && meta.width && meta.height && meta.height > meta.width);
+}
 
 export function isUnofficialTrailerSource(authorName?: string, videoTitle?: string): boolean {
   const author = String(authorName || '').trim();
@@ -284,7 +290,13 @@ export async function fetchYoutubeOembedMeta(youtubeId: string): Promise<Youtube
   if (!clean) return { ok: false };
   const cached = youtubeOembedCache.get(clean);
   if (cached && cached.expiresAt > Date.now()) {
-    return { ok: cached.ok, title: cached.title, authorName: cached.authorName };
+    return {
+      ok: cached.ok,
+      title: cached.title,
+      authorName: cached.authorName,
+      width: cached.width,
+      height: cached.height,
+    };
   }
   try {
     const res = await fetch(
@@ -295,11 +307,18 @@ export async function fetchYoutubeOembedMeta(youtubeId: string): Promise<Youtube
       youtubeOembedCache.set(clean, { ok: false, expiresAt: Date.now() + 15 * 60 * 1000 });
       return { ok: false };
     }
-    const json = (await res.json()) as { title?: string; author_name?: string };
+    const json = (await res.json()) as {
+      title?: string;
+      author_name?: string;
+      width?: number;
+      height?: number;
+    };
     const meta: YoutubeOembedMeta = {
       ok: true,
       title: String(json.title || '').trim(),
       authorName: String(json.author_name || '').trim(),
+      width: typeof json.width === 'number' ? json.width : undefined,
+      height: typeof json.height === 'number' ? json.height : undefined,
     };
     youtubeOembedCache.set(clean, {
       ...meta,
@@ -471,7 +490,7 @@ async function fetchYoutubeOfficialChannelFeeds(): Promise<LiveCinemaSeed[]> {
         const pub = block.match(/<published>([^<]+)<\/published>/)?.[1] || '';
         if (!vid || !YOUTUBE_ID_REGEX.test(vid) || !rawTitle) continue;
         if (
-          /#shorts|\b(shorts|clip|featurette|interview|entrevista|podcast|making\s*of|behind\s*the\s*scenes|recap|opening|ending)\b/i.test(
+          /#shorts|\b(shorts?|clip|featurette|interview|entrevista|red\s*carpet|tapete\s*vermelho|premiere|q\s*&\s*a|bts|podcast|making\s*of|behind\s*the\s*scenes|bastidores|recap|opening|ending)\b/i.test(
             rawTitle
           )
         ) {
@@ -552,6 +571,13 @@ function pickBestPtBrClip(clips?: JustWatchClip[]): {
     const id = extractYoutubeIdFromAny(clip.externalId);
     if (!id) continue;
     const name = String(clip.name || '').trim();
+    if (
+      /#shorts|\b(shorts?|interview|entrevista|red\s*carpet|tapete\s*vermelho|featurette|making\s*of|behind\s*the\s*scenes|bastidores|clip|cena|premiere|q\s*&\s*a|bts|reaction|react|ost|soundtrack)\b/i.test(
+        name
+      )
+    ) {
+      continue;
+    }
     const isDub = /\b(dublado|dub|áudio\s+pt|pt-br|portugu[eê]s|versão\s+brasileira)\b/i.test(name);
     const isLeg = /\blegendado\b/i.test(name);
     const isTrailer = /\b(trailer|teaser|oficial|brasileiro)\b/i.test(name);
@@ -778,14 +804,19 @@ async function fetchJustWatchBrazilCatalog(options: {
       });
     }
 
-    // Validate extracted YouTube clip IDs via oEmbed so private, unofficial, OR mismatched trailers NEVER slip in
+    // Validate extracted YouTube clip IDs via oEmbed so private, vertical Shorts, unofficial, OR mismatched trailers NEVER slip in
     await Promise.all(
       items.map(async (item) => {
         if (!item.trailerYoutubeId) return;
         const meta = await fetchYoutubeOembedMeta(item.trailerYoutubeId);
         const matchesTitle =
           meta.title && isRelevantTrailerTitle(meta.title, item.title, item.originalTitle);
-        if (!meta.ok || isUnofficialTrailerSource(meta.authorName, meta.title) || !matchesTitle) {
+        if (
+          !meta.ok ||
+          isVerticalYoutubeVideo(meta) ||
+          isUnofficialTrailerSource(meta.authorName, meta.title) ||
+          !matchesTitle
+        ) {
           item.trailerYoutubeId = '';
           item.dubbedPtBr = false;
         }
@@ -1241,7 +1272,7 @@ async function fetchCinemetaOfficialTrailer(
         const ytId = extractYoutubeIdFromAny(rawId);
         if (!ytId) continue;
         const meta = await fetchYoutubeOembedMeta(ytId);
-        if (!meta.ok || isUnofficialTrailerSource(meta.authorName, meta.title)) continue;
+        if (!meta.ok || isVerticalYoutubeVideo(meta) || isUnofficialTrailerSource(meta.authorName, meta.title)) continue;
         if (
           meta.title &&
           (expectedTitle || metaName) &&
@@ -1359,7 +1390,7 @@ async function resolveYoutubeTrailerLive(
         const checks = await Promise.all(
           rawIds.map(async (id) => {
             const meta = await fetchYoutubeOembedMeta(id);
-            if (!meta.ok) return null;
+            if (!meta.ok || isVerticalYoutubeVideo(meta)) return null;
             const titleLower = String(meta.title || '').toLowerCase();
             if (mode === 'trailer' && (titleLower.includes('#shorts') || titleLower.includes('/shorts/') || titleLower.includes('youtube shorts'))) {
               return null;
@@ -1870,7 +1901,7 @@ async function buildDeterministicCurationCandidates(
       let ytId = extractYoutubeIdFromAny(seed.trailerYoutubeId) || '';
       if (ytId) {
         const meta = await fetchYoutubeOembedMeta(ytId);
-        if (!meta.ok || isUnofficialTrailerSource(meta.authorName, meta.title)) {
+        if (!meta.ok || isVerticalYoutubeVideo(meta) || isUnofficialTrailerSource(meta.authorName, meta.title)) {
           ytId = '';
         }
       }
@@ -2146,6 +2177,7 @@ Regras obrigatórias:
                   const ytMeta = await fetchYoutubeOembedMeta(ytId);
                   if (
                     !ytMeta.ok ||
+                    isVerticalYoutubeVideo(ytMeta) ||
                     isUnofficialTrailerSource(ytMeta.authorName, ytMeta.title) ||
                     (ytMeta.title && !isRelevantTrailerTitle(ytMeta.title, title, origTitle))
                   ) {
@@ -2469,6 +2501,7 @@ export async function resolveCinemaTrailerLive(options: {
   const existingIsOfficialAndRelevant = Boolean(
     existing &&
       existingMeta.ok &&
+      !isVerticalYoutubeVideo(existingMeta) &&
       !isUnofficialTrailerSource(existingMeta.authorName, existingMeta.title) &&
       (!existingMeta.title || isRelevantTrailerTitle(existingMeta.title, title, effectiveOriginalTitle))
   );
@@ -2506,6 +2539,7 @@ export async function resolveCinemaTrailerLive(options: {
     const jwMeta = await fetchYoutubeOembedMeta(jwHit.trailerYoutubeId);
     if (
       jwMeta.ok &&
+      !isVerticalYoutubeVideo(jwMeta) &&
       !isUnofficialTrailerSource(jwMeta.authorName, jwMeta.title) &&
       (!jwMeta.title || isRelevantTrailerTitle(jwMeta.title, title, effectiveOriginalTitle))
     ) {
@@ -2616,6 +2650,7 @@ export async function healCinemaStateIfNeeded(state: CinemaState): Promise<{
       : { ok: false };
     const ytOfficialAndValid =
       ytMeta.ok &&
+      !isVerticalYoutubeVideo(ytMeta) &&
       (next.category === 'Ao Vivo' || !isUnofficialTrailerSource(ytMeta.authorName, ytMeta.title));
 
     if (!ytOfficialAndValid && !next.directVideoUrl) {
@@ -2671,7 +2706,7 @@ export async function healCinemaStateIfNeeded(state: CinemaState): Promise<{
 
   const healedNowScreening = state.nowScreening ? await healItem(state.nowScreening) : null;
 
-  // Validate candidate trailers quickly in parallel; purge unofficial reuploaders across ALL candidates
+  // Validate candidate trailers quickly in parallel; purge unofficial reuploaders and vertical Shorts across ALL candidates
   const healedCandidates = await Promise.all(
     state.candidates.map(async (cand, idx) => {
       if (idx < 3) return healItem(cand);
@@ -2680,6 +2715,7 @@ export async function healCinemaStateIfNeeded(state: CinemaState): Promise<{
         const matchesTitle = !meta.title || isRelevantTrailerTitle(meta.title, cand.title, cand.originalTitle);
         if (
           !meta.ok ||
+          isVerticalYoutubeVideo(meta) ||
           (cand.category !== 'Ao Vivo' &&
             (isUnofficialTrailerSource(meta.authorName, meta.title) || !matchesTitle))
         ) {

@@ -12,6 +12,7 @@ import {
   cloudAcknowledgeWarning,
   cloudAddComment,
   cloudAddHighlight,
+  cloudAddNotification,
   cloudAddStory,
   cloudAdminAction,
   cloudCreateDm,
@@ -38,6 +39,7 @@ import {
   cloudToggleFollow,
   cloudToggleLike,
   cloudToggleSave,
+  cloudUpdateHighlight,
   cloudUpdateProfile,
   cloudUpsertNote,
   cloudUpvoteRequest,
@@ -381,6 +383,7 @@ export interface NotificationItem {
   id: string;
   recipientId?: string;
   actorId?: string;
+  targetId?: string;
   category: 'following' | 'comment' | 'system';
   actorHandle: string;
   actorName: string;
@@ -635,13 +638,76 @@ export async function readPostMediaFromVault(postId: string): Promise<string | n
 
 export const EPHEMERAL_TTL_24H_MS = 24 * 60 * 60 * 1000;
 
+function offloadHighlightList(hlList: ProfileHighlight[], minLength: number): {
+  trimmed: ProfileHighlight[];
+  changed: boolean;
+} {
+  let changed = false;
+  const trimmed = hlList.map((hl) => {
+    let nextCover = hl.coverUrl;
+    if (nextCover && nextCover !== '__vault__' && nextCover.length >= minLength) {
+      void savePostMediaToVault(`hlcover:${hl.id}`, nextCover);
+      nextCover = '__vault__';
+      changed = true;
+    }
+    const nextItems = (Array.isArray(hl.items) ? hl.items : []).map((item) => {
+      if (!item.media) return item;
+      let nextData = item.media.dataUrl;
+      let nextPoster = item.media.posterUrl;
+      let itemChanged = false;
+      if (nextData && nextData !== '__vault__' && nextData.length >= minLength) {
+        void savePostMediaToVault(`hlmedia:${item.id}`, nextData);
+        nextData = '__vault__';
+        itemChanged = true;
+      }
+      if (nextPoster && nextPoster !== '__vault__' && nextPoster.length >= minLength) {
+        void savePostMediaToVault(`hlposter:${item.id}`, nextPoster);
+        nextPoster = '__vault__';
+        itemChanged = true;
+      }
+      if (!itemChanged) return item;
+      changed = true;
+      return {
+        ...item,
+        media: {
+          ...item.media,
+          dataUrl: nextData,
+          ...(nextPoster !== undefined ? { posterUrl: nextPoster } : {}),
+        },
+      };
+    });
+    return {
+      ...hl,
+      coverUrl: nextCover,
+      items: nextItems,
+    };
+  });
+  return { trimmed, changed };
+}
+
 function writeJson<T>(key: string, value: T): void {
+  if (key === STORAGE_KEYS.HIGHLIGHTS && Array.isArray(value)) {
+    for (const hl of value as unknown as ProfileHighlight[]) {
+      if (hl.coverUrl && hl.coverUrl !== '__vault__' && hl.coverUrl.length >= 60_000) {
+        void savePostMediaToVault(`hlcover:${hl.id}`, hl.coverUrl);
+      }
+      for (const item of hl.items || []) {
+        if (item.media?.dataUrl && item.media.dataUrl !== '__vault__' && item.media.dataUrl.length >= 60_000) {
+          void savePostMediaToVault(`hlmedia:${item.id}`, item.media.dataUrl);
+        }
+        if (item.media?.posterUrl && item.media.posterUrl !== '__vault__' && item.media.posterUrl.length >= 60_000) {
+          void savePostMediaToVault(`hlposter:${item.id}`, item.media.posterUrl);
+        }
+      }
+    }
+  }
+
   const serialized = JSON.stringify(value);
   try {
     localStorage.setItem(key, serialized);
     return;
   } catch {
-    // Storage quota reached — evict expendable caches cleanly so accounts/posts/videos/chats always persist
+    // Storage quota reached — offload heavy blobs to IndexedDB vault without deleting Highlights
   }
 
   try {
@@ -678,11 +744,32 @@ function writeJson<T>(key: string, value: T): void {
   };
 
   try {
-    localStorage.removeItem(STORAGE_KEYS.HIGHLIGHTS);
+    const cachedHighlights = readJson<ProfileHighlight[]>(STORAGE_KEYS.HIGHLIGHTS, []);
+    if (cachedHighlights.length > 0 && key !== STORAGE_KEYS.HIGHLIGHTS) {
+      const { trimmed, changed } = offloadHighlightList(cachedHighlights, 40_000);
+      if (changed) {
+        localStorage.setItem(STORAGE_KEYS.HIGHLIGHTS, JSON.stringify(trimmed));
+      }
+    }
+
     const cachedStories = readJson<StoryItem[]>(STORAGE_KEYS.STORIES, []);
     if (cachedStories.length > 3) {
       localStorage.setItem(STORAGE_KEYS.STORIES, JSON.stringify(cachedStories.slice(0, 3)));
     }
+
+    if (key === STORAGE_KEYS.HIGHLIGHTS && Array.isArray(value)) {
+      const hlList = value as unknown as ProfileHighlight[];
+      for (const threshold of [60_000, 15_000, 2_048]) {
+        const { trimmed } = offloadHighlightList(hlList, threshold);
+        try {
+          localStorage.setItem(key, JSON.stringify(trimmed));
+          return;
+        } catch {
+          // continue shrinking media inside highlights into IndexedDB vault
+        }
+      }
+    }
+
     if (key === STORAGE_KEYS.POSTS && Array.isArray(value)) {
       const postList = value as unknown as Post[];
       for (const p of postList) {
@@ -740,8 +827,8 @@ function writeJson<T>(key: string, value: T): void {
 
 export async function hydratePostsFromMediaVault(): Promise<boolean> {
   const posts = readJson<Post[]>(STORAGE_KEYS.POSTS, []);
-  let changed = false;
-  const hydrated = await Promise.all(
+  let postChanged = false;
+  const hydratedPosts = await Promise.all(
     posts.map(async (p) => {
       if (!p.media) return p;
       const needsVault =
@@ -751,7 +838,7 @@ export async function hydratePostsFromMediaVault(): Promise<boolean> {
       if (!needsVault) return p;
       const stored = await readPostMediaFromVault(p.id);
       if (stored && stored !== '__vault__') {
-        changed = true;
+        postChanged = true;
         return {
           ...p,
           media: {
@@ -763,10 +850,66 @@ export async function hydratePostsFromMediaVault(): Promise<boolean> {
       return p;
     })
   );
-  if (changed) {
-    writeJson(STORAGE_KEYS.POSTS, hydrated);
+  if (postChanged) {
+    writeJson(STORAGE_KEYS.POSTS, hydratedPosts);
   }
-  return changed;
+
+  const highlights = readJson<ProfileHighlight[]>(STORAGE_KEYS.HIGHLIGHTS, []);
+  let hlChanged = false;
+  const hydratedHighlights = await Promise.all(
+    highlights.map(async (hl) => {
+      let nextCover = hl.coverUrl;
+      if (!nextCover || nextCover === '__vault__') {
+        const storedCover = await readPostMediaFromVault(`hlcover:${hl.id}`);
+        if (storedCover && storedCover !== '__vault__') {
+          nextCover = storedCover;
+          hlChanged = true;
+        }
+      }
+      const nextItems = await Promise.all(
+        (hl.items || []).map(async (item) => {
+          if (!item.media) return item;
+          let nextData = item.media.dataUrl;
+          let nextPoster = item.media.posterUrl;
+          let changedItem = false;
+          if (!nextData || nextData === '__vault__') {
+            const storedData = await readPostMediaFromVault(`hlmedia:${item.id}`);
+            if (storedData && storedData !== '__vault__') {
+              nextData = storedData;
+              changedItem = true;
+            }
+          }
+          if (nextPoster === '__vault__') {
+            const storedPoster = await readPostMediaFromVault(`hlposter:${item.id}`);
+            if (storedPoster && storedPoster !== '__vault__') {
+              nextPoster = storedPoster;
+              changedItem = true;
+            }
+          }
+          if (!changedItem) return item;
+          hlChanged = true;
+          return {
+            ...item,
+            media: {
+              ...item.media,
+              dataUrl: nextData,
+              ...(nextPoster !== undefined ? { posterUrl: nextPoster } : {}),
+            },
+          };
+        })
+      );
+      return {
+        ...hl,
+        coverUrl: nextCover,
+        items: nextItems,
+      };
+    })
+  );
+  if (hlChanged) {
+    writeJson(STORAGE_KEYS.HIGHLIGHTS, hydratedHighlights);
+  }
+
+  return postChanged || hlChanged;
 }
 
 export function getBrandName(): string {
@@ -862,6 +1005,7 @@ function enrichPostsFromAccounts(posts: Post[], accounts: AuthUser[]): Post[] {
 }
 
 export function hydrateFromCloudPayload(payload: {
+  authoritative?: boolean;
   brandName?: string;
   accounts?: AuthUser[];
   posts?: Post[];
@@ -875,6 +1019,7 @@ export function hydrateFromCloudPayload(payload: {
   notifications?: NotificationItem[];
   sentinelaAlerts?: SentinelaAlert[];
 }): void {
+  const isAuthoritative = payload.authoritative !== false;
   if (payload.brandName) {
     try {
       localStorage.setItem(STORAGE_KEYS.BRAND_NAME, payload.brandName.trim() || 'SYNQ');
@@ -958,7 +1103,7 @@ export function hydrateFromCloudPayload(payload: {
     writeJson(STORAGE_KEYS.ACCOUNTS, effectiveAccounts);
   }
 
-  if (Array.isArray(payload.posts)) {
+  if (Array.isArray(payload.posts) && (isAuthoritative || payload.posts.length > 0)) {
     const cleanPosts = payload.posts
       .filter((p) => !purgedGhostIds.has(p.authorId))
       .map((p) => ({
@@ -968,7 +1113,7 @@ export function hydrateFromCloudPayload(payload: {
     const enriched = enrichPostsFromAccounts(cleanPosts, effectiveAccounts);
     writeJson(STORAGE_KEYS.POSTS, enriched);
   }
-  if (Array.isArray(payload.stories)) {
+  if (Array.isArray(payload.stories) && (isAuthoritative || payload.stories.length > 0)) {
     const cutoff = Date.now() - EPHEMERAL_TTL_24H_MS;
     const byId = new Map(effectiveAccounts.map((a) => [a.id, a]));
     const enrichedStories = payload.stories
@@ -988,13 +1133,11 @@ export function hydrateFromCloudPayload(payload: {
       });
     writeJson(STORAGE_KEYS.STORIES, enrichedStories);
   }
-  if (Array.isArray(payload.highlights)) {
-    writeJson(
-      STORAGE_KEYS.HIGHLIGHTS,
-      payload.highlights.filter((h) => !purgedGhostIds.has(h.ownerId))
-    );
+  if (Array.isArray(payload.highlights) && (isAuthoritative || payload.highlights.length > 0)) {
+    const cleanHighlights = payload.highlights.filter((h) => !purgedGhostIds.has(h.ownerId));
+    writeJson(STORAGE_KEYS.HIGHLIGHTS, cleanHighlights);
   }
-  if (Array.isArray(payload.chats)) {
+  if (Array.isArray(payload.chats) && (isAuthoritative || payload.chats.length > 0)) {
     const cleanChats = payload.chats
       .filter((c) => c.isOfficial || c.isGroup || !purgedGhostIds.has(c.peerId))
       .map((c) => ({
@@ -1008,7 +1151,7 @@ export function hydrateFromCloudPayload(payload: {
     );
     writeJson(STORAGE_KEYS.CHATS, dedupedChats);
   }
-  if (Array.isArray(payload.chatNotes)) {
+  if (Array.isArray(payload.chatNotes) && (isAuthoritative || payload.chatNotes.length > 0)) {
     const cutoff = Date.now() - EPHEMERAL_TTL_24H_MS;
     writeJson(
       STORAGE_KEYS.CHAT_NOTES,
@@ -1017,12 +1160,19 @@ export function hydrateFromCloudPayload(payload: {
       )
     );
   }
-  if (Array.isArray(payload.reports)) writeJson(STORAGE_KEYS.REPORTS, payload.reports);
-  if (Array.isArray(payload.requests)) writeJson(STORAGE_KEYS.REQUESTS, payload.requests);
-  if (Array.isArray(payload.officialAnnouncements)) {
+  if (Array.isArray(payload.reports) && (isAuthoritative || payload.reports.length > 0)) {
+    writeJson(STORAGE_KEYS.REPORTS, payload.reports);
+  }
+  if (Array.isArray(payload.requests) && (isAuthoritative || payload.requests.length > 0)) {
+    writeJson(STORAGE_KEYS.REQUESTS, payload.requests);
+  }
+  if (
+    Array.isArray(payload.officialAnnouncements) &&
+    (isAuthoritative || payload.officialAnnouncements.length > 0)
+  ) {
     writeJson(STORAGE_KEYS.OFFICIAL_ANNOUNCEMENTS, payload.officialAnnouncements);
   }
-  if (Array.isArray(payload.notifications)) {
+  if (Array.isArray(payload.notifications) && (isAuthoritative || payload.notifications.length > 0)) {
     writeJson(
       STORAGE_KEYS.NOTIFICATIONS,
       payload.notifications.filter(
@@ -1032,7 +1182,9 @@ export function hydrateFromCloudPayload(payload: {
       )
     );
   }
-  if (Array.isArray(payload.sentinelaAlerts)) writeJson(STORAGE_KEYS.SENTINELA_ALERTS, payload.sentinelaAlerts);
+  if (Array.isArray(payload.sentinelaAlerts) && (isAuthoritative || payload.sentinelaAlerts.length > 0)) {
+    writeJson(STORAGE_KEYS.SENTINELA_ALERTS, payload.sentinelaAlerts);
+  }
 }
 
 export function upsertSyncedAccount(
@@ -2813,21 +2965,46 @@ export function addHighlight(input: {
     ...(input.music ? { music: input.music } : {}),
     items: builtItems,
   };
+  if (created.coverUrl && created.coverUrl.length >= 60_000) {
+    void savePostMediaToVault(`hlcover:${created.id}`, created.coverUrl);
+  }
+  for (const item of created.items) {
+    if (item.media?.dataUrl && item.media.dataUrl.length >= 60_000) {
+      void savePostMediaToVault(`hlmedia:${item.id}`, item.media.dataUrl);
+    }
+    if (item.media?.posterUrl && item.media.posterUrl.length >= 60_000) {
+      void savePostMediaToVault(`hlposter:${item.id}`, item.media.posterUrl);
+    }
+  }
   writeJson(STORAGE_KEYS.HIGHLIGHTS, [created, ...list]);
   void cloudAddHighlight(created);
   return created;
 }
 
 export function removeStoryFromHighlight(highlightId: string, storyId: string): ProfileHighlight[] {
-  const next = getHighlights()
+  const prev = getHighlights();
+  let updatedTarget: ProfileHighlight | null = null;
+  let removedAll = false;
+  const next = prev
     .map((hl) => {
       if (hl.id !== highlightId) return hl;
       const items = hl.items.filter((i) => i.id !== storyId);
       const coverUrl = items[0]?.media.posterUrl || items[0]?.media.dataUrl || hl.coverUrl;
-      return { ...hl, items, coverUrl };
+      const updated = { ...hl, items, coverUrl };
+      if (items.length === 0) {
+        removedAll = true;
+      } else {
+        updatedTarget = updated;
+      }
+      return updated;
     })
     .filter((hl) => hl.items.length > 0);
   writeJson(STORAGE_KEYS.HIGHLIGHTS, next);
+  if (removedAll) {
+    void cloudDeleteHighlight(highlightId);
+  } else if (updatedTarget) {
+    void cloudUpdateHighlight(updatedTarget);
+  }
   return next;
 }
 
@@ -3376,6 +3553,7 @@ export function publishOfficialAnnouncement(input: {
   const next = [created, ...list];
   writeJson(STORAGE_KEYS.OFFICIAL_ANNOUNCEMENTS, next);
   void cloudPublishAnnouncement({
+    id: created.id,
     title: created.title,
     body: created.body,
     tag: created.tag,
@@ -3409,26 +3587,33 @@ export function createCommunityRequest(input: {
   const next = [created, ...list];
   writeJson(STORAGE_KEYS.REQUESTS, next);
   void cloudCreateRequest({
+    id: created.id,
     title: created.title,
     category: created.category,
     note: created.note,
+    authorId: created.authorId,
+    authorHandle: created.authorHandle,
+    upvoterIds: created.upvoterIds,
   });
   return next;
 }
 
 export function toggleUpvoteRequest(requestId: string, userId: string): CommunityRequest[] {
+  let updatedUpvoters: string[] | undefined;
   const next = getCommunityRequests().map((r) => {
     if (r.id !== requestId) return r;
     const voted = r.upvoterIds.includes(userId);
+    const upvoterIds = voted
+      ? r.upvoterIds.filter((id) => id !== userId)
+      : [...r.upvoterIds, userId];
+    updatedUpvoters = upvoterIds;
     return {
       ...r,
-      upvoterIds: voted
-        ? r.upvoterIds.filter((id) => id !== userId)
-        : [...r.upvoterIds, userId],
+      upvoterIds,
     };
   });
   writeJson(STORAGE_KEYS.REQUESTS, next);
-  void cloudUpvoteRequest(requestId);
+  void cloudUpvoteRequest(requestId, updatedUpvoters);
   return next;
 }
 
@@ -3476,6 +3661,7 @@ export function addNotification(
     read: false,
   };
   writeJson(STORAGE_KEYS.NOTIFICATIONS, [created, ...list].slice(0, 60));
+  void cloudAddNotification(created);
 }
 
 export function markAllNotificationsRead(userId?: string): NotificationItem[] {
@@ -3619,7 +3805,7 @@ export function triggerSentinelaShutdown(input: {
       `CRITICAL_CSAM — Bloqueio de emergência IA Sentinela (Dossiê ${alert.id})`
     );
   }
-  void cloudSentinelaShutdown(input as unknown as Record<string, unknown>);
+  void cloudSentinelaShutdown(alert as unknown as Record<string, unknown>);
 
   return alert;
 }
