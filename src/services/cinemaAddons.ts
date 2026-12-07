@@ -9,6 +9,7 @@ export interface LocalAddonCatalogSpec {
   id: string;
   name?: string;
   supportsSearch?: boolean;
+  genres?: string[];
 }
 
 export const ADDON_PRESET_TAGS = [
@@ -712,20 +713,33 @@ export async function inspectAndBuildLocalAddon(rawUrlInput: string): Promise<{
                 type?: unknown;
                 id?: unknown;
                 name?: unknown;
-                extra?: Array<{ name?: unknown }>;
+                genres?: unknown[];
+                extra?: Array<{ name?: unknown; options?: unknown[] }>;
                 extraSupported?: unknown[];
               };
               if (typeof cObj.type !== 'string' || typeof cObj.id !== 'string') continue;
               const supportsSearch =
                 (Array.isArray(cObj.extra) && cObj.extra.some((e) => e?.name === 'search')) ||
                 (Array.isArray(cObj.extraSupported) && cObj.extraSupported.includes('search'));
+              const genreExtra = Array.isArray(cObj.extra)
+                ? cObj.extra.find((e) => e?.name === 'genre' && Array.isArray(e.options))
+                : undefined;
+              const rawGenres = [
+                ...(Array.isArray(cObj.genres) ? cObj.genres : []),
+                ...(Array.isArray(genreExtra?.options) ? genreExtra.options : []),
+              ]
+                .filter((g): g is string => typeof g === 'string' && g.trim().length > 0)
+                .map((g) => sanitizeSingleLineInput(g, 36))
+                .filter(Boolean);
+              const uniqueGenres = Array.from(new Set(rawGenres)).slice(0, 40);
               catalogs.push({
                 type: sanitizeSingleLineInput(cObj.type, 30),
                 id: sanitizeSingleLineInput(cObj.id, 60),
                 name: cObj.name ? sanitizeSingleLineInput(cObj.name, 50) : undefined,
                 supportsSearch,
+                genres: uniqueGenres.length > 0 ? uniqueGenres : undefined,
               });
-              if (catalogs.length >= 20) break;
+              if (catalogs.length >= 24) break;
             }
           }
 
@@ -841,15 +855,12 @@ export async function resolveExternalIdsForItem(item: CinemaCandidate): Promise<
       : /^tt\d{5,12}$/i.test(rawSrc)
         ? rawSrc
         : undefined;
-  const jwTmdbMatch = item.id.match(/^jw-t[ms](\d{1,12})$/i);
   let tmdbId =
     item.tmdbId && /^\d{1,12}$/.test(item.tmdbId)
       ? item.tmdbId
       : /^tmdb:(\d{1,12})$/i.test(rawSrc)
         ? rawSrc.slice(5)
-        : jwTmdbMatch
-          ? jwTmdbMatch[1]
-          : undefined;
+        : undefined;
   let anilistId =
     item.id.startsWith('al-')
       ? item.id.slice(3)
@@ -883,10 +894,13 @@ export async function resolveExternalIdsForItem(item: CinemaCandidate): Promise<
                 const json = (await res.json()) as {
                   metas?: Array<{ id?: string; imdb_id?: string; moviedb_id?: string | number; name?: string }>;
                 };
-                const norm = q.trim().toLowerCase();
-                const hit =
-                  (json.metas ?? []).find((m) => String(m.name || '').trim().toLowerCase() === norm) ||
-                  (json.metas ?? [])[0];
+                const norm = normalizeTextForMatch(q);
+                const hit = (json.metas ?? []).find((m) => {
+                  const rawName = String(m.name || '').trim();
+                  const candNorm = normalizeTextForMatch(rawName);
+                  const candNoYear = normalizeTextForMatch(rawName.replace(/\(\d{4}\)$/, ''));
+                  return Boolean(norm && (candNorm === norm || candNoYear === norm));
+                });
                 const candImdb = String(hit?.imdb_id || hit?.id || '').trim();
                 const candTmdb = hit?.moviedb_id ? String(hit.moviedb_id).trim() : '';
                 if (!imdbId && /^tt\d{5,12}$/i.test(candImdb)) imdbId = candImdb;
@@ -1627,7 +1641,12 @@ export async function queryAllLocalAddonsForItem(params: {
       const allowsPrefix = (prefix: string) =>
         isItemOwnerAddon ||
         prefixes.length === 0 ||
-        prefixes.some((p) => p === prefix || p.startsWith(prefix));
+        prefixes.some(
+          (p) =>
+            p === prefix ||
+            p.startsWith(prefix) ||
+            (prefix === 'tt' && (p === 'imdb' || p.startsWith('imdb')))
+        );
 
       const idLookups: Array<{ type: string; mediaId: string }> = [];
       const metaCandidates: Array<{ type: string; metaId: string }> = [];
@@ -1776,12 +1795,15 @@ export async function queryAllLocalAddonsForItem(params: {
                 const metas = (catJson.metas ?? []).slice(0, 100);
                 const targetNorm = normalizeTextForMatch(item.title);
                 const origNorm = item.originalTitle ? normalizeTextForMatch(item.originalTitle) : '';
-                const hit =
-                  metas.find((m) => {
-                    const nm = normalizeTextForMatch(String(m.name || ''));
-                    return nm === targetNorm || (origNorm && nm === origNorm);
-                  }) ||
-                  (searchableCatalog ? metas[0] : undefined);
+                const hit = metas.find((m) => {
+                  const rawName = String(m.name || '').trim();
+                  const nm = normalizeTextForMatch(rawName);
+                  const nmNoYear = normalizeTextForMatch(rawName.replace(/\(\d{4}\)$/, ''));
+                  return Boolean(
+                    (targetNorm && (nm === targetNorm || nmNoYear === targetNorm)) ||
+                      (origNorm && (nm === origNorm || nmNoYear === origNorm))
+                  );
+                });
 
                 if (hit?.id) {
                   const hitType = hit.type || matchingCatalog.type;
@@ -1963,26 +1985,188 @@ export async function queryAllLocalAddonsForItem(params: {
   };
 }
 
-export async function fetchUserAddonsCatalogPreview(
+export interface StremioCatalogSection {
+  id: string;
+  addonId: string;
+  addonName: string;
+  catalogId: string;
+  catalogType: string;
+  title: string;
+  category: CinemaCategory;
+  genres: string[];
+  supportsSearch: boolean;
+  items: CinemaCandidate[];
+}
+
+export interface StremioMetaEpisode {
+  id: string;
+  season: number;
+  episode: number;
+  title: string;
+  overview?: string;
+  thumbnail?: string;
+}
+
+export interface StremioItemMetaDetails {
+  imdbId?: string;
+  tmdbId?: string;
+  description?: string;
+  backdropUrl?: string;
+  coverImageUrl?: string;
+  trailerYoutubeId?: string;
+  genres?: string[];
+  cast?: string[];
+  runtime?: string;
+  imdbRating?: string;
+  episodes: StremioMetaEpisode[];
+}
+
+interface RawStremioMetaItem {
+  id?: string;
+  type?: string;
+  imdb_id?: string;
+  moviedb_id?: string | number;
+  name?: string;
+  poster?: string;
+  background?: string;
+  description?: string;
+  genres?: string[];
+  releaseInfo?: string;
+  year?: string | number;
+  language?: string;
+  streams?: Array<Record<string, unknown>>;
+}
+
+function mapRawStremioMetaToCandidate(
+  addon: LocalAddonEntry,
+  cat: LocalAddonCatalogSpec,
+  m: RawStremioMetaItem,
+  addonIsPtBr: boolean
+): CinemaCandidate | null {
+  const title = sanitizeSingleLineInput(m.name || '', 90);
+  const rawId = typeof m.id === 'string' ? m.id.trim() : '';
+  if (!title || !rawId) return null;
+
+  const effectiveCatType = typeof m.type === 'string' && m.type.trim() ? m.type.trim() : cat.type;
+  const itemId = `strem-${addon.id}-${effectiveCatType}::${rawId}`;
+  const validImdb =
+    typeof m.imdb_id === 'string' && /^tt\d{5,12}$/i.test(m.imdb_id)
+      ? m.imdb_id
+      : /^tt\d{5,12}$/i.test(rawId)
+        ? rawId
+        : undefined;
+  const validTmdb =
+    m.moviedb_id && /^\d{1,12}$/.test(String(m.moviedb_id))
+      ? String(m.moviedb_id)
+      : /^tmdb:(\d{1,12})$/i.test(rawId)
+        ? rawId.slice(5)
+        : undefined;
+  const poster = sanitizeStrictHttpsStreamUrl(m.poster) || undefined;
+  const backdrop = sanitizeStrictHttpsStreamUrl(m.background) || poster;
+  const catHintBlob = `${cat.name || ''} ${cat.id} ${effectiveCatType}`;
+  const catTypeLower = effectiveCatType.toLowerCase();
+  const genreStrings = Array.isArray(m.genres)
+    ? m.genres.filter((g): g is string => typeof g === 'string' && g.trim().length > 0)
+    : [];
+  const mappedCategory: CinemaCategory =
+    catTypeLower === 'anime' || /anime/i.test(`${catHintBlob} ${genreStrings.join(' ')}`)
+      ? 'Anime'
+      : catTypeLower === 'series'
+        ? 'Série'
+        : catTypeLower === 'tv' || catTypeLower === 'channel'
+          ? 'Ao Vivo'
+          : 'Filme';
+  const yr = String(m.releaseInfo || m.year || '').match(/\d{4}/)?.[0];
+  const isDub =
+    addonIsPtBr ||
+    detectPtBrCue(
+      `${title} ${m.description || ''} ${m.language || ''} ${catHintBlob} ${genreStrings.join(' ')}`
+    );
+  const combinedGenre =
+    genreStrings.slice(0, 3).join(' · ') ||
+    (cat.name ? sanitizeSingleLineInput(cat.name, 28) : mappedCategory);
+
+  const embeddedCatalogStreams = Array.isArray(m.streams)
+    ? parseStremioStreamsResponse(addon, { streams: m.streams }).streams
+    : [];
+  const embeddedDirectUrl = embeddedCatalogStreams.find((s) => Boolean(s.url))?.url;
+  const embeddedYtId = embeddedCatalogStreams.find((s) => Boolean(s.ytId))?.ytId || '';
+
+  return {
+    id: itemId,
+    sourceAddonId: addon.id,
+    sourceAddonName: addon.name,
+    sourceCatalogType: effectiveCatType,
+    sourceRawId: rawId,
+    title,
+    imdbId: validImdb,
+    tmdbId: validTmdb,
+    category: mappedCategory,
+    releaseYear: Number(yr) || 2025,
+    genre: combinedGenre,
+    synopsisPtBr: sanitizeSingleLineInput(
+      m.description || `${cat.name || mappedCategory} · ${addon.name}`,
+      240
+    ),
+    trailerYoutubeId: embeddedYtId,
+    directVideoUrl: embeddedDirectUrl,
+    isFullStream: true,
+    coverImageUrl: poster,
+    backdropUrl: backdrop,
+    dubbedPtBr: isDub,
+    languageLabel: isDub ? `Dublado PT-BR · ${addon.name}` : addon.name,
+    aiScore: 88,
+    aiVerdictPtBr: `Disponível via ${addon.name}.`,
+    posterSpec: {
+      primaryColor: '#0F172A',
+      secondaryColor: '#050507',
+      accentColor: '#00D18F',
+      motif: mappedCategory === 'Anime' ? 'mecha' : mappedCategory === 'Série' ? 'noir' : 'cyber',
+      taglinePtBr: addon.name,
+      badgeLabelPtBr: isDub ? 'Dublado PT-BR' : mappedCategory,
+    },
+    voterIds: [],
+    votesCount: 0,
+  };
+}
+
+function mapCatalogTypeToCinemaCategory(catType: string, hint = ''): CinemaCategory {
+  const low = catType.toLowerCase();
+  if (low === 'anime' || /\banime\b/i.test(hint)) return 'Anime';
+  if (low === 'series') return 'Série';
+  if (low === 'tv' || low === 'channel') return 'Ao Vivo';
+  return 'Filme';
+}
+
+export async function fetchStremioBoardCatalogs(
   addons: LocalAddonEntry[]
-): Promise<CinemaCandidate[]> {
-  if (addons.length === 0) return [];
-  const items: CinemaCandidate[] = [];
-  const seenIds = new Set<string>();
+): Promise<{
+  sections: StremioCatalogSection[];
+  allItems: CinemaCandidate[];
+  genres: string[];
+}> {
+  if (addons.length === 0) {
+    return { sections: [], allItems: [], genres: [] };
+  }
+
+  const sections: StremioCatalogSection[] = [];
+  const allItems: CinemaCandidate[] = [];
+  const seenGlobalIds = new Set<string>();
+  const genreSet = new Set<string>();
 
   await Promise.allSettled(
-    addons.slice(0, 8).map(async (addon) => {
+    addons.slice(0, 12).map(async (addon) => {
       const addonIsPtBr =
         Boolean(addon.tags?.includes('Dublado PT-BR')) ||
         detectPtBrCue(`${addon.name} ${addon.description || ''} ${addon.manifestUrl}`);
 
       if (addon.kind === 'm3u' || addon.kind === 'json') {
         const entries = await loadOrFetchPlaylistEntries(addon);
-        for (const entry of entries.slice(0, 120)) {
+        const byGroup = new Map<string, CinemaCandidate[]>();
+        for (const entry of entries.slice(0, 240)) {
           const itemId = `addon-${addon.id}-${entry.id}`;
-          if (seenIds.has(itemId)) continue;
-          seenIds.add(itemId);
-          const groupLower = (entry.group || '').toLowerCase();
+          const groupName = sanitizeSingleLineInput(entry.group || addon.name, 42) || addon.name;
+          const groupLower = groupName.toLowerCase();
           const cat: CinemaCategory =
             /anime|otaku/.test(groupLower)
               ? 'Anime'
@@ -1991,44 +2175,77 @@ export async function fetchUserAddonsCatalogPreview(
                 : /s[eé]rie|series/.test(groupLower)
                   ? 'Série'
                   : 'Ao Vivo';
-          const isDub = addonIsPtBr || detectPtBrCue(`${entry.title} ${entry.group || ''}`);
+          const isDub = addonIsPtBr || detectPtBrCue(`${entry.title} ${groupName}`);
+          if (entry.group) genreSet.add(groupName);
 
-          items.push({
+          const cand: CinemaCandidate = {
             id: itemId,
             sourceAddonId: addon.id,
             sourceAddonName: addon.name,
             title: entry.title,
             category: cat,
             releaseYear: 2026,
-            genre: entry.group || addon.name,
-            synopsisPtBr: `Fonte configurada localmente via ${addon.name}.`,
+            genre: groupName,
+            synopsisPtBr: `Stream via ${addon.name}`,
             trailerYoutubeId: '',
             directVideoUrl: entry.url,
             isFullStream: true,
-            isLiveChannel: false,
+            isLiveChannel: cat === 'Ao Vivo',
             coverImageUrl: entry.logo,
             backdropUrl: entry.logo,
             dubbedPtBr: isDub,
             languageLabel: isDub ? `Dublado PT-BR · ${addon.name}` : addon.name,
             aiScore: 90,
-            aiVerdictPtBr: 'Addon local configurado neste dispositivo.',
+            aiVerdictPtBr: addon.name,
             posterSpec: {
               primaryColor: '#0F172A',
               secondaryColor: '#050507',
               accentColor: '#00D18F',
               motif: cat === 'Anime' ? 'mecha' : 'cyber',
               taglinePtBr: addon.name,
-              badgeLabelPtBr: isDub ? 'Dublado PT-BR' : 'Addon Local',
+              badgeLabelPtBr: isDub ? 'Dublado PT-BR' : cat,
             },
             voterIds: [],
             votesCount: 0,
+          };
+
+          const arr = byGroup.get(groupName) || [];
+          arr.push(cand);
+          byGroup.set(groupName, arr);
+
+          if (!seenGlobalIds.has(itemId)) {
+            seenGlobalIds.add(itemId);
+            allItems.push(cand);
+          }
+        }
+
+        let secIdx = 0;
+        for (const [groupName, groupItems] of byGroup.entries()) {
+          if (secIdx >= 8) break;
+          secIdx += 1;
+          sections.push({
+            id: `sec-${addon.id}-${secIdx}`,
+            addonId: addon.id,
+            addonName: addon.name,
+            catalogId: groupName,
+            catalogType: groupItems[0]?.category || 'Ao Vivo',
+            title: groupName === addon.name ? addon.name : `${groupName} · ${addon.name}`,
+            category: groupItems[0]?.category || 'Ao Vivo',
+            genres: [groupName],
+            supportsSearch: true,
+            items: groupItems.slice(0, 30),
           });
         }
         return;
       }
 
-      // Fetch up to 6 catalogs per Stremio addon (Filmes, Séries, Animes, Ação, Dublados, etc.)
-      const targetCatalogs = addon.catalogs.slice(0, 6);
+      const targetCatalogs = addon.catalogs.slice(0, 10);
+      for (const cat of targetCatalogs) {
+        for (const g of cat.genres || []) {
+          genreSet.add(g);
+        }
+      }
+
       await Promise.allSettled(
         targetCatalogs.map(async (cat) => {
           const catUrl = buildStremioEndpointUrl(
@@ -2037,116 +2254,50 @@ export async function fetchUserAddonsCatalogPreview(
           );
           if (!catUrl) return;
           try {
-            const res = await fetch(catUrl, { signal: AbortSignal.timeout(6000) });
+            const res = await fetch(catUrl, { signal: AbortSignal.timeout(6500) });
             if (!res.ok) return;
-            const json = (await res.json()) as {
-              metas?: Array<{
-                id?: string;
-                type?: string;
-                imdb_id?: string;
-                moviedb_id?: string | number;
-                name?: string;
-                poster?: string;
-                background?: string;
-                description?: string;
-                genres?: string[];
-                releaseInfo?: string;
-                language?: string;
-                streams?: Array<Record<string, unknown>>;
-              }>;
-            };
-            const catHintBlob = `${cat.name || ''} ${cat.id} ${cat.type}`;
-            for (const m of (json.metas ?? []).slice(0, 32)) {
-              const title = sanitizeSingleLineInput(m.name || '', 90);
-              const rawId = typeof m.id === 'string' ? m.id.trim() : '';
-              if (!title || !rawId) continue;
-              const effectiveCatType = (typeof m.type === 'string' && m.type.trim()) ? m.type.trim() : cat.type;
-              const itemId = `strem-${addon.id}-${effectiveCatType}::${rawId}`;
-              if (seenIds.has(itemId)) continue;
-              seenIds.add(itemId);
+            const json = (await res.json()) as { metas?: RawStremioMetaItem[] };
+            const secItems: CinemaCandidate[] = [];
+            const secSeen = new Set<string>();
+            for (const m of (json.metas ?? []).slice(0, 36)) {
+              const cand = mapRawStremioMetaToCandidate(addon, cat, m, addonIsPtBr);
+              if (!cand || secSeen.has(cand.id)) continue;
+              secSeen.add(cand.id);
+              secItems.push(cand);
+              if (!seenGlobalIds.has(cand.id)) {
+                seenGlobalIds.add(cand.id);
+                allItems.push(cand);
+              }
+              if (Array.isArray(m.genres)) {
+                for (const g of m.genres) {
+                  if (typeof g === 'string' && g.trim()) {
+                    genreSet.add(sanitizeSingleLineInput(g, 36));
+                  }
+                }
+              }
+            }
 
-              const validImdb =
-                typeof m.imdb_id === 'string' && /^tt\d{5,12}$/i.test(m.imdb_id)
-                  ? m.imdb_id
-                  : /^tt\d{5,12}$/i.test(rawId)
-                    ? rawId
-                    : undefined;
-              const validTmdb =
-                m.moviedb_id && /^\d{1,12}$/.test(String(m.moviedb_id))
-                  ? String(m.moviedb_id)
-                  : /^tmdb:(\d{1,12})$/i.test(rawId)
-                    ? rawId.slice(5)
-                    : undefined;
-              const poster = sanitizeStrictHttpsStreamUrl(m.poster) || undefined;
-              const backdrop = sanitizeStrictHttpsStreamUrl(m.background) || poster;
-              const catTypeLower = effectiveCatType.toLowerCase();
-              const genreStrings = Array.isArray(m.genres)
-                ? m.genres.filter((g): g is string => typeof g === 'string' && g.trim().length > 0)
-                : [];
-              const mappedCategory: CinemaCategory =
-                catTypeLower === 'anime' || /anime/i.test(`${catHintBlob} ${genreStrings.join(' ')}`)
-                  ? 'Anime'
-                  : catTypeLower === 'series'
-                    ? 'Série'
-                    : catTypeLower === 'tv' || catTypeLower === 'channel'
-                      ? 'Ao Vivo'
-                      : 'Filme';
-              const yr = String(m.releaseInfo || '').match(/\d{4}/)?.[0];
-              const isDub =
-                addonIsPtBr ||
-                detectPtBrCue(
-                  `${title} ${m.description || ''} ${m.language || ''} ${catHintBlob} ${genreStrings.join(' ')}`
-                );
-              const combinedGenre =
-                [
-                  ...genreStrings.slice(0, 3),
-                  ...(cat.name ? [sanitizeSingleLineInput(cat.name, 28)] : []),
-                ]
-                  .filter((g, i, arr) => g && arr.indexOf(g) === i)
-                  .join(' · ') || mappedCategory;
-
-              // Extract optional embedded stream directly on catalog meta if provided
-              const embeddedCatalogStreams = Array.isArray(m.streams)
-                ? parseStremioStreamsResponse(addon, { streams: m.streams }).streams
-                : [];
-              const embeddedDirectUrl = embeddedCatalogStreams.find((s) => Boolean(s.url))?.url;
-              const embeddedYtId = embeddedCatalogStreams.find((s) => Boolean(s.ytId))?.ytId || '';
-
-              items.push({
-                id: itemId,
-                sourceAddonId: addon.id,
-                sourceAddonName: addon.name,
-                sourceCatalogType: effectiveCatType,
-                sourceRawId: rawId,
-                title,
-                imdbId: validImdb,
-                tmdbId: validTmdb,
-                category: mappedCategory,
-                releaseYear: Number(yr) || 2025,
-                genre: combinedGenre,
-                synopsisPtBr: sanitizeSingleLineInput(
-                  m.description || `Catálogo ${cat.name || mappedCategory} do addon ${addon.name}.`,
-                  240
-                ),
-                trailerYoutubeId: embeddedYtId,
-                directVideoUrl: embeddedDirectUrl,
-                isFullStream: true,
-                coverImageUrl: poster,
-                backdropUrl: backdrop,
-                dubbedPtBr: isDub,
-                languageLabel: isDub ? `Dublado PT-BR · ${addon.name}` : addon.name,
-                aiScore: 88,
-                aiVerdictPtBr: `Disponível via ${addon.name}.`,
-                posterSpec: {
-                  primaryColor: '#0F172A',
-                  secondaryColor: '#050507',
-                  accentColor: '#00D18F',
-                  motif: mappedCategory === 'Anime' ? 'mecha' : mappedCategory === 'Série' ? 'noir' : 'cyber',
-                  taglinePtBr: addon.name,
-                  badgeLabelPtBr: isDub ? 'Dublado PT-BR' : 'Addon Local',
-                },
-                voterIds: [],
-                votesCount: 0,
+            if (secItems.length > 0) {
+              const catLabel = cat.name
+                ? sanitizeSingleLineInput(cat.name, 45)
+                : cat.type === 'series'
+                  ? 'Séries'
+                  : cat.type === 'anime'
+                    ? 'Animes'
+                    : cat.type === 'tv' || cat.type === 'channel'
+                      ? 'Canais ao Vivo'
+                      : 'Filmes';
+              sections.push({
+                id: `sec-${addon.id}-${cat.type}-${cat.id}`,
+                addonId: addon.id,
+                addonName: addon.name,
+                catalogId: cat.id,
+                catalogType: cat.type,
+                title: `${catLabel} · ${addon.name}`,
+                category: mapCatalogTypeToCinemaCategory(cat.type, `${cat.name || ''} ${cat.id}`),
+                genres: cat.genres || [],
+                supportsSearch: Boolean(cat.supportsSearch),
+                items: secItems,
               });
             }
           } catch {
@@ -2157,5 +2308,193 @@ export async function fetchUserAddonsCatalogPreview(
     })
   );
 
-  return items;
+  return {
+    sections,
+    allItems,
+    genres: Array.from(genreSet)
+      .filter(Boolean)
+      .sort((a, b) => a.localeCompare(b, 'pt-BR'))
+      .slice(0, 48),
+  };
+}
+
+export async function fetchAddonCatalogGenreOrSearch(
+  addons: LocalAddonEntry[],
+  params: {
+    query?: string;
+    genre?: string;
+    category?: 'all' | CinemaCategory;
+  }
+): Promise<CinemaCandidate[]> {
+  const q = (params.query || '').trim();
+  const genre = params.genre && params.genre !== 'Todos' ? params.genre.trim() : '';
+  if (!q && !genre) return [];
+
+  const results: CinemaCandidate[] = [];
+  const seen = new Set<string>();
+
+  await Promise.allSettled(
+    addons.slice(0, 12).map(async (addon) => {
+      if (addon.kind !== 'stremio') return;
+      const addonIsPtBr =
+        Boolean(addon.tags?.includes('Dublado PT-BR')) ||
+        detectPtBrCue(`${addon.name} ${addon.description || ''} ${addon.manifestUrl}`);
+
+      const candidateCatalogs = addon.catalogs.filter((c) => {
+        if (params.category && params.category !== 'all') {
+          const mapped = mapCatalogTypeToCinemaCategory(c.type, `${c.name || ''} ${c.id}`);
+          if (mapped !== params.category) return false;
+        }
+        if (q) return Boolean(c.supportsSearch);
+        if (genre) {
+          return Array.isArray(c.genres) && c.genres.some((g) => g.toLowerCase() === genre.toLowerCase());
+        }
+        return false;
+      });
+
+      await Promise.allSettled(
+        candidateCatalogs.slice(0, 4).map(async (cat) => {
+          const extraSegment = q
+            ? `search=${encodeURIComponent(q)}`
+            : `genre=${encodeURIComponent(genre)}`;
+          const url = buildStremioEndpointUrl(
+            addon.manifestUrl,
+            `/catalog/${encodeStremioSegment(cat.type)}/${encodeStremioSegment(cat.id)}/${extraSegment}.json`
+          );
+          if (!url) return;
+          try {
+            const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
+            if (!res.ok) return;
+            const json = (await res.json()) as { metas?: RawStremioMetaItem[] };
+            for (const m of (json.metas ?? []).slice(0, 30)) {
+              const cand = mapRawStremioMetaToCandidate(addon, cat, m, addonIsPtBr);
+              if (!cand || seen.has(cand.id)) continue;
+              seen.add(cand.id);
+              results.push(cand);
+            }
+          } catch {
+            // ignore search/genre error
+          }
+        })
+      );
+    })
+  );
+
+  return results;
+}
+
+export async function fetchStremioItemMeta(
+  addons: LocalAddonEntry[],
+  item: CinemaCandidate
+): Promise<StremioItemMetaDetails | null> {
+  if (item.category === 'Ao Vivo') return null;
+  const ownerAddon = item.sourceAddonId
+    ? addons.find((a) => a.id === item.sourceAddonId && a.kind === 'stremio' && a.hasMetaResource !== false)
+    : undefined;
+  const metaType =
+    item.sourceCatalogType ||
+    (item.category === 'Filme' ? 'movie' : item.category === 'Anime' ? 'series' : 'series');
+  const rawId = item.sourceRawId || item.imdbId || (item.tmdbId ? `tmdb:${item.tmdbId}` : '');
+
+  const endpoints: string[] = [];
+  if (ownerAddon && rawId) {
+    const u = buildStremioEndpointUrl(
+      ownerAddon.manifestUrl,
+      `/meta/${encodeStremioSegment(metaType)}/${encodeStremioSegment(rawId)}.json`
+    );
+    if (u) endpoints.push(u);
+  }
+  if (item.imdbId && /^tt\d{5,12}$/i.test(item.imdbId)) {
+    const cmType = item.category === 'Filme' ? 'movie' : 'series';
+    endpoints.push(`https://v3-cinemeta.strem.io/meta/${cmType}/${encodeURIComponent(item.imdbId)}.json`);
+  }
+
+  for (const url of endpoints) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
+      if (!res.ok) continue;
+      const json = (await res.json()) as {
+        meta?: {
+          imdb_id?: string;
+          moviedb_id?: string | number;
+          description?: string;
+          background?: string;
+          poster?: string;
+          genres?: string[];
+          cast?: string[];
+          runtime?: string;
+          imdbRating?: string;
+          trailers?: Array<{ source?: string; type?: string }>;
+          videos?: Array<{
+            id?: string;
+            title?: string;
+            name?: string;
+            season?: number | string;
+            episode?: number | string;
+            number?: number | string;
+            overview?: string;
+            thumbnail?: string;
+          }>;
+        };
+      };
+      const meta = json.meta;
+      if (!meta) continue;
+
+      const episodes: StremioMetaEpisode[] = [];
+      if (Array.isArray(meta.videos)) {
+        for (const v of meta.videos) {
+          const epNum = Number(v.episode ?? v.number);
+          const sNum = Number(v.season ?? 1);
+          if (!Number.isFinite(epNum) || epNum <= 0) continue;
+          episodes.push({
+            id: String(v.id || `${sNum}:${epNum}`),
+            season: Number.isFinite(sNum) && sNum >= 0 ? sNum : 1,
+            episode: epNum,
+            title: sanitizeSingleLineInput(v.title || v.name || `Episódio ${epNum}`, 90),
+            overview: v.overview ? sanitizeSingleLineInput(v.overview, 200) : undefined,
+            thumbnail: sanitizeStrictHttpsStreamUrl(v.thumbnail) || undefined,
+          });
+        }
+      }
+
+      const firstYt = Array.isArray(meta.trailers)
+        ? meta.trailers.find((t) => t?.source && /^[A-Za-z0-9_-]{6,20}$/.test(t.source))?.source
+        : undefined;
+
+      return {
+        imdbId:
+          meta.imdb_id && /^tt\d{5,12}$/i.test(meta.imdb_id)
+            ? meta.imdb_id
+            : undefined,
+        tmdbId:
+          meta.moviedb_id && /^\d{1,12}$/.test(String(meta.moviedb_id))
+            ? String(meta.moviedb_id)
+            : undefined,
+        description: meta.description ? sanitizeSingleLineInput(meta.description, 420) : undefined,
+        backdropUrl: sanitizeStrictHttpsStreamUrl(meta.background) || undefined,
+        coverImageUrl: sanitizeStrictHttpsStreamUrl(meta.poster) || undefined,
+        trailerYoutubeId: firstYt,
+        genres: Array.isArray(meta.genres)
+          ? meta.genres.filter((g): g is string => typeof g === 'string').slice(0, 6)
+          : undefined,
+        cast: Array.isArray(meta.cast)
+          ? meta.cast.filter((c): c is string => typeof c === 'string').slice(0, 6)
+          : undefined,
+        runtime: meta.runtime ? sanitizeSingleLineInput(meta.runtime, 30) : undefined,
+        imdbRating: meta.imdbRating ? sanitizeSingleLineInput(meta.imdbRating, 10) : undefined,
+        episodes,
+      };
+    } catch {
+      // try next endpoint
+    }
+  }
+
+  return null;
+}
+
+export async function fetchUserAddonsCatalogPreview(
+  addons: LocalAddonEntry[]
+): Promise<CinemaCandidate[]> {
+  const board = await fetchStremioBoardCatalogs(addons);
+  return board.allItems;
 }

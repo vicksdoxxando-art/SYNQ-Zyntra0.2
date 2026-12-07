@@ -441,7 +441,7 @@ async function fetchJustWatchBrazilCatalog(options) {
     } else if (options.category === "S\xE9rie") {
       filter.objectTypes = ["SHOW"];
     } else if (options.category === "Anime") {
-      filter.objectTypes = ["MOVIE", "SHOW"];
+      filter.objectTypes = ["SHOW"];
       filter.genres = ["ani"];
     } else {
       filter.objectTypes = ["MOVIE", "SHOW"];
@@ -467,6 +467,7 @@ async function fetchJustWatchBrazilCatalog(options) {
                   backdrops { backdropUrl }
                   genres { shortName translation(language: $language) }
                   scoring { imdbScore }
+                  externalIds { imdbId tmdbId }
                   clips(providers: [YOUTUBE]) { externalId name }
                 }
                 offers(country: $country, platform: WEB) {
@@ -501,8 +502,7 @@ async function fetchJustWatchBrazilCatalog(options) {
       const title = String(content?.title || "").trim();
       if (!node?.id || !title) continue;
       const genreObjs = Array.isArray(content?.genres) ? content.genres : [];
-      const isAnimation = genreObjs.some((g) => g.shortName === "ani");
-      const category = options.category === "Anime" ? "Anime" : isAnimation && node.objectType === "SHOW" ? "Anime" : node.objectType === "SHOW" ? "S\xE9rie" : "Filme";
+      const category = options.category === "Anime" ? "Anime" : node.objectType === "SHOW" ? "S\xE9rie" : "Filme";
       const bestClip = pickBestPtBrClip(content?.clips);
       const cover = buildJustWatchPosterUrl(content?.posterUrl, "s592") || (bestClip.youtubeId ? `https://i.ytimg.com/vi/${bestClip.youtubeId}/hqdefault.jpg` : void 0);
       const backdrop = buildJustWatchPosterUrl(content?.backdrops?.[0]?.backdropUrl, "s1440") || (bestClip.youtubeId ? `https://i.ytimg.com/vi/${bestClip.youtubeId}/maxresdefault.jpg` : cover);
@@ -510,10 +510,16 @@ async function fetchJustWatchBrazilCatalog(options) {
       const genreText = genreObjs.map((g) => g.translation || "").filter(Boolean).slice(0, 2).join(" \xB7 ") || category;
       const rawImdb = Number(content?.scoring?.imdbScore || 0);
       const aiScore = rawImdb > 0 ? clamp(Math.round(rawImdb * 10), 65, 98) : 86;
+      const extImdb = String(content?.externalIds?.imdbId || "").trim();
+      const validImdbId = /^tt\d{5,12}$/i.test(extImdb) ? extImdb : void 0;
+      const extTmdb = content?.externalIds?.tmdbId != null ? String(content.externalIds.tmdbId).trim() : "";
+      const validTmdbId = /^\d{1,12}$/.test(extTmdb) ? extTmdb : void 0;
       items.push({
         id: `jw-${node.id}`,
         title,
         originalTitle: content?.originalTitle && content.originalTitle !== title ? content.originalTitle : void 0,
+        imdbId: validImdbId,
+        tmdbId: validTmdbId,
         category,
         releaseYear: clamp(Number(content?.originalReleaseYear) || 2025, 1960, 2028),
         genre: genreText.slice(0, 46),
@@ -638,8 +644,11 @@ async function resolveImdbIdForTitle(title, category = "Filme") {
       return null;
     }
     const json = await res.json();
-    const normTarget = cleanTitle.toLowerCase();
-    const hit = (json.metas ?? []).find((m) => String(m.name || "").trim().toLowerCase() === normTarget) || (json.metas ?? [])[0];
+    const normTarget = normalizeForStrictMatch(cleanTitle);
+    const hit = (json.metas ?? []).find((m) => {
+      const cand = normalizeForStrictMatch(String(m.name || ""));
+      return Boolean(cand && normTarget && cand === normTarget);
+    });
     const candidateId = String(hit?.imdb_id || hit?.id || "").trim();
     const validId = /^tt\d{5,}$/i.test(candidateId) ? candidateId : null;
     imdbLookupCache.set(cacheKey, { imdbId: validId, expiresAt: Date.now() + 6 * 60 * 60 * 1e3 });
@@ -1716,22 +1725,10 @@ async function fetchCinemaCatalog(options) {
     };
   }
   if (category === "Anime") {
-    const [anilist, jwAnime] = await Promise.all([
-      fetchAnilistCatalogPage({ query, page, perPage: 16 }),
-      page === 1 ? fetchJustWatchBrazilCatalog({ query, category: "Anime", first: 12 }) : Promise.resolve({ items: [], totalCount: 0, hasNextPage: false })
-    ]);
-    const combined = [];
-    const seen2 = /* @__PURE__ */ new Set();
-    for (const item of [...jwAnime.items, ...anilist.items]) {
-      const k = item.title.toLowerCase();
-      if (seen2.has(k)) continue;
-      seen2.add(k);
-      if (dubbedOnly && !item.dubbedPtBr && !item.trailerYoutubeId) continue;
-      combined.push(item);
-    }
+    const anilist = await fetchAnilistCatalogPage({ query, page, perPage: 20 });
     return {
-      items: combined,
-      totalCount: (anilist.totalCount || 2e4) + (jwAnime.totalCount || 0),
+      items: anilist.items,
+      totalCount: anilist.totalCount || 2e4,
       hasNextPage: anilist.hasNextPage,
       page
     };
@@ -1784,18 +1781,25 @@ async function resolveCinemaTrailerLive(options) {
     const jwLookup = await fetchJustWatchBrazilCatalog({
       query: title,
       category,
-      first: 3
+      first: 5
     }).catch(() => ({ items: [] }));
     const normTarget = normalizeForStrictMatch(title);
-    jwHit = jwLookup.items.find((it) => normalizeForStrictMatch(it.title) === normTarget) || jwLookup.items[0];
+    const normOrig = effectiveOriginalTitle ? normalizeForStrictMatch(effectiveOriginalTitle) : "";
+    jwHit = jwLookup.items.find((it) => {
+      const itTitle = normalizeForStrictMatch(it.title);
+      const itOrig = it.originalTitle ? normalizeForStrictMatch(it.originalTitle) : "";
+      return normTarget && (itTitle === normTarget || itOrig === normTarget) || normOrig && (itTitle === normOrig || itOrig === normOrig);
+    });
     if (!effectiveOriginalTitle && jwHit?.originalTitle) {
       effectiveOriginalTitle = jwHit.originalTitle;
     }
   }
-  const imdbPromise = options.existingImdbId ? Promise.resolve(options.existingImdbId) : resolveImdbIdForTitle(effectiveOriginalTitle || title, category).then(
+  const seedImdb = options.existingImdbId || jwHit?.imdbId;
+  const seedTmdb = (options.existingTmdbId && /^\d{1,12}$/.test(options.existingTmdbId) ? options.existingTmdbId : void 0) || jwHit?.tmdbId;
+  const imdbPromise = seedImdb ? Promise.resolve(seedImdb) : resolveImdbIdForTitle(effectiveOriginalTitle || title, category).then(
     (hit) => hit || (effectiveOriginalTitle ? resolveImdbIdForTitle(title, category) : null)
   );
-  const tmdbPromise = options.existingTmdbId && /^\d{1,12}$/.test(options.existingTmdbId) ? Promise.resolve(options.existingTmdbId) : imdbPromise.then((id) => id ? resolveTmdbIdForImdb(id, category) : null);
+  const tmdbPromise = seedTmdb ? Promise.resolve(seedTmdb) : imdbPromise.then((id) => id ? resolveTmdbIdForImdb(id, category) : null);
   const [existingMeta, imdbId, tmdbId] = await Promise.all([
     existing ? fetchYoutubeOembedMeta(existing) : Promise.resolve({ ok: false }),
     imdbPromise,
@@ -1926,9 +1930,12 @@ async function healCinemaStateIfNeeded(state) {
       const jwLookup = await fetchJustWatchBrazilCatalog({
         query: next.title,
         category: next.category,
-        first: 3
+        first: 5
       });
-      const hit = jwLookup.items[0];
+      const normHeal = normalizeForStrictMatch(next.title);
+      const hit = jwLookup.items.find(
+        (it) => normalizeForStrictMatch(it.title) === normHeal || (it.originalTitle ? normalizeForStrictMatch(it.originalTitle) === normHeal : false)
+      );
       if (hit) {
         if (hit.coverImageUrl && (!next.coverImageUrl || next.coverImageUrl.includes("ytimg.com"))) {
           next.coverImageUrl = hit.coverImageUrl;
