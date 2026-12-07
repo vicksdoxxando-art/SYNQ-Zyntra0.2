@@ -56,6 +56,7 @@ import {
   type DevicePermissionState,
 } from '@/utils/deviceNotifications';
 import { formatDuration, timeAgo } from '@/utils/format';
+import { sanitizeRenderText, sanitizeSingleLineInput, sanitizeTextInput } from '@/utils/sanitize';
 import stickerOk from '@/assets/images/synq_sticker_ok_1796321639441.jpg';
 import stickerLaugh from '@/assets/images/synq_sticker_laugh_1796321640093.jpg';
 import stickerLove from '@/assets/images/synq_sticker_love_1796321639643.jpg';
@@ -361,13 +362,14 @@ export function ChatView({
 
   const saveMyNote = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!noteText.trim() && !noteMusic) return;
+    const cleanNote = sanitizeSingleLineInput(noteText, 80);
+    if (!cleanNote && !noteMusic) return;
     upsertChatNote({
       userId: user.id,
       handle: user.handle,
       name: user.name,
       avatar: user.avatar,
-      text: noteText.trim(),
+      text: cleanNote,
       music: noteMusic,
       updatedAt: Date.now(),
     });
@@ -381,8 +383,9 @@ export function ChatView({
   };
 
   const submitText = () => {
-    if (!activeThread || !draft.trim() || activeThread.blocked) return;
-    onSendMessage(activeThread.id, draft.trim());
+    const cleanDraft = sanitizeTextInput(draft, 4000);
+    if (!activeThread || !cleanDraft.trim() || activeThread.blocked) return;
+    onSendMessage(activeThread.id, cleanDraft);
     setDraft('');
     setPickerOpen(false);
   };
@@ -903,15 +906,15 @@ export function ChatView({
                       }`}
                     >
                       {msg.media && (
-                        <div className="mb-1.5 overflow-hidden rounded-xl bg-black">
+                        <div className="mb-1.5 flex items-center justify-center overflow-hidden rounded-xl bg-black">
                           {msg.media.kind === 'video' ? (
-                            <video src={msg.media.dataUrl} controls playsInline className="max-h-56 w-full object-contain" />
+                            <video src={msg.media.dataUrl} controls playsInline className="block max-h-72 max-w-full h-auto w-auto object-contain" />
                           ) : (
-                            <img src={msg.media.dataUrl} alt="Anexo de mídia" referrerPolicy="no-referrer" className="max-h-56 w-full object-cover" />
+                            <img src={msg.media.dataUrl} alt="Anexo de mídia" referrerPolicy="no-referrer" className="block max-h-72 max-w-full h-auto w-auto object-contain" />
                           )}
                         </div>
                       )}
-                      {msg.text && <p className="break-words">{msg.text}</p>}
+                      {msg.text && <p className="break-words">{sanitizeRenderText(msg.text)}</p>}
                     </div>
                   )}
                   <div className="mt-0.5 flex items-center gap-1.5 px-1">
@@ -1124,7 +1127,7 @@ export function ChatView({
               onClick={() => {
                 const group = createGroupThread({
                   currentUserId: user.id,
-                  title: groupTitle || 'Sala de Cinema',
+                  title: sanitizeSingleLineInput(groupTitle, 60) || 'Sala de Cinema',
                   memberIds: groupMembers,
                 });
                 setGroupTitle('');
@@ -1333,7 +1336,7 @@ export function ChatView({
 
             {viewingNote.text && (
               <p className="rounded-xl bg-surface-2 p-3.5 text-sm text-white hairline">
-                {viewingNote.text}
+                {sanitizeRenderText(viewingNote.text)}
               </p>
             )}
 

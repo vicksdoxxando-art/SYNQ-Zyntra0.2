@@ -4,12 +4,21 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
+import {nodePolyfills} from 'vite-plugin-node-polyfills';
 
 export default defineConfig(() => {
   return {
     plugins: [
       react(),
       tailwindcss(),
+      nodePolyfills({
+        globals: {
+          Buffer: true,
+          global: true,
+          process: true,
+        },
+        protocolImports: true,
+      }),
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
@@ -21,10 +30,10 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'SYNQ — Social, Reels, Chat & Crypto',
+          name: 'SYNQ — Social, Takes, Chat & Crypto',
           short_name: 'SYNQ',
           description:
-            'Dark-mode super-app combining social reels, stories, live camera, music widgets, real-time messaging, Watch Party cinema, and a live crypto tracker.',
+            'Dark-mode super-app combining social takes, momentos, live camera, music widgets, real-time messaging, Watch Party cinema, and a live crypto tracker.',
           theme_color: '#0B0B0D',
           background_color: '#0B0B0D',
           display: 'standalone',

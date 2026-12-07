@@ -512,7 +512,7 @@ export function SettingsSheet({
             <div className="rounded-2xl bg-surface-2 px-4 py-2 hairline">
               <ToggleRow
                 label="Perfil Privado"
-                description="Apenas seguidores veem suas fotos, reels e stories"
+                description="Apenas seguidores veem suas fotos, takes e momentos"
                 checked={settings.privateAccount}
                 onChange={(v) => patchSetting('privateAccount', v)}
               />
@@ -604,7 +604,7 @@ export function SettingsSheet({
               </div>
               <div className="divide-y divide-white/[0.06]">
                 <ToggleRow
-                  label="Autoplay em Reels"
+                  label="Autoplay em Takes"
                   description="Reproduzir vídeos automaticamente ao rolar"
                   checked={settings.autoPlayReels}
                   onChange={(v) => patchSetting('autoPlayReels', v)}
@@ -1123,7 +1123,7 @@ export function SettingsSheet({
                   <div className="space-y-2.5 rounded-xl border border-down/35 bg-[#0B0B0D] p-3">
                     <p className="text-xs leading-relaxed text-text-2">
                       Tem certeza? Isso apagará permanentemente sua conta ({user.handle}), posts,
-                      stories e destaques.
+                      momentos e destaques.
                     </p>
                     {hasPin && (
                       <input

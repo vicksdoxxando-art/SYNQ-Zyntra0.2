@@ -15,6 +15,7 @@ import {
   type Post,
 } from '@/store';
 import { formatCount, timeAgo } from '@/utils/format';
+import { sanitizeRenderText, sanitizeTextInput } from '@/utils/sanitize';
 
 interface CommentSheetProps {
   open: boolean;
@@ -49,12 +50,13 @@ export function CommentSheet({
   const isModerator = canModerateCinema(user);
 
   const submit = () => {
-    if (!text.trim()) return;
+    const cleanText = sanitizeTextInput(text, 1000);
+    if (!cleanText.trim()) return;
     addComment(post.id, {
       authorId: user.id,
       author: user.name,
       handle: user.handle,
-      text: text.trim(),
+      text: cleanText,
     });
     setText('');
     onChanged();
@@ -126,8 +128,8 @@ export function CommentSheet({
               const isOfficial = Boolean(
                 liveAuthor?.isOfficial ?? c.isOfficial ?? normalizedHandle.startsWith('@synq.')
               );
-              const displayName = liveAuthor?.name || c.author || 'Usuário SYNQ';
-              const displayHandle = liveAuthor?.handle || c.handle || '@synq';
+              const displayName = sanitizeRenderText(liveAuthor?.name || c.author || 'Usuário SYNQ');
+              const displayHandle = sanitizeRenderText(liveAuthor?.handle || c.handle || '@synq');
               const avatarSrc =
                 liveAuthor?.avatar ?? c.authorAvatar ?? (isOfficial ? OFFICIAL_AVATAR : undefined);
               const badgeTier = liveAuthor
@@ -200,7 +202,7 @@ export function CommentSheet({
                       <span className="text-[11px] text-text-3">· {timeAgo(c.createdAt)}</span>
                     </div>
                     <p className="mt-0.5 break-words text-[14px] leading-snug text-text select-text">
-                      {c.text}
+                      {sanitizeRenderText(c.text)}
                     </p>
 
                     <div className="mt-1.5 flex items-center gap-3 text-[11px] text-text-3">

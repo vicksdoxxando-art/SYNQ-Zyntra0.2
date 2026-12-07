@@ -1119,7 +1119,7 @@ export function OwnerPanelSheet({
           <div className="space-y-3">
             {reports.length === 0 ? (
               <div className="py-10 text-center text-xs text-text-3">
-                Nenhuma denúncia registrada. Denúncias de Stories, Posts, Reels, Chats ou Perfis aparecem aqui.
+                Nenhuma denúncia registrada. Denúncias de Momentos, Posts, Takes, Chats ou Perfis aparecem aqui.
               </div>
             ) : (
               reports.map((rep) => (

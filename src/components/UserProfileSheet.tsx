@@ -904,13 +904,13 @@ export function UserProfileSheet({
         {/* User's Posts & Reels Grid */}
         <div className="mt-5 hairline-t pt-3">
           <div className="px-4 pb-2 text-xs font-semibold text-text-2">
-            Posts &amp; Reels ({userPosts.length})
+            Posts &amp; Takes ({userPosts.length})
           </div>
           {isPrivateHidden ? (
             <div className="flex flex-col items-center justify-center gap-1.5 py-10 text-center">
               <Lock size={20} className="text-text-3" />
               <p className="text-xs font-medium text-text-2">Esta conta é privada</p>
-              <p className="text-[11px] text-text-3">Siga para ver fotos, vídeos e Reels.</p>
+              <p className="text-[11px] text-text-3">Siga para ver fotos, vídeos e Takes.</p>
             </div>
           ) : userPosts.length === 0 ? (
             <p className="py-10 text-center text-xs text-text-3">
@@ -931,14 +931,14 @@ export function UserProfileSheet({
                       if (item.kind === 'reel') onOpenReel(item.id);
                       else onOpenPhotoPost(item);
                     }}
-                    className="relative aspect-square overflow-hidden bg-surface-1 text-left"
+                    className="relative aspect-square w-full overflow-hidden bg-black text-left"
                   >
                     {imgSrc ? (
                       <img
                         src={imgSrc}
                         alt={item.caption || 'Post'}
                         referrerPolicy="no-referrer"
-                        className="h-full w-full object-cover"
+                        className="h-full w-full object-contain"
                       />
                     ) : item.media?.kind === 'video' ? (
                       <video
@@ -946,7 +946,7 @@ export function UserProfileSheet({
                         muted
                         playsInline
                         preload="metadata"
-                        className="h-full w-full object-cover"
+                        className="h-full w-full object-contain"
                       />
                     ) : (
                       <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-surface-2 to-bg p-2 text-center">

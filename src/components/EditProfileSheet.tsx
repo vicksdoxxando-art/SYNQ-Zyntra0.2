@@ -12,6 +12,7 @@ import { Sheet } from '@/components/Sheet';
 import { Avatar } from '@/components/Avatar';
 import { MusicPickerSheet } from '@/components/MusicPickerSheet';
 import { sanitizeExternalUrl } from '@/utils/format';
+import { sanitizeRenderText, sanitizeSingleLineInput, sanitizeTextInput } from '@/utils/sanitize';
 
 interface EditProfileSheetProps {
   open: boolean;
@@ -99,7 +100,8 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
     const file = e.target.files?.[0];
     if (!file) return;
     const prepared = await prepareFile(file);
-    const label = badgeLabel.trim() || file.name.replace(/\.[^.]+$/, '').slice(0, 16) || 'Badge';
+    const cleanCustomLabel = sanitizeSingleLineInput(badgeLabel, 24);
+    const label = cleanCustomLabel || sanitizeSingleLineInput(file.name.replace(/\.[^.]+$/, ''), 16) || 'Badge';
     setBadges((prev) => [
       ...prev,
       {
@@ -128,19 +130,20 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
       safeLink = sanitized;
     }
 
+    const cleanHandleRaw = sanitizeSingleLineInput(handle, 40).replace(/\s+/g, '');
     const normalizedHandle = user.isOfficial
       ? user.handle
-      : handle.trim().startsWith('@')
-        ? handle.trim()
-        : `@${handle.trim() || 'user'}`;
+      : cleanHandleRaw.startsWith('@')
+        ? cleanHandleRaw
+        : `@${cleanHandleRaw || 'user'}`;
 
     const next = updateUser(user.id, {
-      name: name.trim() || user.name,
+      name: sanitizeSingleLineInput(name, 60) || user.name,
       handle: normalizedHandle,
-      bio: bio.trim(),
+      bio: sanitizeTextInput(bio, 320),
       statusBubble: {
-        emoji: statusEmoji.trim() || '🌑',
-        text: statusText.trim(),
+        emoji: sanitizeSingleLineInput(statusEmoji, 12) || '🌑',
+        text: sanitizeSingleLineInput(statusText, 80),
       },
       link: safeLink,
       bioSong,
@@ -365,8 +368,8 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
                     key={b.id}
                     className="flex items-center gap-2 rounded-lg bg-surface-3 px-2.5 py-1.5 hairline"
                   >
-                    <img src={b.dataUrl} alt={b.label} className="h-5 w-5 rounded-sm object-contain" />
-                    <span className="text-xs text-text">{b.label}</span>
+                    <img src={b.dataUrl} alt={sanitizeRenderText(b.label)} className="h-5 w-5 rounded-sm object-contain" />
+                    <span className="text-xs text-text">{sanitizeRenderText(b.label)}</span>
                     <button
                       type="button"
                       onClick={() => removeBadge(b.id)}
@@ -414,7 +417,7 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
                 Perfil Privado
               </div>
               <p className="mt-0.5 text-[11px] leading-snug text-text-3">
-                Apenas seus seguidores podem ver suas publicações, reels e stories.
+                Apenas seus seguidores podem ver suas publicações, takes e momentos.
               </p>
             </div>
             <button

@@ -28,6 +28,7 @@ import {
 import { Avatar } from '@/components/Avatar';
 import { VerifiedBadge } from '@/components/VerifiedBadge';
 import { PWAInstallButton } from '@/components/PWAInstallButton';
+import { sanitizeSingleLineInput } from '@/utils/sanitize';
 
 interface LoginViewProps {
   onSuccess: (user: AuthUser) => void;
@@ -136,7 +137,7 @@ export function LoginView({
     setInfoMsg('');
 
     if (mode === 'forgot') {
-      const targetEmail = resetEmail.trim().toLowerCase();
+      const targetEmail = sanitizeSingleLineInput(resetEmail, 120).toLowerCase();
       if (!targetEmail || !targetEmail.includes('@')) {
         setError('Informe um endereço de e-mail válido para receber o link de redefinição.');
         return;
@@ -155,14 +156,15 @@ export function LoginView({
     }
 
     if (mode === 'login') {
-      if (!identifier.trim() || !password.trim()) {
+      const cleanIdentifier = sanitizeSingleLineInput(identifier, 120);
+      if (!cleanIdentifier || !password.trim()) {
         setError('Informe seu e-mail (ou @usuário) e senha para entrar.');
         return;
       }
       setLoading(true);
       try {
         const user = await cloudLogin({
-          identifier: identifier.trim(),
+          identifier: cleanIdentifier,
           password: password.trim(),
         });
         const synced = upsertSyncedAccount(user);
@@ -176,9 +178,9 @@ export function LoginView({
       return;
     }
 
-    const cleanName = name.trim();
+    const cleanName = sanitizeSingleLineInput(name, 60);
     const normHandle = normalizeHandleInput(handle);
-    const cleanEmail = email.trim().toLowerCase();
+    const cleanEmail = sanitizeSingleLineInput(email, 120).toLowerCase();
     const cleanPass = password.trim();
 
     if (!cleanName) {

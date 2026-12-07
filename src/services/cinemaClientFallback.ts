@@ -226,9 +226,9 @@ export async function fetchDirectCinemaCatalogFallback(options: {
                 backdropUrl:
                   m.background || `https://images.metahub.space/background/medium/${imdbId}/img`,
                 dubbedPtBr: false,
-                languageLabel: validImdb ? 'Addon HD · PT-BR / EN' : 'PT-BR / EN',
+                languageLabel: validImdb ? 'Catálogo Oficial · PT-BR / EN' : 'PT-BR / EN',
                 aiScore: Math.round((Number(m.imdbRating) || 8.2) * 10),
-                aiVerdictPtBr: 'Player HD integrado via Addon SYNQ.',
+                aiVerdictPtBr: 'Trailer oficial e metadados públicos.',
                 posterSpec: buildClientPosterSpec(title, cat, false),
                 voterIds: [],
                 votesCount: 0,

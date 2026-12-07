@@ -46,6 +46,7 @@ import {
   type TextOverlayItem,
 } from '@/store';
 import { MusicPickerSheet } from '@/components/MusicPickerSheet';
+import { sanitizeRenderText, sanitizeSingleLineInput, sanitizeTextInput } from '@/utils/sanitize';
 
 export interface MediaFilterPreset {
   id: string;
@@ -861,7 +862,7 @@ export function MediaCaptureEditor({
   };
 
   const generateTextCard = () => {
-    const text = createTextBody.trim();
+    const text = sanitizeTextInput(createTextBody, 180);
     if (!text) return;
     const gradPreset = CREATE_GRADIENTS[createGradIdx] ?? CREATE_GRADIENTS[0];
     const canvas = document.createElement('canvas');
@@ -946,12 +947,13 @@ export function MediaCaptureEditor({
   };
 
   const addTextOverlay = () => {
-    if (!textDraft.trim()) return;
+    const cleanText = sanitizeSingleLineInput(textDraft, 100);
+    if (!cleanText) return;
     setOverlays((prev) => [
       ...prev,
       {
         id: `txt-${Date.now()}`,
-        text: textDraft.trim(),
+        text: cleanText,
         color: textColor,
         x: 50,
         y: 45,
@@ -1003,8 +1005,8 @@ export function MediaCaptureEditor({
           const img = new Image();
           img.onload = () => {
             const canvas = document.createElement('canvas');
-            canvas.width = img.width;
-            canvas.height = img.height;
+            canvas.width = img.naturalWidth || img.width;
+            canvas.height = img.naturalHeight || img.height;
             const ctx = canvas.getContext('2d');
             if (!ctx) {
               resolve(draftMedia.dataUrl);
@@ -1111,7 +1113,7 @@ export function MediaCaptureEditor({
 
             <div className="flex items-center gap-2 text-xs font-medium text-white/90">
               <span>
-                {draftMedia.isBoomerang ? 'Boomerang' : draftMedia.kind === 'video' ? 'Reel' : 'Foto'}
+                {draftMedia.isBoomerang ? 'Boomerang' : draftMedia.kind === 'video' ? 'Take' : 'Foto'}
               </span>
               {draftMedia.exifStripped && (
                 <>
@@ -1140,12 +1142,12 @@ export function MediaCaptureEditor({
             onPointerMove={handleStagePointerMove}
             onPointerUp={handleStagePointerUp}
             onPointerLeave={handleStagePointerUp}
-            className={`relative mx-2 flex-1 overflow-hidden rounded-[26px] bg-black ${
+            className={`relative mx-2 flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-[26px] bg-black ${
               editorTool === 'draw' && draftMedia.kind === 'image' ? 'cursor-crosshair touch-none' : ''
             }`}
           >
             {draftMedia.kind === 'video' ? (
-              <div className="relative h-full w-full">
+              <div className="relative flex h-full w-full items-center justify-center">
                 <video
                   ref={draftVideoRef}
                   src={draftMedia.dataUrl}
@@ -1154,7 +1156,7 @@ export function MediaCaptureEditor({
                   muted
                   playsInline
                   style={{ filter: combinedFilterCss }}
-                  className="h-full w-full object-cover"
+                  className="h-full w-full bg-black object-contain"
                 />
                 <button
                   type="button"
@@ -1180,7 +1182,7 @@ export function MediaCaptureEditor({
                 src={draftMedia.dataUrl}
                 alt="Prévia da mídia"
                 style={{ filter: combinedFilterCss }}
-                className="pointer-events-none h-full w-full object-cover"
+                className="pointer-events-none h-full w-full bg-black object-contain"
               />
             )}
 
@@ -1203,7 +1205,7 @@ export function MediaCaptureEditor({
                 style={{ left: `${ov.x}%`, top: `${ov.y}%`, color: ov.color }}
                 className="absolute -translate-x-1/2 -translate-y-1/2 cursor-grab rounded-lg px-2 py-1 text-lg font-bold drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)] active:cursor-grabbing"
               >
-                {ov.text}
+                {sanitizeRenderText(ov.text)}
               </div>
             ))}
 
@@ -1578,10 +1580,10 @@ export function MediaCaptureEditor({
     // Carousel of effects with active shutter style
     const modeTabs: { id: StudioTab; label: string }[] = [
       { id: 'post', label: 'POST' },
-      { id: 'story', label: 'STORY' },
+      { id: 'story', label: 'MOMENTO' },
       ...(allowVideo
         ? ([
-            { id: 'reel', label: 'REEL' },
+            { id: 'reel', label: 'TAKE' },
             { id: 'live', label: 'LIVE' },
           ] as { id: StudioTab; label: string }[])
         : []),
@@ -1595,7 +1597,7 @@ export function MediaCaptureEditor({
           {/* Visor Principal Arredondado */}
           <div
             onClick={handleStageTap}
-            className="relative flex-1 overflow-hidden rounded-[26px] bg-black"
+            className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-[26px] bg-black"
           >
             {camError ? (
               <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
@@ -1631,7 +1633,7 @@ export function MediaCaptureEditor({
                   filter: activeFilter.css,
                   transform: `${facingMode === 'user' && mirrorFront ? 'scaleX(-1) ' : ''}scale(${zoomLevel})`,
                 }}
-                className="h-full w-full object-cover transition-transform duration-200"
+                className="h-full w-full bg-black object-contain transition-transform duration-200"
               />
             )}
 
@@ -1997,7 +1999,7 @@ export function MediaCaptureEditor({
                     <button
                       type="button"
                       onClick={() => setMusicPickerOpen(true)}
-                      aria-label="Música para Reel"
+                      aria-label="Música para Take"
                       className={`flex h-11 items-center gap-2 rounded-full px-2.5 text-xs font-semibold drop-shadow ${
                         music ? 'bg-up text-black' : 'bg-black/45 text-white'
                       }`}
@@ -2009,7 +2011,7 @@ export function MediaCaptureEditor({
                     <button
                       type="button"
                       onClick={() => setReelSpeed((s) => (s === 1 ? 2 : s === 2 ? 0.5 : 1))}
-                      aria-label="Velocidade do Reel"
+                      aria-label="Velocidade do Take"
                       className="flex h-11 items-center gap-1.5 rounded-full bg-black/45 px-2.5 text-xs font-semibold text-white drop-shadow"
                     >
                       <Gauge size={17} />

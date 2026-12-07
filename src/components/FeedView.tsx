@@ -49,6 +49,8 @@ import {
 } from '@/utils/exploreSearch';
 import { cloudSearchProfiles } from '@/services/cloudSync';
 import type { ReportTarget } from '@/components/ReportModal';
+import { ShareModal } from '@/components/ShareModal';
+import { sanitizeRenderText } from '@/utils/sanitize';
 
 interface FeedViewProps {
   user: AuthUser;
@@ -107,6 +109,8 @@ export function FeedView({
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [playingPostId, setPlayingPostId] = useState<string | null>(null);
   const [revealedPostIds, setRevealedPostIds] = useState<string[]>([]);
+  const [landscapeVideoIds, setLandscapeVideoIds] = useState<Record<string, boolean>>({});
+  const [sharingPost, setSharingPost] = useState<Post | null>(null);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const brandName = getBrandName();
@@ -544,7 +548,7 @@ export function FeedView({
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5">
                               <span className="truncate text-sm font-semibold text-white">
-                                {acct.name}
+                                {sanitizeRenderText(acct.name)}
                               </span>
                               <VerifiedBadge
                                 tier={acct.badgeTier}
@@ -560,8 +564,8 @@ export function FeedView({
                               )}
                             </div>
                             <div className="truncate text-xs text-text-3">
-                              {acct.handle}
-                              {acct.bio ? ` · ${acct.bio}` : ''}
+                              {sanitizeRenderText(acct.handle)}
+                              {acct.bio ? ` · ${sanitizeRenderText(acct.bio)}` : ''}
                             </div>
                           </div>
                         </div>
@@ -616,14 +620,14 @@ export function FeedView({
                             if (item.kind === 'reel') onOpenReel(item.id);
                             else onOpenPhotoPost(item);
                           }}
-                          className="relative aspect-square w-full min-w-0 overflow-hidden bg-surface-1 text-left"
+                          className="relative aspect-square w-full min-w-0 overflow-hidden bg-black text-left"
                         >
                           {imgSrc ? (
                             <img
                               src={imgSrc}
                               alt={item.caption || 'Post no Explorar'}
                               referrerPolicy="no-referrer"
-                              className="h-full w-full object-cover"
+                              className="h-full w-full object-contain"
                             />
                           ) : item.media?.kind === 'video' ? (
                             <VaultVideo
@@ -634,7 +638,7 @@ export function FeedView({
                               muted
                               playsInline
                               preload="metadata"
-                              className="h-full w-full object-cover"
+                              className="h-full w-full object-contain"
                             />
                           ) : (
                             <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-surface-2 to-bg p-2 text-center">
@@ -683,14 +687,14 @@ export function FeedView({
                             if (item.kind === 'reel') onOpenReel(item.id);
                             else onOpenPhotoPost(item);
                           }}
-                          className="relative aspect-square w-full min-w-0 overflow-hidden bg-surface-1 text-left"
+                          className="relative aspect-square w-full min-w-0 overflow-hidden bg-black text-left"
                         >
                           {imgSrc ? (
                             <img
                               src={imgSrc}
                               alt={item.caption || 'Related video'}
                               referrerPolicy="no-referrer"
-                              className="h-full w-full object-cover"
+                              className="h-full w-full object-contain"
                             />
                           ) : item.media?.kind === 'video' ? (
                             <VaultVideo
@@ -701,7 +705,7 @@ export function FeedView({
                               muted
                               playsInline
                               preload="metadata"
-                              className="h-full w-full object-cover"
+                              className="h-full w-full object-contain"
                             />
                           ) : (
                             <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-surface-2 to-bg p-2 text-center">
@@ -793,8 +797,8 @@ export function FeedView({
                   </p>
                   <p className="max-w-xs text-xs text-text-3">
                     {searchQuery || selectedNiche
-                      ? 'Seja o primeiro a publicar um Reel ou vídeo nesse nicho para aparecer aqui e em buscas próximas.'
-                      : 'Vídeos, Reels e posts com nicho ou #hashtags publicados por contas reais aparecem aqui.'}
+                      ? 'Seja o primeiro a publicar um Take ou vídeo nesse nicho para aparecer aqui e em buscas próximas.'
+                      : 'Vídeos, Takes e posts com nicho ou #hashtags publicados por contas reais aparecem aqui.'}
                   </p>
                   <button
                     type="button"
@@ -804,7 +808,7 @@ export function FeedView({
                     }}
                     className="mt-1 rounded-full bg-white px-4 py-2 text-xs font-semibold text-black"
                   >
-                    {selectedNiche ? `Postar Vídeo de ${selectedNiche}` : 'Publicar Vídeo / Reel'}
+                    {selectedNiche ? `Postar Vídeo de ${selectedNiche}` : 'Publicar Vídeo / Take'}
                   </button>
                 </div>
               )}
@@ -813,7 +817,7 @@ export function FeedView({
         </div>
       ) : (
         <>
-          {/* Stories Strip */}
+          {/* Momentos Strip */}
           <div className="hairline-b px-4 py-3.5">
             <div className="no-scrollbar flex items-start gap-4 overflow-x-auto">
               <div className="flex shrink-0 flex-col items-center gap-1.5">
@@ -824,20 +828,20 @@ export function FeedView({
                         ? onViewStories(myStories, 0, user.name)
                         : onOpenStoryComposer()
                     }
-                    aria-label="Seu story"
+                    aria-label="Seu momento"
                     className="block"
                   >
                     <Avatar name={user.name} src={user.avatar} size={56} ring={myStories.length > 0} />
                   </button>
                   <button
                     onClick={onOpenStoryComposer}
-                    aria-label="Adicionar ao story"
+                    aria-label="Adicionar ao momento"
                     className="absolute -bottom-0.5 -right-0.5 z-10 flex h-6 w-6 items-center justify-center rounded-full bg-white text-black ring-2 ring-[#0B0B0D]"
                   >
                     <Plus size={13} strokeWidth={2.5} />
                   </button>
                 </div>
-                <span className="max-w-[64px] truncate text-[11px] text-text-2">Seu story</span>
+                <span className="max-w-[64px] truncate text-[11px] text-text-2">Seu momento</span>
               </div>
 
               {peerStoryGroups.map(([authorId, group]) => {
@@ -859,7 +863,7 @@ export function FeedView({
                       ring={unseen}
                     />
                     <span className="max-w-[64px] truncate text-[11px] text-text-2">
-                      {storyAuthorName.split(' ')[0]}
+                      {sanitizeRenderText(storyAuthorName.split(' ')[0])}
                     </span>
                   </button>
                 );
@@ -930,7 +934,7 @@ export function FeedView({
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
                             <span className="truncate text-sm font-semibold text-text">
-                              {authorName}
+                              {sanitizeRenderText(authorName)}
                             </span>
                             <VerifiedBadge
                               tier={authorBadgeTier}
@@ -949,14 +953,14 @@ export function FeedView({
                                 <img
                                   key={b.id}
                                   src={b.dataUrl}
-                                  alt={b.label}
-                                  title={b.label}
+                                  alt={sanitizeRenderText(b.label)}
+                                  title={sanitizeRenderText(b.label)}
                                   className="h-4 w-4 object-contain"
                                 />
                               ))}
                           </div>
                           <div className="text-xs text-text-3">
-                            {authorHandle} · {timeAgo(post.createdAt)}
+                            {sanitizeRenderText(authorHandle)} · {timeAgo(post.createdAt)}
                           </div>
                         </div>
                       </div>
@@ -985,7 +989,7 @@ export function FeedView({
                             className="flex items-center gap-1 text-xs font-medium text-text-2 hover:text-text whitespace-nowrap shrink-0"
                           >
                             <Play size={12} fill="currentColor" />
-                            Ver Reel
+                            Ver Take
                           </button>
                         )}
 
@@ -1070,11 +1074,13 @@ export function FeedView({
                             }}
                             className="inline-flex items-center rounded-full bg-surface-2 px-2.5 py-0.5 text-[10px] font-semibold text-up hairline hover:bg-surface-3"
                           >
-                            {post.niche}
+                            {sanitizeRenderText(post.niche)}
                           </button>
                         )}
                         {post.caption && (
-                          <p className="text-[14px] leading-relaxed text-text">{post.caption}</p>
+                          <p className="text-[14px] leading-relaxed text-text">
+                            {sanitizeRenderText(post.caption)}
+                          </p>
                         )}
                       </div>
                     )}
@@ -1094,17 +1100,28 @@ export function FeedView({
                       >
                         <div className={shouldBlur ? 'blur-xl scale-105 transition' : 'transition'}>
                           {post.media.kind === 'video' ? (
-                            <div className="relative aspect-[9/12] max-h-[420px] w-full overflow-hidden bg-black">
+                            <div
+                              className="relative flex w-full items-center justify-center overflow-hidden bg-black"
+                              data-landscape={landscapeVideoIds[post.id] ? '1' : '0'}
+                            >
                               <VaultVideo
                                 postId={post.id}
                                 src={post.media.dataUrl}
                                 posterUrl={post.media.posterUrl}
-                                fallbackAlt={post.caption || 'Vídeo do feed'}
+                                fallbackAlt={sanitizeRenderText(post.caption) || 'Vídeo do feed'}
                                 autoPlay
                                 loop
                                 muted
                                 playsInline
-                                className="h-full w-full object-cover"
+                                onLoadedMetadata={(e) => {
+                                  const v = e.currentTarget;
+                                  if (v.videoWidth > v.videoHeight) {
+                                    setLandscapeVideoIds((prev) =>
+                                      prev[post.id] ? prev : { ...prev, [post.id]: true }
+                                    );
+                                  }
+                                }}
+                                className="block max-h-[540px] w-full h-auto bg-black object-contain"
                               />
                               {post.media.textOverlays?.map((ov) => (
                                 <span
@@ -1112,7 +1129,7 @@ export function FeedView({
                                   style={{ left: `${ov.x}%`, top: `${ov.y}%`, color: ov.color }}
                                   className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-lg bg-black/50 px-2.5 py-1 text-sm font-bold shadow"
                                 >
-                                  {ov.text}
+                                  {sanitizeRenderText(ov.text)}
                                 </span>
                               ))}
                               <div className="pointer-events-none absolute right-3 top-3 flex h-8 w-8 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm">
@@ -1120,12 +1137,14 @@ export function FeedView({
                               </div>
                             </div>
                           ) : (
-                            <img
-                              src={post.media.dataUrl}
-                              alt={post.caption || 'Imagem do post'}
-                              referrerPolicy="no-referrer"
-                              className="max-h-[420px] w-full object-cover"
-                            />
+                            <div className="flex w-full items-center justify-center overflow-hidden bg-black">
+                              <img
+                                src={post.media.dataUrl}
+                                alt={sanitizeRenderText(post.caption) || 'Imagem do post'}
+                                referrerPolicy="no-referrer"
+                                className="block max-h-[540px] w-full h-auto bg-black object-contain"
+                              />
+                            </div>
                           )}
                         </div>
 
@@ -1185,9 +1204,8 @@ export function FeedView({
 
                         <button
                           onClick={() => {
-                            if (navigator.clipboard) {
-                              void navigator.clipboard.writeText(window.location.href);
-                            }
+                            stopFeedAudio();
+                            setSharingPost(post);
                           }}
                           aria-label="Compartilhar post"
                           className="flex min-h-[36px] items-center gap-1.5 text-xs transition hover:text-text"
@@ -1213,6 +1231,12 @@ export function FeedView({
           )}
         </>
       )}
+
+      <ShareModal
+        open={Boolean(sharingPost)}
+        post={sharingPost}
+        onClose={() => setSharingPost(null)}
+      />
 
       <UserProfileSheet
         open={Boolean(inspectingAccount)}

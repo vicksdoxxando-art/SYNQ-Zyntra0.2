@@ -20,6 +20,8 @@ import { VerifiedBadge } from '@/components/VerifiedBadge';
 import { formatCount, timeAgo } from '@/utils/format';
 import { ambientPlayer } from '@/utils/audio';
 import type { ReportTarget } from '@/components/ReportModal';
+import { ShareModal } from '@/components/ShareModal';
+import { sanitizeRenderText } from '@/utils/sanitize';
 
 interface PhotoPostModalProps {
   post: Post | null;
@@ -49,6 +51,7 @@ export function PhotoPostModal({
   const [zoomed, setZoomed] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [audioPlaying, setAudioPlaying] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
   const stopAudio = () => {
@@ -111,7 +114,7 @@ export function PhotoPostModal({
             <Avatar name={post.authorName} src={post.authorAvatar} size={36} />
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                <span className="truncate text-sm font-semibold text-white">{post.authorName}</span>
+                <span className="truncate text-sm font-semibold text-white">{sanitizeRenderText(post.authorName)}</span>
                 <VerifiedBadge
                   tier={post.authorBadgeTier}
                   verified={post.authorVerified}
@@ -121,7 +124,7 @@ export function PhotoPostModal({
                 />
               </div>
               <div className="truncate text-xs text-text-3">
-                {post.authorHandle} · {timeAgo(post.createdAt)}
+                {sanitizeRenderText(post.authorHandle)} · {timeAgo(post.createdAt)}
               </div>
             </div>
           </div>
@@ -222,36 +225,38 @@ export function PhotoPostModal({
         </div>
 
         {/* Media Viewport */}
-        <div className="relative flex flex-1 items-center justify-center overflow-hidden bg-black">
-          {post.media?.kind === 'video' ? (
-            <video
-              src={post.media.dataUrl}
-              poster={post.media.posterUrl}
-              controls
-              autoPlay
-              loop
-              playsInline
-              className="max-h-full w-full object-contain"
-            />
-          ) : mediaUrl ? (
-            <div className="flex h-full w-full items-center justify-center overflow-auto">
-              <img
-                src={mediaUrl}
-                alt={post.caption || 'Foto'}
-                referrerPolicy="no-referrer"
-                onClick={() => setZoomed((z) => !z)}
-                className={`max-h-full w-full cursor-zoom-in object-contain transition-transform duration-200 ${
-                  zoomed ? 'scale-150 cursor-zoom-out' : 'scale-100'
-                }`}
+        <div className="relative min-h-0 flex-1 overflow-hidden bg-black">
+          <div className="absolute inset-0 flex items-center justify-center">
+            {post.media?.kind === 'video' ? (
+              <video
+                src={post.media.dataUrl}
+                poster={post.media.posterUrl}
+                controls
+                autoPlay
+                loop
+                playsInline
+                className="h-full w-full object-contain"
               />
-            </div>
-          ) : (
-            <div className="flex h-full w-full items-center justify-center px-6 text-center">
-              <p className="text-base font-medium leading-relaxed text-white">
-                {post.caption || post.authorHandle}
-              </p>
-            </div>
-          )}
+            ) : mediaUrl ? (
+              <div className="flex h-full w-full items-center justify-center overflow-auto">
+                <img
+                  src={mediaUrl}
+                  alt={post.caption || 'Foto'}
+                  referrerPolicy="no-referrer"
+                  onClick={() => setZoomed((z) => !z)}
+                  className={`h-full w-full cursor-zoom-in object-contain transition-transform duration-200 ${
+                    zoomed ? 'scale-150 cursor-zoom-out' : 'scale-100'
+                  }`}
+                />
+              </div>
+            ) : (
+              <div className="flex h-full w-full items-center justify-center px-6 text-center">
+                <p className="text-base font-medium leading-relaxed text-white">
+                  {sanitizeRenderText(post.caption || post.authorHandle)}
+                </p>
+              </div>
+            )}
+          </div>
 
           {post.music && (
             <button
@@ -298,9 +303,7 @@ export function PhotoPostModal({
 
               <button
                 type="button"
-                onClick={() => {
-                  if (navigator.clipboard) void navigator.clipboard.writeText(window.location.href);
-                }}
+                onClick={() => setShareOpen(true)}
                 aria-label="Compartilhar"
                 className="flex min-h-[36px] items-center text-text-2 hover:text-white"
               >
@@ -327,13 +330,19 @@ export function PhotoPostModal({
                 onClick={() => onInspectAuthor?.(post)}
                 className="mr-2 font-semibold text-white hover:underline"
               >
-                {post.authorHandle}
+                {sanitizeRenderText(post.authorHandle)}
               </button>
-              {post.caption}
+              {sanitizeRenderText(post.caption)}
             </p>
           )}
         </div>
       </div>
+
+      <ShareModal
+        open={shareOpen}
+        onClose={() => setShareOpen(false)}
+        post={post}
+      />
     </div>
   );
 }

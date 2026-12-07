@@ -1,9 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
-import { Maximize2, Pause, Play, RefreshCw, RotateCcw, Volume2, VolumeX } from 'lucide-react';
+import Hls from 'hls.js';
+import { ExternalLink, Maximize2, Pause, Play, RefreshCw, RotateCcw, Volume2, VolumeX } from 'lucide-react';
+import { sanitizeStrictHttpsStreamUrl } from '@/utils/sanitize';
+
+interface CinemaSubtitleTrack {
+  id: string;
+  url: string;
+  lang: string;
+}
 
 interface CinemaTrailerFrameProps {
   youtubeId?: string;
   videoUrl?: string;
+  isHlsStream?: boolean;
+  subtitles?: CinemaSubtitleTrack[];
   addonUrl?: string;
   imdbId?: string;
   title: string;
@@ -21,6 +31,8 @@ interface CinemaTrailerFrameProps {
 export function CinemaTrailerFrame({
   youtubeId = '',
   videoUrl,
+  isHlsStream = false,
+  subtitles = [],
   addonUrl,
   imdbId,
   title,
@@ -44,10 +56,20 @@ export function CinemaTrailerFrame({
   const [videoPlaying, setVideoPlaying] = useState(false);
   const [ytBroken, setYtBroken] = useState(false);
   const [mp4Broken, setMp4Broken] = useState(false);
+  const [useEmbedFallback, setUseEmbedFallback] = useState(false);
   const [activeImgIndex, setActiveImgIndex] = useState(0);
 
-  const useAddonEmbed = Boolean(addonUrl);
-  const useDirectMp4 = Boolean(!useAddonEmbed && videoUrl && !mp4Broken);
+  const safeAddonUrl = addonUrl ? sanitizeStrictHttpsStreamUrl(addonUrl) : null;
+  const safeVideoUrl = videoUrl ? sanitizeStrictHttpsStreamUrl(videoUrl) : null;
+  const effectiveEmbedUrl = safeAddonUrl || (useEmbedFallback ? safeVideoUrl : null);
+  const isHlsUrl = Boolean(
+    safeVideoUrl &&
+      !useEmbedFallback &&
+      (isHlsStream || /\.m3u8(?:$|\?)|[/?&]format=m3u8\b|\/hls(?:\/|\?|$)/i.test(safeVideoUrl))
+  );
+
+  const useAddonEmbed = Boolean(effectiveEmbedUrl);
+  const useDirectMp4 = Boolean(!useAddonEmbed && safeVideoUrl && !mp4Broken);
 
   const validImdb = imdbId && /^tt\d{5,}$/i.test(imdbId) ? imdbId : undefined;
   const candidateImages = [
@@ -67,9 +89,58 @@ export function CinemaTrailerFrame({
     setVideoPlaying(false);
     setYtBroken(false);
     setMp4Broken(false);
+    setUseEmbedFallback(false);
     setActiveImgIndex(0);
     errorReportedRef.current = false;
-  }, [youtubeId, videoUrl, addonUrl, imdbId, backdropUrl, coverImageUrl, initialMuted, autoPlay]);
+  }, [youtubeId, videoUrl, isHlsStream, addonUrl, imdbId, backdropUrl, coverImageUrl, initialMuted, autoPlay]);
+
+  // Attach hls.js for .m3u8 / HLS addon streams on browsers without native HLS (Chrome/Edge/Firefox/Android)
+  useEffect(() => {
+    const videoEl = videoRef.current;
+    if (!useDirectMp4 || !safeVideoUrl || !videoEl) return;
+
+    if (!isHlsUrl) {
+      videoEl.src = safeVideoUrl;
+      if (autoPlay) {
+        void videoEl.play().catch(() => undefined);
+      }
+      return;
+    }
+
+    if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
+      videoEl.src = safeVideoUrl;
+      if (autoPlay) {
+        void videoEl.play().catch(() => undefined);
+      }
+      return;
+    }
+
+    if (Hls.isSupported()) {
+      const hls = new Hls({
+        enableWorker: true,
+        lowLatencyMode: true,
+      });
+      hls.loadSource(safeVideoUrl);
+      hls.attachMedia(videoEl);
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        if (autoPlay) {
+          void videoEl.play().catch(() => undefined);
+        }
+      });
+      hls.on(Hls.Events.ERROR, (_event, data) => {
+        if (data.fatal) {
+          hls.destroy();
+          setMp4Broken(true);
+          setVideoPlaying(false);
+        }
+      });
+      return () => {
+        hls.destroy();
+      };
+    }
+
+    videoEl.src = safeVideoUrl;
+  }, [useDirectMp4, safeVideoUrl, isHlsUrl, autoPlay]);
 
   useEffect(() => {
     if (useAddonEmbed || useDirectMp4 || !youtubeId || ytBroken) return;
@@ -192,14 +263,14 @@ export function CinemaTrailerFrame({
       ? `&origin=${encodeURIComponent(window.location.origin)}`
       : '';
 
-  // Standard YouTube embed (normal uncropped scale, visible branding, PT-BR captions)
+  // Official YouTube embed with minimal UI overlays on hero background
   const embedSrc =
     !useAddonEmbed && !useDirectMp4 && youtubeId && !ytBroken
       ? `https://www.youtube.com/embed/${encodeURIComponent(youtubeId)}?autoplay=${
           autoPlay ? 1 : 0
         }&mute=${initialMuted ? 1 : 0}&controls=${
           isHeroBackground ? 0 : 1
-        }&rel=0&playsinline=1&fs=1&cc_load_policy=1&cc_lang_pref=pt&hl=pt-BR&loop=1&playlist=${encodeURIComponent(
+        }&rel=0&playsinline=1&fs=${isHeroBackground ? 0 : 1}&iv_load_policy=3&modestbranding=1&cc_load_policy=1&cc_lang_pref=pt&hl=pt-BR&loop=1&playlist=${encodeURIComponent(
           youtubeId
         )}&enablejsapi=1${originParam}`
       : '';
@@ -239,13 +310,13 @@ export function CinemaTrailerFrame({
         <div className="absolute inset-0 bg-[radial-gradient(circle_at_75%_30%,rgba(0,209,143,0.22),transparent_52%),radial-gradient(circle_at_25%_80%,rgba(56,189,248,0.16),transparent_55%),linear-gradient(135deg,#121826_0%,#0B0B0D_65%,#111924_100%)]" />
       ) : null}
 
-      {/* Full In-App Multi-Addon HD Stream Embed */}
-      {useAddonEmbed && addonUrl && (
+      {/* Strict HTTPS Local Addon External Stream Embed (only when user-configured) */}
+      {useAddonEmbed && effectiveEmbedUrl && (
         <>
           <iframe
-            key={`addon-${addonUrl}`}
-            src={addonUrl}
-            title={`${title} · Player SYNQ Addon`}
+            key={`addon-${effectiveEmbedUrl}`}
+            src={effectiveEmbedUrl}
+            title={`${title} · Addon Local`}
             sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"
             allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
             allowFullScreen
@@ -260,22 +331,22 @@ export function CinemaTrailerFrame({
                 className="pointer-events-auto flex h-8 items-center gap-1.5 rounded-full bg-black/75 px-3 text-[11px] font-semibold text-white backdrop-blur-md hairline transition hover:bg-black"
               >
                 <RefreshCw size={12} className="text-up" />
-                <span>Trocar Servidor</span>
+                <span>Trocar Fonte</span>
               </button>
             </div>
           )}
         </>
       )}
 
-      {/* Direct Native HTML5 MP4 Playback */}
-      {useDirectMp4 && (
+      {/* Direct Native HTML5 MP4 / HLS Video Playback (strict https validated) */}
+      {useDirectMp4 && safeVideoUrl && (
         <video
           ref={videoRef}
-          key={`mp4-${videoUrl}`}
-          src={videoUrl}
+          key={`mp4-${safeVideoUrl}`}
           autoPlay={autoPlay}
           muted={muted}
           controls={!isHeroBackground}
+          crossOrigin={subtitles.length > 0 ? 'anonymous' : undefined}
           loop
           playsInline
           onPlaying={() => {
@@ -284,14 +355,31 @@ export function CinemaTrailerFrame({
           }}
           onPause={() => setPlaying(false)}
           onError={() => {
-            setMp4Broken(true);
-            setVideoPlaying(false);
+            if (!isHlsUrl) {
+              setMp4Broken(true);
+              setVideoPlaying(false);
+            }
           }}
-          className="absolute inset-0 z-10 h-full w-full object-cover"
-        />
+          className="absolute inset-0 z-10 h-full w-full bg-black object-contain"
+        >
+          {subtitles.map((sub, idx) => {
+            const safeSubUrl = sanitizeStrictHttpsStreamUrl(sub.url);
+            if (!safeSubUrl) return null;
+            return (
+              <track
+                key={sub.id || idx}
+                kind="subtitles"
+                src={safeSubUrl}
+                srcLang={sub.lang}
+                label={sub.lang}
+                default={idx === 0}
+              />
+            );
+          })}
+        </video>
       )}
 
-      {/* Interactive YouTube Player (visible branding & controls enabled inside theater) */}
+      {/* Official YouTube Player */}
       {embedSrc && (
         <iframe
           ref={iframeRef}
@@ -315,12 +403,12 @@ export function CinemaTrailerFrame({
         />
       )}
 
-      {/* Subtle top edge fade for clean header legibility without darkening artwork */}
+      {/* Subtle top edge fade */}
       {isHeroBackground && (
         <div className="pointer-events-none absolute inset-x-0 top-0 z-10 h-20 bg-gradient-to-b from-black/65 to-transparent" />
       )}
 
-      {/* Overlay Controls (hero mute/fullscreen; theater native controls remain accessible) */}
+      {/* Overlay Controls */}
       {showControls && hasActiveVideo && !useAddonEmbed && isHeroBackground && (
         <div className="absolute bottom-5 right-4 z-20 flex items-center gap-2 sm:bottom-8 sm:right-6">
           <button
@@ -336,7 +424,7 @@ export function CinemaTrailerFrame({
       )}
 
       {showControls && hasActiveVideo && !useAddonEmbed && !isHeroBackground && !embedSrc && (
-        <div className="absolute inset-x-3 top-3 z-20 flex items-center justify-end gap-1.5 pointer-events-none">
+        <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex items-center justify-end gap-1.5">
           <div className="pointer-events-auto flex items-center gap-1.5">
             <button
               type="button"
@@ -370,6 +458,36 @@ export function CinemaTrailerFrame({
             >
               <Maximize2 size={14} />
             </button>
+          </div>
+        </div>
+      )}
+      {mp4Broken && !hasActiveVideo && !isHeroBackground && safeVideoUrl && (
+        <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-black/75 p-4 text-center backdrop-blur-sm">
+          <p className="max-w-md text-xs text-white/90">
+            Este formato/servidor não aceitou reprodução nativa direta no navegador. Você pode tentar no modo Embed
+            ou abrir a fonte externa HTTPS diretamente:
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setMp4Broken(false);
+                setUseEmbedFallback(true);
+              }}
+              className="liquid-glass-accent flex min-h-[36px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-bold text-black"
+            >
+              <Play size={13} fill="currentColor" />
+              <span>Tentar Modo Embed</span>
+            </button>
+            <a
+              href={safeVideoUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="liquid-glass-btn flex min-h-[36px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold text-white"
+            >
+              <ExternalLink size={13} />
+              <span>Abrir Link Direto</span>
+            </a>
           </div>
         </div>
       )}

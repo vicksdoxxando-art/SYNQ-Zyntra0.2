@@ -387,14 +387,14 @@ export function CryptoView({
         </div>
       </header>
 
-      {/* AI Filter: Melhor do Momento + Market Snapshot */}
+      {/* Quant Filter: Statistical 24h Snapshot */}
       <div className="space-y-3 px-4 pt-3 pb-2">
         <div className="rounded-2xl bg-surface-1 p-3.5 hairline">
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
                 <Sparkles size={14} className="text-up" />
-                Filtro IA · Melhor do Momento
+                Filtro Quantitativo · Destaque Estatístico 24h
               </div>
               <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-text-3">
                 <span>{visible.length} ativos ao vivo</span>
@@ -419,7 +419,7 @@ export function CryptoView({
               className="flex h-8 items-center gap-1.5 rounded-lg bg-up px-3 text-[11px] font-bold text-black transition hover:opacity-90 disabled:opacity-45 shrink-0"
             >
               <Sparkles size={12} />
-              {aiPickLoading ? 'Analisando…' : aiPick ? 'Refiltrar IA' : 'Filtrar IA'}
+              {aiPickLoading ? 'Processando…' : aiPick ? 'Recalcular Índice' : 'Análise Quantitativa'}
             </button>
           </div>
 
@@ -435,7 +435,7 @@ export function CryptoView({
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="inline-flex items-center gap-1 rounded bg-up/15 px-1.5 py-0.5 text-[10px] font-bold text-up">
-                      <Flame size={10} /> TOP IA {aiPick.score}/100
+                      <Flame size={10} /> ÍNDICE QUANT {aiPick.score}/100
                     </span>
                     <span className="text-xs font-bold text-white">
                       {aiPick.bestSymbol} · {aiPick.bestName}
@@ -446,9 +446,9 @@ export function CryptoView({
 
                 <div className="shrink-0 text-right">
                   <div className="font-mono text-sm font-bold text-up tabular-nums">
-                    {Math.round(aiPick.probAltaPct)}% Alta
+                    {Math.round(aiPick.probAltaPct)}% F. Compradora
                   </div>
-                  <div className="text-[10px] text-text-3">Risco {aiPick.riskLevel}</div>
+                  <div className="text-[10px] text-text-3">Volatilidade {aiPick.riskLevel}</div>
                 </div>
               </div>
 
@@ -464,7 +464,7 @@ export function CryptoView({
                     </div>
                   </div>
                   <div>
-                    <span className="text-text-3">Fluxo Compra</span>
+                    <span className="text-text-3">Índice Força Compradora</span>
                     <div className="font-mono font-bold text-white">{aiPick.quantMetrics.buyPressurePct}%</div>
                   </div>
                   <div>
@@ -519,7 +519,7 @@ export function CryptoView({
                 className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-white py-2 text-xs font-semibold text-black hover:bg-white/90"
               >
                 <TrendingUp size={13} />
-                Abrir {aiPick.bestSymbol} &amp; Ver Probabilidades
+                Abrir {aiPick.bestSymbol} &amp; Ver Análise Estatística
               </button>
             </div>
           )}
@@ -640,7 +640,14 @@ export function CryptoView({
         )}
       </div>
 
-      {/* Asset Detail & AI Probabilities Sheet */}
+      {/* Fixed Educational / Mathematical Financial Compliance Footer */}
+      <footer className="mx-4 mt-4 rounded-2xl bg-surface-1/80 p-3.5 text-[11px] leading-relaxed text-text-3 hairline">
+        <strong className="text-white">Aviso Legal (Compliance Financeiro):</strong> Os dados, gráficos e cálculos
+        estatísticos exibidos nesta seção têm caráter exclusivamente matemático, informativo e educacional. Não
+        constituem recomendação de compra, venda ou aconselhamento financeiro ou de investimentos.
+      </footer>
+
+      {/* Asset Detail & Statistical Analysis Sheet */}
       <Sheet
         open={Boolean(selected)}
         onClose={() => setSelected(null)}
@@ -691,12 +698,12 @@ export function CryptoView({
               />
             </div>
 
-            {/* Gemini AI Probabilities Card */}
+            {/* Quant Statistical Analysis Card */}
             <div className="space-y-3 rounded-2xl bg-surface-2 p-3.5 hairline">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
                   <Sparkles size={14} className="text-up" />
-                  IA de Probabilidades
+                  Análise Quantitativa 24h
                 </div>
                 <button
                   type="button"
@@ -707,8 +714,8 @@ export function CryptoView({
                   {probLoading
                     ? 'Calculando…'
                     : selectedProb
-                      ? 'Recalcular IA'
-                      : 'Calcular Probabilidades'}
+                      ? 'Recalcular Estatística'
+                      : 'Calcular Análise Estatística'}
                 </button>
               </div>
 
@@ -723,15 +730,15 @@ export function CryptoView({
                   <div className="flex items-center justify-between text-[11px] text-text-3">
                     <span>Horizonte: {selectedProb.horizon}</span>
                     <span>
-                      Confiança IA: <strong className="text-white">{Math.round(selectedProb.confidencePct)}%</strong> · Risco {selectedProb.riskLevel}
+                      Consistência Estatística: <strong className="text-white">{Math.round(selectedProb.confidencePct)}%</strong> · Volatilidade {selectedProb.riskLevel}
                     </span>
                   </div>
 
-                  {/* Probability Bars */}
+                  {/* Statistical Strength Bars */}
                   <div className="space-y-2">
                     <div>
                       <div className="mb-1 flex justify-between text-[11px] font-semibold">
-                        <span className="text-up">Probabilidade de Alta</span>
+                        <span className="text-up">Índice de Força Compradora</span>
                         <span className="font-mono text-up">{Math.round(selectedProb.probAltaPct)}%</span>
                       </div>
                       <div className="h-2 overflow-hidden rounded-full bg-surface-3">
@@ -757,7 +764,7 @@ export function CryptoView({
 
                     <div>
                       <div className="mb-1 flex justify-between text-[11px] font-semibold">
-                        <span className="text-down">Probabilidade de Queda</span>
+                        <span className="text-down">Índice de Pressão Vendedora</span>
                         <span className="font-mono text-down">{Math.round(selectedProb.probQuedaPct)}%</span>
                       </div>
                       <div className="h-2 overflow-hidden rounded-full bg-surface-3">
@@ -807,11 +814,11 @@ export function CryptoView({
 
                   <div className="grid grid-cols-1 gap-2 text-[11px] sm:grid-cols-2">
                     <div className="rounded-xl bg-[#0B0B0D] p-2.5 hairline">
-                      <div className="font-semibold text-up">Cenário de Alta</div>
+                      <div className="font-semibold text-up">Tendência Estatística Positiva</div>
                       <div className="mt-1 text-text-2">{selectedProb.bullScenarioPtBr}</div>
                     </div>
                     <div className="rounded-xl bg-[#0B0B0D] p-2.5 hairline">
-                      <div className="font-semibold text-down">Cenário de Risco</div>
+                      <div className="font-semibold text-down">Fatores de Volatilidade</div>
                       <div className="mt-1 text-text-2">{selectedProb.bearScenarioPtBr}</div>
                     </div>
                   </div>
@@ -837,7 +844,7 @@ export function CryptoView({
                 </div>
               ) : (
                 <p className="text-[11px] text-text-3">
-                  Toque em &ldquo;Calcular Probabilidades&rdquo; para analisar fluxo on-chain, liquidez e chance estatística de alta ou correção.
+                  Toque em &ldquo;Calcular Análise Estatística&rdquo; para processar métricas on-chain, liquidez e índices matemáticos de fluxo e volatilidade (uso estritamente educacional).
                 </p>
               )}
             </div>
@@ -931,6 +938,11 @@ export function CryptoView({
                 </a>
               ) : null;
             })()}
+
+            <div className="rounded-xl bg-surface-1 p-3 text-[10px] leading-relaxed text-text-3 hairline">
+              <strong className="text-text-2">Aviso Legal:</strong> Análise estatística e matemática apenas para fins
+              informativos e educacionais. Não representa recomendação de compra, venda ou consultoria financeira.
+            </div>
           </div>
         )}
       </Sheet>

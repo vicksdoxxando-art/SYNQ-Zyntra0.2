@@ -4,6 +4,10 @@ import {
   hashSecret,
 } from '@/utils/security';
 import {
+  sanitizeSingleLineInput,
+  sanitizeTextInput,
+} from '@/utils/sanitize';
+import {
   clearChatDeletedOverride,
   cloudAcknowledgeWarning,
   cloudAddComment,
@@ -247,6 +251,7 @@ export interface ProfileHighlight {
   ownerId: string;
   title: string;
   coverUrl: string;
+  music?: MusicTrack;
   items: StoryItem[];
 }
 
@@ -1826,6 +1831,25 @@ export function updateUser(userId: string, patch: Partial<AuthUser>): AuthUser |
         ? a.handle
         : (patch.handle ?? a.handle);
     const safePatch: Partial<AuthUser> = { ...patch };
+    if (typeof safePatch.name === 'string') {
+      safePatch.name = sanitizeSingleLineInput(safePatch.name, 60) || a.name;
+    }
+    if (typeof safePatch.bio === 'string') {
+      safePatch.bio = sanitizeTextInput(safePatch.bio, 320);
+    }
+    if (safePatch.statusBubble && typeof safePatch.statusBubble === 'object') {
+      safePatch.statusBubble = {
+        ...safePatch.statusBubble,
+        emoji: sanitizeSingleLineInput(safePatch.statusBubble.emoji ?? '🌑', 12) || '🌑',
+        text: sanitizeSingleLineInput(safePatch.statusBubble.text ?? '', 80),
+      };
+    }
+    if (Array.isArray(safePatch.badges)) {
+      safePatch.badges = safePatch.badges.map((b) => ({
+        ...b,
+        label: sanitizeSingleLineInput(b.label, 32),
+      }));
+    }
     if ('banner' in safePatch) {
       if (!safePatch.banner) {
         safePatch.banner = undefined;
@@ -2494,16 +2518,21 @@ export function createPost(input: {
   audioTrack?: string;
 }): Post {
   const posts = getPosts();
+  const cleanCaption = sanitizeTextInput(input.caption, 2200);
   const extractedHashtags = Array.from(
     new Set(
-      (input.caption.match(/#[a-zA-Z0-9_À-ÿ]+/g) || []).map((t) =>
+      (cleanCaption.match(/#[a-zA-Z0-9_À-ÿ]+/g) || []).map((t) =>
         t.slice(1).toLowerCase()
       )
     )
   );
   const mergedTags = Array.from(
-    new Set([...(input.tags ?? []), ...extractedHashtags])
+    new Set([
+      ...(input.tags ?? []).map((t) => sanitizeSingleLineInput(t, 40)).filter(Boolean),
+      ...extractedHashtags,
+    ])
   );
+  const cleanNiche = input.niche ? sanitizeSingleLineInput(input.niche, 60) : undefined;
   const created: Post = {
     id: `post-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     authorId: input.authorId,
@@ -2513,13 +2542,17 @@ export function createPost(input: {
     authorVerified: input.authorVerified,
     authorBadgeTier: input.authorBadgeTier,
     isOfficial: input.isOfficial,
-    caption: input.caption,
+    caption: cleanCaption,
     media: input.media,
     music: input.music,
     kind: input.kind,
-    niche: input.niche,
+    niche: cleanNiche,
     tags: mergedTags,
-    audioTrack: input.music ? `${input.music.title} — ${input.music.artist}` : input.audioTrack,
+    audioTrack: input.music
+      ? sanitizeSingleLineInput(`${input.music.title} — ${input.music.artist}`, 160)
+      : input.audioTrack
+        ? sanitizeSingleLineInput(input.audioTrack, 160)
+        : undefined,
     likes: 0,
     likedByIds: [],
     savedByIds: [],
@@ -2589,6 +2622,8 @@ export function addComment(
       a.handle.toLowerCase() === comment.handle.toLowerCase()
   );
   const badgeTier = authorAcc ? resolveBadgeTier(authorAcc) : 'none';
+  const cleanText = sanitizeTextInput(comment.text, 1000);
+  if (!cleanText.trim()) return;
   const newComment: PostComment = {
     id: commentId,
     authorId: comment.authorId ?? authorAcc?.id ?? 'local',
@@ -2598,7 +2633,7 @@ export function addComment(
     authorBadgeTier: badgeTier,
     authorVerified: badgeTier !== 'none',
     isOfficial: Boolean(authorAcc?.isOfficial),
-    text: comment.text,
+    text: cleanText,
     createdAt: Date.now(),
     likes: 0,
     likedByIds: [],
@@ -2618,7 +2653,7 @@ export function addComment(
       category: 'comment',
       actorHandle: newComment.handle,
       actorName: newComment.author,
-      text: `comentou na sua publicação: "${comment.text.slice(0, 48)}"`,
+      text: `comentou na sua publicação: "${cleanText.slice(0, 48)}"`,
     });
   }
 }
@@ -2702,7 +2737,7 @@ export function addStory(input: {
     authorAvatar: input.authorAvatar,
     authorVerified: input.authorVerified,
     authorBadgeTier: input.authorBadgeTier,
-    caption: input.caption,
+    caption: sanitizeTextInput(input.caption, 500),
     media: input.media,
     music: input.music,
     createdAt: Date.now(),
@@ -2737,31 +2772,46 @@ export function getHighlights(): ProfileHighlight[] {
 export function addHighlight(input: {
   title: string;
   coverUrl: string;
-  caption: string;
-  media: PreparedMedia;
+  caption?: string;
+  media?: PreparedMedia;
+  music?: MusicTrack;
+  items?: Array<{ media: PreparedMedia; caption?: string; music?: MusicTrack }>;
   user: AuthUser;
 }): ProfileHighlight {
   const list = getHighlights();
+  const now = Date.now();
+  const sourceItems =
+    Array.isArray(input.items) && input.items.length > 0
+      ? input.items
+      : input.media
+        ? [{ media: input.media, caption: input.caption || '', music: input.music }]
+        : [];
+  const builtItems: StoryItem[] = sourceItems.slice(0, 20).map((entry, idx) => ({
+    id: `hl-item-${now}-${idx}`,
+    authorId: input.user.id,
+    authorName: input.user.name,
+    authorHandle: input.user.handle,
+    authorAvatar: input.user.avatar,
+    authorVerified: input.user.verified,
+    authorBadgeTier: input.user.badgeTier,
+    caption: sanitizeTextInput(entry.caption ?? input.caption ?? '', 500),
+    media: entry.media,
+    music: entry.music ?? input.music,
+    createdAt: now + idx,
+    viewedByIds: [],
+  }));
+  const resolvedCover =
+    input.coverUrl ||
+    builtItems[0]?.media.posterUrl ||
+    builtItems[0]?.media.dataUrl ||
+    '';
   const created: ProfileHighlight = {
-    id: `hl-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+    id: `hl-${now}-${Math.random().toString(36).slice(2, 5)}`,
     ownerId: input.user.id,
-    title: input.title,
-    coverUrl: input.coverUrl,
-    items: [
-      {
-        id: `hl-item-${Date.now()}`,
-        authorId: input.user.id,
-        authorName: input.user.name,
-        authorHandle: input.user.handle,
-        authorAvatar: input.user.avatar,
-        authorVerified: input.user.verified,
-        authorBadgeTier: input.user.badgeTier,
-        caption: input.caption,
-        media: input.media,
-        createdAt: Date.now(),
-        viewedByIds: [],
-      },
-    ],
+    title: sanitizeSingleLineInput(input.title, 50) || 'Destaque',
+    coverUrl: resolvedCover,
+    ...(input.music ? { music: input.music } : {}),
+    items: builtItems,
   };
   writeJson(STORAGE_KEYS.HIGHLIGHTS, [created, ...list]);
   void cloudAddHighlight(created);
@@ -3025,6 +3075,7 @@ export function getChatNotes(): ChatNote[] {
 export function upsertChatNote(input: ChatNote): ChatNote[] {
   const freshNote: ChatNote = {
     ...input,
+    text: sanitizeSingleLineInput(input.text, 80),
     updatedAt: Date.now(),
   };
   const existing = getChatNotes().filter((n) => n.userId !== freshNote.userId);
@@ -3091,7 +3142,7 @@ export function createGroupThread(input: {
   memberIds: string[];
 }): ChatThread {
   const chats = getChats();
-  const title = input.title.trim() || 'Grupo Watch Party';
+  const title = sanitizeSingleLineInput(input.title, 60) || 'Grupo Watch Party';
   const groupId = `grp-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
   const participants = Array.from(new Set([input.currentUserId, ...input.memberIds]));
   const created: ChatThread = {
@@ -3119,6 +3170,8 @@ export function sendChatMessage(
   media?: PreparedMedia
 ): ChatThread[] {
   clearChatDeletedOverride(chatId, senderId);
+  const cleanText = sanitizeTextInput(text, 4000);
+  if (!cleanText.trim() && !media) return getChats();
   const msgId = `msg-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
   const chats = getChats().map((c) => {
     if (c.id !== chatId) return c;
@@ -3126,7 +3179,7 @@ export function sendChatMessage(
       id: msgId,
       senderId,
       senderName,
-      text,
+      text: cleanText,
       media,
       createdAt: Date.now(),
     };
@@ -3137,7 +3190,7 @@ export function sendChatMessage(
     };
   });
   writeJson(STORAGE_KEYS.CHATS, chats);
-  void cloudSendMessage(chatId, senderId, senderName, text, media, msgId);
+  void cloudSendMessage(chatId, senderId, senderName, cleanText, media, msgId);
   return chats;
 }
 
@@ -3255,6 +3308,8 @@ export function submitReport(input: Omit<ReportEntry, 'id' | 'createdAt' | 'stat
   const reports = getReports();
   const created: ReportEntry = {
     ...input,
+    reason: sanitizeSingleLineInput(input.reason, 120) || 'Violação das diretrizes',
+    contentPreview: sanitizeTextInput(input.contentPreview, 600),
     id: `rep-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
     createdAt: Date.now(),
     status: 'open',
@@ -3312,8 +3367,8 @@ export function publishOfficialAnnouncement(input: {
   const list = getOfficialAnnouncements();
   const created: OfficialAnnouncement = {
     id: `ann-${Date.now()}`,
-    title: input.title.trim(),
-    body: input.body.trim(),
+    title: sanitizeSingleLineInput(input.title, 120),
+    body: sanitizeTextInput(input.body, 2000),
     tag: input.tag,
     videoUrl: input.videoUrl?.trim() || undefined,
     createdAt: Date.now(),
@@ -3342,9 +3397,9 @@ export function createCommunityRequest(input: {
   const list = getCommunityRequests();
   const created: CommunityRequest = {
     id: `req-${Date.now()}`,
-    title: input.title.trim(),
+    title: sanitizeSingleLineInput(input.title, 120),
     category: input.category,
-    note: input.note.trim(),
+    note: sanitizeTextInput(input.note, 400),
     authorId: input.user.id,
     authorHandle: input.user.handle,
     upvoterIds: [input.user.id],
@@ -3693,10 +3748,10 @@ export function prepareFile(
 
         if (canCapture && vidEl.videoWidth > 0 && vidEl.duration > 0) {
           try {
-            const maxW = 540;
-            const scale = Math.min(1, maxW / vidEl.videoWidth);
-            const outW = Math.max(240, Math.round(vidEl.videoWidth * scale));
-            const outH = Math.max(240, Math.round(vidEl.videoHeight * scale));
+            const maxDim = 720;
+            const scale = Math.min(1, maxDim / Math.max(vidEl.videoWidth, vidEl.videoHeight));
+            const outW = Math.max(2, Math.round((vidEl.videoWidth * scale) / 2) * 2);
+            const outH = Math.max(2, Math.round((vidEl.videoHeight * scale) / 2) * 2);
             const c = document.createElement('canvas');
             c.width = outW;
             c.height = outH;

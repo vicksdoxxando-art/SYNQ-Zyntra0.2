@@ -12,6 +12,7 @@ import { Avatar } from '@/components/Avatar';
 import { VerifiedBadge } from '@/components/VerifiedBadge';
 import { MediaCaptureEditor } from '@/components/MediaCaptureEditor';
 import { MusicPickerSheet } from '@/components/MusicPickerSheet';
+import { sanitizeRenderText, sanitizeTextInput } from '@/utils/sanitize';
 
 interface ComposerProps {
   open: boolean;
@@ -36,6 +37,7 @@ export function Composer({
   const [musicPickerOpen, setMusicPickerOpen] = useState(false);
   const [kind, setKind] = useState<'reel' | 'post'>(defaultKind);
   const [niche, setNiche] = useState<string>(defaultNiche);
+  const [isLandscapeVideo, setIsLandscapeVideo] = useState(false);
 
   useEffect(() => {
     if (open) {
@@ -53,7 +55,8 @@ export function Composer({
   };
 
   const submit = () => {
-    if (!caption.trim() && !media) return;
+    const cleanCaption = sanitizeTextInput(caption, 2200);
+    if (!cleanCaption.trim() && !media) return;
     createPost({
       authorId: user.id,
       authorName: user.name,
@@ -62,7 +65,7 @@ export function Composer({
       authorVerified: Boolean(user.verified || user.isOfficial),
       authorBadgeTier: user.badgeTier,
       isOfficial: Boolean(user.isOfficial),
-      caption: caption.trim(),
+      caption: cleanCaption,
       media: media ?? undefined,
       music,
       kind,
@@ -110,7 +113,7 @@ export function Composer({
                     kind === k ? 'bg-white text-black' : 'bg-surface-3 text-text-2'
                   }`}
                 >
-                  {k === 'reel' ? 'Reel' : 'Post'}
+                  {k === 'reel' ? 'Take' : 'Post'}
                 </button>
               ))}
             </div>
@@ -122,6 +125,7 @@ export function Composer({
               confirmLabel="Continuar para legenda"
               onCancel={resetAndClose}
               onConfirm={(res) => {
+                setIsLandscapeVideo(false);
                 setMedia(res.media);
                 if (res.music) setMusic(res.music);
                 if (res.media.kind === 'video') setKind('reel');
@@ -129,7 +133,7 @@ export function Composer({
             />
           ) : (
             <div className="space-y-3">
-              <div className="relative overflow-hidden rounded-2xl bg-black hairline">
+              <div className="relative flex items-center justify-center overflow-hidden rounded-2xl bg-black hairline">
                 {media.kind === 'video' ? (
                   <video
                     src={media.dataUrl}
@@ -138,14 +142,19 @@ export function Composer({
                     muted
                     playsInline
                     controls={!media.isBoomerang}
+                    onLoadedMetadata={(e) => {
+                      const v = e.currentTarget;
+                      setIsLandscapeVideo(v.videoWidth > v.videoHeight);
+                    }}
                     style={{ filter: media.filter || undefined }}
-                    className="max-h-72 w-full object-cover"
+                    data-landscape={isLandscapeVideo ? '1' : '0'}
+                    className="block max-h-72 max-w-full h-auto w-auto bg-black object-contain"
                   />
                 ) : (
                   <img
                     src={media.dataUrl}
                     alt="Preview"
-                    className="max-h-72 w-full object-contain"
+                    className="block max-h-72 max-w-full h-auto w-auto object-contain"
                   />
                 )}
 
@@ -156,7 +165,7 @@ export function Composer({
                       style={{ left: `${ov.x}%`, top: `${ov.y}%`, color: ov.color }}
                       className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 text-base font-bold drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)]"
                     >
-                      {ov.text}
+                      {sanitizeRenderText(ov.text)}
                     </div>
                   ))}
 

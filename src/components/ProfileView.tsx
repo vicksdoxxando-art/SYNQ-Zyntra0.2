@@ -38,6 +38,7 @@ import {
   sanitizeExternalUrl,
 } from '@/utils/format';
 import { ambientPlayer } from '@/utils/audio';
+import { sanitizeRenderText } from '@/utils/sanitize';
 import type { ReportTarget } from '@/components/ReportModal';
 
 interface ProfileViewProps {
@@ -319,7 +320,7 @@ export function ProfileView({
                     ? onViewStories(myStories, 0, user.name, null)
                     : onOpenStoryComposer()
                 }
-                aria-label={hasStoryRing ? 'Ver seu story' : 'Adicionar um story'}
+                aria-label={hasStoryRing ? 'Ver seu momento' : 'Adicionar um momento'}
                 className="block rounded-full bg-[#0B0B0D] p-[3px] shadow-xl"
               >
                 <Avatar
@@ -333,8 +334,8 @@ export function ProfileView({
               <button
                 type="button"
                 onClick={onOpenStoryComposer}
-                aria-label="Publicar no Story"
-                title="Publicar no Story"
+                aria-label="Publicar no Momento"
+                title="Publicar no Momento"
                 className="absolute bottom-0.5 right-0.5 z-30 flex h-7 w-7 items-center justify-center rounded-full bg-white text-black shadow-md ring-[3px] ring-[#0B0B0D] transition active:scale-95"
               >
                 <Plus size={15} strokeWidth={2.6} />
@@ -349,7 +350,7 @@ export function ProfileView({
               >
                 <div className="relative rounded-2xl bg-surface-2 px-3 py-1.5 text-xs text-text shadow-md hairline">
                   <span className="mr-1.5">{user.statusBubble.emoji}</span>
-                  <span className="text-text-2">{user.statusBubble.text}</span>
+                  <span className="text-text-2">{sanitizeRenderText(user.statusBubble.text)}</span>
                 </div>
                 <span className="absolute -bottom-1.5 left-2 h-2 w-2 rounded-full bg-surface-2 hairline" />
                 <span className="absolute -bottom-3 left-0.5 h-1.5 w-1.5 rounded-full bg-surface-2 hairline" />
@@ -361,7 +362,9 @@ export function ProfileView({
         {/* Name, Verified Checkmark, Custom PNG/GIF Badges, Handle & Real Follower/Following Counts */}
         <div className="mt-3">
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-xl font-bold tracking-tight text-white">{user.name}</h1>
+            <h1 className="text-xl font-bold tracking-tight text-white">
+              {sanitizeRenderText(user.name)}
+            </h1>
             <VerifiedBadge
               tier={user.badgeTier}
               verified={user.verified}
@@ -370,10 +373,14 @@ export function ProfileView({
               holderHandle={user.handle}
             />
             {user.badges.map((badge) => (
-              <span key={badge.id} title={badge.label} className="inline-flex items-center">
+              <span
+                key={badge.id}
+                title={sanitizeRenderText(badge.label)}
+                className="inline-flex items-center"
+              >
                 <img
                   src={badge.dataUrl}
-                  alt={badge.label}
+                  alt={sanitizeRenderText(badge.label)}
                   className="h-5 w-5 rounded-sm object-contain"
                 />
               </span>
@@ -442,7 +449,7 @@ export function ProfileView({
 
         {/* Written Bio + Safe Link */}
         {user.bio && (
-          <p className="mt-3 text-sm leading-relaxed text-text">{user.bio}</p>
+          <p className="mt-3 text-sm leading-relaxed text-text">{sanitizeRenderText(user.bio)}</p>
         )}
         {safeHref && (
           user.settings?.confirmExternalLinks ? (
@@ -643,12 +650,14 @@ export function ProfileView({
                 <span className="h-14 w-14 overflow-hidden rounded-full bg-surface-1 p-[2px] hairline">
                   <img
                     src={hl.coverUrl}
-                    alt={hl.title}
+                    alt={sanitizeRenderText(hl.title)}
                     referrerPolicy="no-referrer"
                     className="h-full w-full rounded-full object-cover"
                   />
                 </span>
-                <span className="max-w-[60px] truncate text-[11px] text-text-2">{hl.title}</span>
+                <span className="max-w-[60px] truncate text-[11px] text-text-2">
+                  {sanitizeRenderText(hl.title)}
+                </span>
               </button>
             ))}
           </div>
@@ -803,7 +812,7 @@ export function ProfileView({
           }`}
         >
           <Play size={14} fill={tab === 'reels' ? 'currentColor' : 'none'} />
-          Reels
+          Takes
         </button>
         <button
           onClick={() => setTab('saved')}
@@ -816,13 +825,13 @@ export function ProfileView({
         </button>
       </div>
 
-      {/* 3-Column Grid */}
+      {/* Responsive 3/4-Column Grid */}
       {gridItems.length === 0 ? (
         <div className="py-12 text-center text-xs text-text-3">
           {tab === 'saved' ? 'Nenhum post salvo ainda.' : 'Nenhuma publicação ainda.'}
         </div>
       ) : (
-        <div className="grid grid-cols-3 gap-0.5 pt-0.5">
+        <div className="grid grid-cols-3 gap-1 pt-0.5 md:grid-cols-4">
           {gridItems.map((item) => {
             const imgSrc =
               item.media?.posterUrl ||
@@ -835,14 +844,14 @@ export function ProfileView({
                   if (item.kind === 'reel') onOpenReel(item.id);
                   else onOpenPhotoPost(item);
                 }}
-                className="relative aspect-square overflow-hidden bg-surface-1 text-left"
+                className="relative aspect-square w-full overflow-hidden bg-black text-left"
               >
                 {imgSrc ? (
                   <img
                     src={imgSrc}
                     alt={item.caption || 'Grid item'}
                     referrerPolicy="no-referrer"
-                    className="h-full w-full object-cover"
+                    className="h-full w-full object-contain"
                   />
                 ) : item.media?.kind === 'video' ? (
                   <VaultVideo
@@ -853,7 +862,7 @@ export function ProfileView({
                     muted
                     playsInline
                     preload="metadata"
-                    className="h-full w-full object-cover"
+                    className="h-full w-full object-contain"
                   />
                 ) : (
                   <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-surface-2 to-bg p-2 text-center">

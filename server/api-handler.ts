@@ -9,7 +9,6 @@ import {
   fetchCinemaCatalog,
   healCinemaStateIfNeeded,
   nominateCandidateToCinemaState,
-  probeCinemaAddonStreams,
   resolveCinemaTrailerLive,
   runAutonomousCinemaCuration,
   tickCinemaStateSync,
@@ -1178,8 +1177,8 @@ function buildQuantBestPickFallback(
     probAltaPct: clamp(Math.round(q.probAltaPct), 5, 95),
     riskLevel,
     marketRegime,
-    headlinePtBr: `${chosen.symbol} lidera o filtro quantitativo SYNQ (${Math.round(q.probAltaPct)}% prob. alta 24h).`,
-    reasoningPtBr: `Com profundidade estimada de $${Math.round(chosenDepthUsd).toLocaleString('en-US')}, pressão compradora bayesiana de ${q.buyPressurePct}% e relação risco/retorno ${q.riskReward}x, ${chosen.name} (${chosen.symbol}) apresenta a melhor assimetria estatística na categoria ${category}. Volatilidade 24h estimada em ${q.volatility24hPct}%.`,
+    headlinePtBr: `${chosen.symbol} lidera o destaque estatístico 24h SYNQ (${Math.round(q.probAltaPct)}% índice de força compradora).`,
+    reasoningPtBr: `Com profundidade estimada de $${Math.round(chosenDepthUsd).toLocaleString('en-US')}, índice de força compradora de ${q.buyPressurePct}% e relação risco/volatilidade ${q.riskReward}x, ${chosen.name} (${chosen.symbol}) apresenta o maior índice quantitativo na categoria ${category} (fins educacionais, sem recomendação financeira). Volatilidade 24h estimada em ${q.volatility24hPct}%.`,
     criteriaMatched,
     runnerUps,
     quantMetrics: q,
@@ -1208,21 +1207,21 @@ function buildQuantProbFallback(target: CryptoAssetPayload, quant: QuantMetrics)
     confidencePct: Math.round(clamp(quant.confidencePct, 25, 94)),
     horizon: '24h',
     riskLevel,
-    bullScenarioPtBr: `Manutenção do fluxo comprador acima de ${quant.buyPressurePct}% pode sustentar extensão de alta com R/R de ${quant.riskReward}x.`,
-    bearScenarioPtBr: `Perda de volume ou aumento de volatilidade (${quant.volatility24hPct}%) favorece realização até suportes recentes.`,
-    rationalePtBr: `Leitura estatística em tempo real para ${target.symbol}: EV 24h de ${quant.ev24hPct >= 0 ? '+' : ''}${quant.ev24hPct}%, score quantitativo ${Math.round(quant.quantScore)}/100 e giro diário ${(quant.turnoverRatio * 100).toFixed(1)}%.`,
+    bullScenarioPtBr: `Leitura matemática de força compradora em ${quant.buyPressurePct}% e razão estatística de ${quant.riskReward}x (dados históricos/educacionais).`,
+    bearScenarioPtBr: `Oscilação de volume ou aumento de volatilidade (${quant.volatility24hPct}%) eleva a dispersão estatística de curto prazo.`,
+    rationalePtBr: `Leitura estatística em tempo real para ${target.symbol}: variação matemática 24h de ${quant.ev24hPct >= 0 ? '+' : ''}${quant.ev24hPct}%, score quantitativo ${Math.round(quant.quantScore)}/100 e giro diário ${(quant.turnoverRatio * 100).toFixed(1)}%. Dados educacionais; não constitui recomendação de investimento.`,
     keySignals: [
       {
-        label: `Pressão compradora: ${quant.buyPressurePct}%`,
-        impact: quant.buyPressurePct >= 52 ? 'positivo' : 'neutro',
+        label: `Índice de força compradora: ${quant.buyPressurePct}%`,
+        impact: quant.buyPressurePct >= 52 ? 'elevado' : 'neutro',
       },
       {
         label: `Volatilidade 24h: ${quant.volatility24hPct}%`,
-        impact: quant.volatility24hPct > 15 ? 'cautela' : 'estável',
+        impact: quant.volatility24hPct > 15 ? 'alta oscilação' : 'moderada',
       },
       {
         label: `Score Quant SYNQ: ${Math.round(quant.quantScore)}/100`,
-        impact: quant.quantScore >= 60 ? 'favorável' : 'moderado',
+        impact: quant.quantScore >= 60 ? 'alto' : 'moderado',
       },
     ],
     quantMetrics: quant,
@@ -1275,11 +1274,11 @@ export async function runCryptoGeminiAnalysis(body: {
       try {
         const response = await generateContentWithRetry(ai, {
           model: 'gemini-4-hydrogen',
-          contents: `Você recebeu uma lista de ativos reais ao vivo (categoria="${category}") já pré-calculada com um modelo matemático quantitativo em "quantModel" (score composto log-liquidez + turnover + fluxo bayesiano com suavização de Laplace + momentum multi-horizonte + volatilidade + EV 24h). Filtre o MELHOR ativo do momento ponderando o quantModel e os fundamentos on-chain/mercado, escolhendo obrigatoriamente bestAssetId exato da lista:\n${JSON.stringify(compactList)}`,
+          contents: `Você recebeu uma lista de ativos ao vivo (categoria="${category}") pré-calculada com métricas matemáticas em "quantModel" (liquidez, turnover, força compradora bayesiana, momentum e volatilidade 24h). Identifique o DESTAQUE ESTATÍSTICO 24h estritamente por critérios matemáticos, sem emitir recomendação de compra/investimento, escolhendo bestAssetId exato da lista:\n${JSON.stringify(compactList)}`,
           config: {
             thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             systemInstruction:
-              'Você é um analista quantitativo de criptomoedas e memecoins on-chain. Use os valores matemáticos de quantModel como base rigorosa. Escolha obrigatoriamente bestAssetId igual a um "id" existente na lista. Responda estritamente em Português do Brasil de forma técnica e transparente sobre risco.',
+              'Você é um sistema estatístico descritivo de criptoativos. Use os valores matemáticos de quantModel de forma estritamente informativa e educacional. Nunca recomende compra, venda ou investimento. Escolha bestAssetId igual a um "id" existente na lista e responda em Português do Brasil.',
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
@@ -1375,10 +1374,10 @@ export async function runCryptoGeminiAnalysis(body: {
       return { status: 200, data: quantPayload };
     }
 
-    // Probabilities analysis for a single asset
+    // Statistical analysis for a single asset
     const target = body.asset;
     if (!target || !target.symbol) {
-      return { status: 400, error: 'Selecione um token para calcular probabilidades.' };
+      return { status: 400, error: 'Selecione um token para calcular a análise estatística.' };
     }
 
     const quant = computeQuantitativeMetrics(target);
@@ -1398,11 +1397,11 @@ export async function runCryptoGeminiAnalysis(body: {
       const compactTarget = compactAssetForPrompt({ ...target, quant });
       const response = await generateContentWithRetry(ai, {
         model: 'gemini-4-hydrogen',
-        contents: `Analise as probabilidades estatísticas de movimento nas próximas 24h para este ativo com base em suas métricas reais ao vivo e nos cálculos matemáticos em "quantModel" (softmax probabilístico já calibrado: Alta=${quant.probAltaPct}%, Lateral=${quant.probLateralPct}%, Queda=${quant.probQuedaPct}%, EV=${quant.ev24hPct}%, Vol=${quant.volatility24hPct}%, Pressão Compradora Bayesiana=${quant.buyPressurePct}%, R/R=${quant.riskReward}):\n${JSON.stringify(compactTarget)}`,
+        contents: `Calcule os índices estatísticos descritivos nas últimas/próximas 24h para este ativo com base em suas métricas reais e nos cálculos em "quantModel" (Índice Força Compradora=${quant.probAltaPct}%, Equilíbrio=${quant.probLateralPct}%, Pressão Vendedora=${quant.probQuedaPct}%, EV=${quant.ev24hPct}%, Vol=${quant.volatility24hPct}%, Pressão Bayesiana=${quant.buyPressurePct}%, R/R=${quant.riskReward}):\n${JSON.stringify(compactTarget)}`,
         config: {
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           systemInstruction:
-            'Você é uma IA quantitativa de probabilidades cripto e DEX. Mantenha consistência estrita com o quantModel matemático fornecido e garanta que probAltaPct + probLateralPct + probQuedaPct somem exatamente 100. Seja realista sobre liquidez e volatilidade e responda em Português do Brasil.',
+            'Você é um módulo estatístico descritivo de criptoativos. Mantenha consistência estrita com o quantModel matemático, faça probAltaPct + probLateralPct + probQuedaPct somarem 100 e NÃO forneça recomendação de compra ou investimento. Responda de forma educacional em Português do Brasil.',
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -1478,8 +1477,8 @@ export async function runCryptoGeminiAnalysis(body: {
           confidencePct,
           horizon: String(parsed.horizon || '24h'),
           riskLevel: String(parsed.riskLevel || 'Moderado'),
-          bullScenarioPtBr: String(parsed.bullScenarioPtBr || 'Continuidade de fluxo comprador e rompimento de resistência.'),
-          bearScenarioPtBr: String(parsed.bearScenarioPtBr || 'Realização de lucros e recuo para suporte de liquidez.'),
+          bullScenarioPtBr: String(parsed.bullScenarioPtBr || 'Variação histórica positiva de fluxo comprador (leitura puramente matemática).'),
+          bearScenarioPtBr: String(parsed.bearScenarioPtBr || 'Dispersão estatística de curto prazo associada à volatilidade do par.'),
           rationalePtBr: String(parsed.rationalePtBr || ''),
           keySignals: safeSignals,
           quantMetrics: quant,
@@ -2154,19 +2153,6 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
       const dubbedOnly = urlObj.searchParams.get('dubbed') === 'strict';
       const catalog = await fetchCinemaCatalog({ query, category, cursor, page, dubbedOnly });
       sendJson(res, 200, catalog);
-      return;
-    }
-
-    if (pathname === '/api/cinema/probe-streams' && method === 'GET') {
-      const imdbId = urlObj.searchParams.get('imdbId') || '';
-      const tmdbId = urlObj.searchParams.get('tmdbId') || '';
-      const rawCat = urlObj.searchParams.get('category') || 'Filme';
-      const category: CinemaCategory =
-        rawCat === 'Anime' || rawCat === 'Série' || rawCat === 'Ao Vivo' ? rawCat : 'Filme';
-      const season = Number(urlObj.searchParams.get('season') || 1) || 1;
-      const episode = Number(urlObj.searchParams.get('episode') || 1) || 1;
-      const probed = await probeCinemaAddonStreams({ imdbId, tmdbId, category, season, episode });
-      sendJson(res, 200, probed);
       return;
     }
 

@@ -55,10 +55,56 @@ function slugifyId(title, category, idx) {
   return `cin-${category.toLowerCase().slice(0, 3)}-${slug || idx}-${idx}`;
 }
 var youtubeOembedCache = /* @__PURE__ */ new Map();
-var UNOFFICIAL_TRAILER_RE = /trailers?\s*exclusiv|trailers?\s*br\b|mundo\s*dos\s*trailers|canal\s*dos\s*trailers|cine\s*trailer|screen\s*culture|kh\s*studio|royal\s*trailer|teaser\s*pro|fan[\s-]?made|concept\s*trailer|top\s*trailers|trailer\s*city|fandub|dublagem\s*de\s*f[aã]|rapid\s*trailer|trailer\s*spot|one\s*media\b|joblo|kinocheck|\b(react|review|an[aá]lise|explicado|resumo|parody|ai\s*trailer|fake)\b/i;
+var UNOFFICIAL_TRAILER_RE = /trailers?\s*exclusiv|trailers?\s*br\b|mundo\s*dos\s*trailers|canal\s*dos\s*trailers|cine\s*trailer|screen\s*culture|kh\s*studio|royal\s*trailer|teaser\s*pro|fan[\s-]?made|concept\s*trailer|top\s*trailers|trailer\s*city|fandub|dublagem\s*de\s*f[aã]|rapid\s*trailer|trailer\s*spot|one\s*media\b|joblo|kinocheck|\b(react|reaction|review|an[aá]lise|explicado|resumo|recap|parody|ai\s*trailer|fake|shorts?|gameplay|making\s*of|behind\s*the\s*scenes|bastidores|interview|entrevista|podcast|soundtrack|ost|breakdown|ending\s*explained)\b/i;
 var OFFICIAL_PTBR_CHANNEL_RE = /sony\s*pictures\s*brasil|warner\s*bros\.?\s*(pictures\s*)?brasil|universal\s*pictures\s*brasil|paramount\s*(pictures\s*)?brasil|disney\s*(brasil|plus)|20th\s*century\s*(studios\s*)?brasil|marvel\s*brasil|dc\s*brasil|netflix\s*brasil|prime\s*video\s*brasil|max\s*brasil|hbo\s*(brasil|max)|apple\s*tv|paris\s*filmes|diamond\s*films|imagem\s*filmes|globoplay|playarte|crunchyroll\s*brasil|star\+|telecine|lionsgate\s*brasil/i;
-var OFFICIAL_GLOBAL_CHANNEL_RE = /warner\s*bros|universal\s*pictures|sony\s*pictures|paramount\s*pictures|walt\s*disney|marvel\s*entertainment|20th\s*century|netflix|prime\s*video|amazon\s*mgm|hbo|max\b|apple\s*tv|a24|lionsgate|blumhouse|focus\s*features|neon|searchlight|mgm|pixar|dreamworks|illumination|peacock|hulu|showtime|starz|fx\s*networks|amc|syfy|legendary|miramax|studio\s*canal|dc\b/i;
+var OFFICIAL_GLOBAL_CHANNEL_RE = /warner\s*bros|universal\s*pictures|sony\s*pictures|paramount\s*pictures|walt\s*disney|marvel\s*entertainment|20th\s*century|netflix|prime\s*video|amazon\s*mgm|hbo\s*max|hbo\b|stream\s*on\s*max|max\s*brasil|apple\s*tv|a24|lionsgate|blumhouse|focus\s*features|neon|searchlight|mgm|pixar|dreamworks|illumination|peacock|hulu|showtime|starz|fx\s*networks|amc|syfy|legendary|miramax|studio\s*canal|dc\s*(comics|entertainment|studios?)\b/i;
 var OFFICIAL_ANIME_CHANNEL_RE = /crunchyroll|toho(\s*animation)?|aniplex|kadokawa|mappa|bandai(\s*namco)?|shonen\s*jump|jump\s*comics|viz\s*media|pony\s*canyon|avex|ufotable|kyoto\s*animation|bones|studio\s*ghibli|trigger|wit\s*studio|cloverworks|toei\s*animation|kodansha|tms\s*entertainment|shochiku|king\s*records|netflix\s*anime/i;
+var TITLE_MATCH_STOPWORDS = /* @__PURE__ */ new Set([
+  "the",
+  "and",
+  "for",
+  "with",
+  "from",
+  "into",
+  "this",
+  "that",
+  "you",
+  "your",
+  "are",
+  "was",
+  "com",
+  "dos",
+  "das",
+  "para",
+  "por",
+  "uma",
+  "uns",
+  "umas",
+  "nos",
+  "nas",
+  "aos",
+  "del",
+  "las",
+  "los",
+  "les",
+  "filme",
+  "movie",
+  "serie",
+  "series",
+  "anime",
+  "part",
+  "parte",
+  "season",
+  "temporada",
+  "vol",
+  "volume",
+  "episode",
+  "episodio",
+  "official",
+  "oficial",
+  "trailer",
+  "teaser"
+]);
 function isUnofficialTrailerSource(authorName, videoTitle) {
   const author = String(authorName || "").trim();
   const title = String(videoTitle || "").trim();
@@ -66,27 +112,49 @@ function isUnofficialTrailerSource(authorName, videoTitle) {
   if (title && UNOFFICIAL_TRAILER_RE.test(title)) return true;
   return false;
 }
+function normalizeForStrictMatch(text) {
+  return String(text || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+}
 function normalizeMatchTokens(text) {
-  return text.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter((w) => w.length >= 3 && !["the", "and", "com", "dos", "das", "para", "por", "filme", "movie", "serie", "series", "anime"].includes(w));
+  return normalizeForStrictMatch(text).split(/\s+/).filter((w) => w.length >= 2 && !TITLE_MATCH_STOPWORDS.has(w));
+}
+function escapeRegexLiteral(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function hasWholeWord(haystackNorm, token) {
+  return new RegExp(`(?:^|\\s)${escapeRegexLiteral(token)}(?:\\s|$)`).test(haystackNorm);
+}
+function matchesSingleCandidateTitle(vidNorm, candidateTitle) {
+  const clean = normalizeForStrictMatch(candidateTitle || "");
+  if (!clean) return false;
+  if (clean.length >= 4 && new RegExp(`(?:^|\\s)${escapeRegexLiteral(clean)}(?:\\s|$)`).test(vidNorm)) {
+    return true;
+  }
+  const tokens = normalizeMatchTokens(clean);
+  if (tokens.length === 0) return false;
+  const matchedCount = tokens.filter((tok) => hasWholeWord(vidNorm, tok)).length;
+  if (tokens.length <= 2) {
+    return matchedCount === tokens.length;
+  }
+  return matchedCount >= Math.ceil(tokens.length * 0.75);
 }
 function isRelevantTrailerTitle(videoTitle, targetTitle, originalTitle) {
-  const normVid = videoTitle.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-  const titleTokens = [
-    ...normalizeMatchTokens(targetTitle),
-    ...originalTitle ? normalizeMatchTokens(originalTitle) : []
-  ];
-  if (titleTokens.length === 0) return true;
-  return titleTokens.some((tok) => normVid.includes(tok));
+  const vidNorm = normalizeForStrictMatch(videoTitle);
+  if (!vidNorm) return false;
+  if (!targetTitle.trim() && !(originalTitle || "").trim()) return true;
+  return matchesSingleCandidateTitle(vidNorm, targetTitle) || matchesSingleCandidateTitle(vidNorm, originalTitle);
 }
 function scoreOfficialTrailerMeta(authorName, videoTitle, category = "Filme", mode = "trailer", targetTitle, originalTitle) {
   const author = String(authorName || "").trim();
   const title = String(videoTitle || "").trim();
   if (isUnofficialTrailerSource(author, title)) return -1e3;
   if (mode === "trailer") {
-    if (/\b(filme\s*completo|full\s*movie|epis[oó]dio\s*completo|opening|ending|soundtrack|ost|trilha\s*sonora)\b/i.test(title)) {
+    if (/\b(filme\s*completo|full\s*movie|epis[oó]dio\s*completo|opening|ending|soundtrack|ost|trilha\s*sonora|clip|featurette|cenas?)\b/i.test(
+      title
+    )) {
       return -1e3;
     }
-    if (!/\b(trailer|teaser|pv|pr[eé]via|sneak\s*peek|official\s*clip)\b/i.test(title)) {
+    if (!/\b(trailer|teaser|pv|pr[eé]via|sneak\s*peek)\b/i.test(title)) {
       return -1e3;
     }
     if (targetTitle && !isRelevantTrailerTitle(title, targetTitle, originalTitle)) {
@@ -97,8 +165,11 @@ function scoreOfficialTrailerMeta(authorName, videoTitle, category = "Filme", mo
   if (OFFICIAL_PTBR_CHANNEL_RE.test(author)) score += 450;
   else if (category === "Anime" && OFFICIAL_ANIME_CHANNEL_RE.test(author)) score += 380;
   else if (OFFICIAL_GLOBAL_CHANNEL_RE.test(author)) score += 350;
-  else if (/\b(official|oficial)\b/i.test(author) && /\b(pictures|studios?|entertainment|animation)\b/i.test(author)) score += 160;
-  else return -200;
+  else if (/\b(official|oficial)\b/i.test(author) && /\b(pictures|studios?|entertainment|animation)\b/i.test(author) && !/\btrailers?\b/i.test(author)) {
+    score += 180;
+  } else {
+    return -200;
+  }
   if (/\b(official|oficial)\b/i.test(title)) score += 40;
   if (/\b(dublado|portugu[eê]s|pt-br)\b/i.test(`${author} ${title}`)) score += 25;
   return score;
@@ -237,9 +308,13 @@ async function fetchYoutubeOfficialChannelFeeds() {
         const desc = block.match(/<media:description>([\s\S]*?)<\/media:description>/)?.[1]?.trim() || "";
         const pub = block.match(/<published>([^<]+)<\/published>/)?.[1] || "";
         if (!vid || !YOUTUBE_ID_REGEX.test(vid) || !rawTitle) continue;
-        if (/#shorts/i.test(rawTitle) || /\bClip\b/i.test(rawTitle)) continue;
-        const isTrailerish = /\b(trailer|teaser|sneak peek|season|temporada|filme|movie|official)\b/i.test(rawTitle);
-        if (!isTrailerish && list.length >= 2) continue;
+        if (/#shorts|\b(shorts|clip|featurette|interview|entrevista|podcast|making\s*of|behind\s*the\s*scenes|recap|opening|ending)\b/i.test(
+          rawTitle
+        )) {
+          continue;
+        }
+        const isTrailerish = /\b(trailer|teaser|official)\b/i.test(rawTitle);
+        if (!isTrailerish) continue;
         const cleaned = cleanTrailerTitle(rawTitle);
         const displayTitle = cleaned.length >= 3 ? cleaned : decodeXmlEntities(rawTitle).slice(0, 60);
         const yearMatch = pub.match(/^(\d{4})/);
@@ -444,7 +519,8 @@ async function fetchJustWatchBrazilCatalog(options) {
       items.map(async (item) => {
         if (!item.trailerYoutubeId) return;
         const meta = await fetchYoutubeOembedMeta(item.trailerYoutubeId);
-        if (!meta.ok || isUnofficialTrailerSource(meta.authorName, meta.title)) {
+        const matchesTitle = meta.title && isRelevantTrailerTitle(meta.title, item.title, item.originalTitle);
+        if (!meta.ok || isUnofficialTrailerSource(meta.authorName, meta.title) || !matchesTitle) {
           item.trailerYoutubeId = "";
           item.dubbedPtBr = false;
         }
@@ -556,6 +632,34 @@ async function resolveImdbIdForTitle(title, category = "Filme") {
     return null;
   }
 }
+var tmdbByImdbCache = /* @__PURE__ */ new Map();
+async function resolveTmdbIdForImdb(imdbId, category = "Filme") {
+  const cleanImdb = imdbId.trim();
+  if (!/^tt\d{5,12}$/i.test(cleanImdb) || category === "Ao Vivo") return null;
+  const type = category === "Filme" ? "movie" : "series";
+  const cacheKey = `${type}:${cleanImdb}`;
+  const cached = tmdbByImdbCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.tmdbId;
+  }
+  try {
+    const res = await fetch(
+      `https://v3-cinemeta.strem.io/meta/${type}/${encodeURIComponent(cleanImdb)}.json`,
+      { signal: AbortSignal.timeout(3500) }
+    );
+    if (!res.ok) {
+      tmdbByImdbCache.set(cacheKey, { tmdbId: null, expiresAt: Date.now() + 10 * 60 * 1e3 });
+      return null;
+    }
+    const json = await res.json();
+    const rawTmdb = json.meta?.moviedb_id ? String(json.meta.moviedb_id).trim() : "";
+    const validTmdb = /^\d{1,12}$/.test(rawTmdb) ? rawTmdb : null;
+    tmdbByImdbCache.set(cacheKey, { tmdbId: validTmdb, expiresAt: Date.now() + 6 * 60 * 60 * 1e3 });
+    return validTmdb;
+  } catch {
+    return null;
+  }
+}
 async function fetchCinemetaAddonCatalog(options) {
   try {
     const types = options.category === "S\xE9rie" ? ["series"] : options.category === "Filme" ? ["movie"] : ["movie", "series"];
@@ -572,6 +676,8 @@ async function fetchCinemetaAddonCatalog(options) {
           const imdbId = String(m.imdb_id || m.id || "").trim();
           if (!title || !imdbId) return null;
           const validImdb = /^tt\d{5,}$/i.test(imdbId) ? imdbId : void 0;
+          const rawTmdb = m.moviedb_id ? String(m.moviedb_id).trim() : "";
+          const validTmdb = /^\d{1,12}$/.test(rawTmdb) ? rawTmdb : void 0;
           const cat = t === "series" ? "S\xE9rie" : "Filme";
           const yearRaw = String(m.year || m.releaseInfo || "").match(/\d{4}/)?.[0];
           const scoreRaw = Number(m.imdbRating || 0);
@@ -579,6 +685,7 @@ async function fetchCinemetaAddonCatalog(options) {
             id: `cm-${imdbId}`,
             title,
             imdbId: validImdb,
+            tmdbId: validTmdb,
             category: cat,
             releaseYear: clamp(Number(yearRaw) || 2024, 1960, 2028),
             genre: (m.genres || []).slice(0, 2).join(" \xB7 ") || cat,
@@ -588,9 +695,9 @@ async function fetchCinemetaAddonCatalog(options) {
             coverImageUrl: m.poster || `https://images.metahub.space/poster/medium/${imdbId}/img`,
             backdropUrl: m.background || `https://images.metahub.space/background/medium/${imdbId}/img`,
             dubbedPtBr: false,
-            languageLabel: validImdb ? "Addon HD \xB7 PT-BR / EN" : "PT-BR / EN (Addon)",
+            languageLabel: validImdb ? "Cat\xE1logo Oficial \xB7 PT-BR / EN" : "PT-BR / EN",
             aiScore: scoreRaw > 0 ? clamp(Math.round(scoreRaw * 10), 68, 98) : 85,
-            aiVerdictPtBr: "Player HD integrado via Addon SYNQ \xB7 Sem necessidade de login.",
+            aiVerdictPtBr: "Trailer oficial e metadados p\xFAblicos \xB7 Sem necessidade de login.",
             posterSpec: buildPosterSpecDeterministic(title, cat, false),
             voterIds: [],
             votesCount: 0
@@ -742,51 +849,67 @@ async function fetchFreeNoLoginAddonCatalog(query) {
   }
   return out;
 }
-async function fetchCinemetaOfficialTrailer(imdbId, category = "Filme") {
+async function fetchCinemetaOfficialTrailer(imdbId, category = "Filme", expectedTitle, expectedOriginalTitle) {
   if (!imdbId || !/^tt\d{5,}$/i.test(imdbId) || category === "Ao Vivo") return null;
-  const type = category === "Filme" ? "movie" : "series";
-  try {
-    const res = await fetch(`https://v3-cinemeta.strem.io/meta/${type}/${imdbId}.json`, {
-      signal: AbortSignal.timeout(3500)
-    });
-    if (!res.ok) return null;
-    const json = await res.json();
-    const rawList = [
-      ...(json.meta?.trailers ?? []).map((t) => t.source),
-      json.meta?.trailer
-    ];
-    for (const rawId of rawList) {
-      const ytId = extractYoutubeIdFromAny(rawId);
-      if (!ytId) continue;
-      const meta = await fetchYoutubeOembedMeta(ytId);
-      if (meta.ok && !isUnofficialTrailerSource(meta.authorName, meta.title)) {
+  const typesToTry = category === "Filme" ? ["movie", "series"] : ["series", "movie"];
+  for (const type of typesToTry) {
+    try {
+      const res = await fetch(`https://v3-cinemeta.strem.io/meta/${type}/${imdbId}.json`, {
+        signal: AbortSignal.timeout(3500)
+      });
+      if (!res.ok) continue;
+      const json = await res.json();
+      const metaName = json.meta?.name;
+      const rawList = [
+        ...(json.meta?.trailers ?? []).map((t) => t.source),
+        ...(json.meta?.trailerStreams ?? []).map((t) => t.ytId),
+        json.meta?.trailer
+      ];
+      for (const rawId of rawList) {
+        const ytId = extractYoutubeIdFromAny(rawId);
+        if (!ytId) continue;
+        const meta = await fetchYoutubeOembedMeta(ytId);
+        if (!meta.ok || isUnofficialTrailerSource(meta.authorName, meta.title)) continue;
+        if (meta.title && (expectedTitle || metaName) && !isRelevantTrailerTitle(
+          meta.title,
+          expectedTitle || metaName || "",
+          expectedOriginalTitle || metaName
+        )) {
+          continue;
+        }
         return ytId;
       }
+    } catch {
     }
-    return null;
-  } catch {
-    return null;
   }
+  return null;
 }
 async function resolveYoutubeTrailerLive(query, preferDubbedPtBr = true, mode = "trailer", opts) {
   const category = opts?.category || "Filme";
-  const origQuery = (opts?.originalTitle || "").trim() || query;
+  const cleanTitle = query.trim();
+  const origQuery = (opts?.originalTitle || "").trim() || cleanTitle;
+  const suffix = category === "Anime" ? "anime" : category === "S\xE9rie" ? "s\xE9rie" : category === "Ao Vivo" ? "ao vivo" : "filme";
   const cleanFilter = "-react -review -analise -explicado -resumo -gameplay -shorts -concept -fan";
   const queries = mode === "full" ? [
-    { q: `${query} completo dublado pt br ${cleanFilter} -trailer -teaser`, langTag: "full" },
-    { q: `${query} filme completo dublado ${cleanFilter} -trailer`, langTag: "full" },
+    { q: `${cleanTitle} completo dublado pt br ${cleanFilter} -trailer -teaser`, langTag: "full" },
+    { q: `${cleanTitle} filme completo dublado ${cleanFilter} -trailer`, langTag: "full" },
     { q: `${origQuery} full movie official ${cleanFilter} -trailer`, langTag: "full" }
   ] : preferDubbedPtBr ? [
-    { q: `${query} trailer oficial dublado ${cleanFilter}`, langTag: "ptbr_dub" },
-    { q: `${query} trailer oficial legendado ${cleanFilter}`, langTag: "ptbr_leg" },
-    category === "Anime" ? { q: `${origQuery} official trailer PV ${cleanFilter}`, langTag: "orig_jp" } : { q: `${origQuery} official trailer ${cleanFilter}`, langTag: "orig_en" }
+    { q: `"${cleanTitle}" ${suffix} trailer oficial dublado ${cleanFilter}`, langTag: "ptbr_dub" },
+    { q: `"${cleanTitle}" ${suffix} trailer oficial legendado ${cleanFilter}`, langTag: "ptbr_leg" },
+    category === "Anime" ? { q: `"${origQuery}" official trailer PV ${cleanFilter}`, langTag: "orig_jp" } : { q: `"${origQuery}" official trailer ${cleanFilter}`, langTag: "orig_en" }
   ] : [
-    category === "Anime" ? { q: `${origQuery} official trailer PV ${cleanFilter}`, langTag: "orig_jp" } : { q: `${origQuery} official trailer ${cleanFilter}`, langTag: "orig_en" }
+    category === "Anime" ? { q: `"${origQuery}" official trailer PV ${cleanFilter}`, langTag: "orig_jp" } : { q: `"${origQuery}" official trailer ${cleanFilter}`, langTag: "orig_en" }
   ];
   for (let i = 0; i < queries.length; i += 1) {
     const entry = queries[i];
     if (mode === "trailer" && (entry.langTag === "orig_en" || entry.langTag === "orig_jp") && opts?.imdbId) {
-      const officialFromImdb = await fetchCinemetaOfficialTrailer(opts.imdbId, category);
+      const officialFromImdb = await fetchCinemetaOfficialTrailer(
+        opts.imdbId,
+        category,
+        cleanTitle,
+        opts.originalTitle
+      );
       if (officialFromImdb) {
         return {
           youtubeId: officialFromImdb,
@@ -827,12 +950,16 @@ async function resolveYoutubeTrailerLive(query, preferDubbedPtBr = true, mode = 
           rawIds.map(async (id) => {
             const meta = await fetchYoutubeOembedMeta(id);
             if (!meta.ok) return null;
+            const titleLower = String(meta.title || "").toLowerCase();
+            if (mode === "trailer" && (titleLower.includes("#shorts") || titleLower.includes("/shorts/") || titleLower.includes("youtube shorts"))) {
+              return null;
+            }
             const channelScore = scoreOfficialTrailerMeta(
               meta.authorName,
               meta.title,
               category,
               mode,
-              query,
+              cleanTitle,
               opts?.originalTitle
             );
             return {
@@ -844,7 +971,7 @@ async function resolveYoutubeTrailerLive(query, preferDubbedPtBr = true, mode = 
           })
         );
         const validScored = checks.filter((c) => Boolean(c && c.score > 0)).sort((a, b) => b.score - a.score);
-        const minAcceptScore = mode === "trailer" ? 80 : 0;
+        const minAcceptScore = mode === "trailer" ? 180 : 0;
         const best = validScored.find((c) => c.score >= minAcceptScore);
         if (best) {
           const hasDubWord = /\b(dublado|áudio\s*pt|pt-br|versão\s*brasileira)\b/i.test(
@@ -859,7 +986,12 @@ async function resolveYoutubeTrailerLive(query, preferDubbedPtBr = true, mode = 
     }
   }
   if (mode === "trailer" && opts?.imdbId) {
-    const officialFromImdb = await fetchCinemetaOfficialTrailer(opts.imdbId, category);
+    const officialFromImdb = await fetchCinemetaOfficialTrailer(
+      opts.imdbId,
+      category,
+      cleanTitle,
+      opts.originalTitle
+    );
     if (officialFromImdb) {
       return {
         youtubeId: officialFromImdb,
@@ -1431,11 +1563,18 @@ Regras obrigat\xF3rias:
                 );
                 let ytId = parsedYt || exactSeed?.trailerYoutubeId || "";
                 let dubbedPtBr = Boolean(exactSeed?.source.includes("Dublado"));
+                const origTitle = typeof item.originalTitle === "string" && item.originalTitle.trim() ? item.originalTitle.trim() : exactSeed?.originalTitle;
+                if (ytId) {
+                  const ytMeta = await fetchYoutubeOembedMeta(ytId);
+                  if (!ytMeta.ok || isUnofficialTrailerSource(ytMeta.authorName, ytMeta.title) || ytMeta.title && !isRelevantTrailerTitle(ytMeta.title, title, origTitle)) {
+                    ytId = "";
+                  }
+                }
                 if (!ytId) {
-                  const liveRes = await resolveYoutubeTrailerLive(
-                    `${title} ${category === "Anime" ? "anime" : category === "S\xE9rie" ? "s\xE9rie" : "filme"}`,
-                    true
-                  );
+                  const liveRes = await resolveYoutubeTrailerLive(title, true, "trailer", {
+                    originalTitle: origTitle,
+                    category
+                  });
                   ytId = liveRes.youtubeId || "";
                   dubbedPtBr = liveRes.dubbedPtBr;
                 }
@@ -1623,33 +1762,67 @@ async function resolveCinemaTrailerLive(options) {
   const category = options.category || "Filme";
   const mode = options.mode === "full" ? "full" : "trailer";
   const existing = extractYoutubeIdFromAny(options.existingYoutubeId);
-  const imdbPromise = options.existingImdbId ? Promise.resolve(options.existingImdbId) : resolveImdbIdForTitle(options.originalTitle || title, category).then(
-    (hit) => hit || (options.originalTitle ? resolveImdbIdForTitle(title, category) : null)
+  let effectiveOriginalTitle = options.originalTitle;
+  let jwHit;
+  if (mode === "trailer" && category !== "Ao Vivo") {
+    const jwLookup = await fetchJustWatchBrazilCatalog({
+      query: title,
+      category,
+      first: 3
+    }).catch(() => ({ items: [] }));
+    const normTarget = normalizeForStrictMatch(title);
+    jwHit = jwLookup.items.find((it) => normalizeForStrictMatch(it.title) === normTarget) || jwLookup.items[0];
+    if (!effectiveOriginalTitle && jwHit?.originalTitle) {
+      effectiveOriginalTitle = jwHit.originalTitle;
+    }
+  }
+  const imdbPromise = options.existingImdbId ? Promise.resolve(options.existingImdbId) : resolveImdbIdForTitle(effectiveOriginalTitle || title, category).then(
+    (hit) => hit || (effectiveOriginalTitle ? resolveImdbIdForTitle(title, category) : null)
   );
-  if (existing && !options.forceReplace && mode === "trailer") {
-    const [existingMeta2, imdbId2] = await Promise.all([
-      fetchYoutubeOembedMeta(existing),
-      imdbPromise
-    ]);
-    const officialExisting = existingMeta2.ok && !isUnofficialTrailerSource(existingMeta2.authorName, existingMeta2.title);
-    if (officialExisting && options.preferDubbed === false) {
+  const tmdbPromise = options.existingTmdbId && /^\d{1,12}$/.test(options.existingTmdbId) ? Promise.resolve(options.existingTmdbId) : imdbPromise.then((id) => id ? resolveTmdbIdForImdb(id, category) : null);
+  const [existingMeta, imdbId, tmdbId] = await Promise.all([
+    existing ? fetchYoutubeOembedMeta(existing) : Promise.resolve({ ok: false }),
+    imdbPromise,
+    tmdbPromise
+  ]);
+  const existingIsOfficialAndRelevant = Boolean(
+    existing && existingMeta.ok && !isUnofficialTrailerSource(existingMeta.authorName, existingMeta.title) && (!existingMeta.title || isRelevantTrailerTitle(existingMeta.title, title, effectiveOriginalTitle))
+  );
+  const existingIsPtBr = Boolean(
+    existingMeta.ok && (OFFICIAL_PTBR_CHANNEL_RE.test(existingMeta.authorName || "") || /\b(dublado|portugu[eê]s|pt-br|brasil|legendado)\b/i.test(
+      `${existingMeta.authorName || ""} ${existingMeta.title || ""}`
+    ))
+  );
+  if (existingIsOfficialAndRelevant && !options.forceReplace && mode === "trailer" && (options.preferDubbed === false || existingIsPtBr)) {
+    return {
+      youtubeId: existing,
+      imdbId,
+      tmdbId,
+      dubbedPtBr: existingIsPtBr && /\b(dublado|brasil)\b/i.test(`${existingMeta.authorName || ""} ${existingMeta.title || ""}`),
+      languageLabel: existingIsPtBr ? "Trailer Oficial PT-BR" : "Trailer Oficial"
+    };
+  }
+  if (jwHit?.trailerYoutubeId && mode === "trailer" && !options.forceReplace) {
+    const jwMeta = await fetchYoutubeOembedMeta(jwHit.trailerYoutubeId);
+    if (jwMeta.ok && !isUnofficialTrailerSource(jwMeta.authorName, jwMeta.title) && (!jwMeta.title || isRelevantTrailerTitle(jwMeta.title, title, effectiveOriginalTitle))) {
       return {
-        youtubeId: existing,
-        imdbId: imdbId2,
-        dubbedPtBr: false,
-        languageLabel: "Trailer Oficial"
+        youtubeId: jwHit.trailerYoutubeId,
+        imdbId,
+        tmdbId,
+        dubbedPtBr: Boolean(jwHit.dubbedPtBr),
+        languageLabel: jwHit.languageLabel || "Trailer Oficial BR",
+        coverImageUrl: jwHit.coverImageUrl,
+        backdropUrl: jwHit.backdropUrl
       };
     }
   }
-  const imdbId = await imdbPromise;
-  const suffix = category === "Anime" ? "anime" : category === "S\xE9rie" ? "s\xE9rie" : category === "Ao Vivo" ? "ao vivo" : "filme";
   const [live, itunes] = await Promise.all([
     resolveYoutubeTrailerLive(
-      `${title} ${suffix}`,
+      title,
       options.preferDubbed !== false,
       mode,
       {
-        originalTitle: options.originalTitle,
+        originalTitle: effectiveOriginalTitle,
         category,
         imdbId
       }
@@ -1660,32 +1833,50 @@ async function resolveCinemaTrailerLive(options) {
     return {
       youtubeId: live.youtubeId,
       imdbId,
+      tmdbId,
       directVideoUrl: itunes.previewUrl,
-      isFullStream: mode === "full" || Boolean(imdbId),
+      isFullStream: mode === "full" || Boolean(imdbId || tmdbId),
       dubbedPtBr: live.dubbedPtBr,
       languageLabel: live.languageLabel || (mode === "full" ? live.dubbedPtBr ? "Completo Dublado PT-BR" : "Completo Gr\xE1tis" : live.dubbedPtBr ? "Original Dublado PT-BR" : category === "Anime" ? "Original Japon\xEAs c/ Legenda" : "Original (EN) c/ Legenda"),
-      coverImageUrl: itunes.artworkUrl
+      coverImageUrl: itunes.artworkUrl || jwHit?.coverImageUrl,
+      backdropUrl: jwHit?.backdropUrl
+    };
+  }
+  if (existingIsOfficialAndRelevant && existing) {
+    return {
+      youtubeId: existing,
+      imdbId,
+      tmdbId,
+      directVideoUrl: itunes.previewUrl,
+      isFullStream: Boolean(imdbId || tmdbId),
+      dubbedPtBr: existingIsPtBr,
+      languageLabel: "Trailer Oficial",
+      coverImageUrl: itunes.artworkUrl || jwHit?.coverImageUrl,
+      backdropUrl: jwHit?.backdropUrl
     };
   }
   if (itunes.previewUrl) {
     return {
       youtubeId: null,
       imdbId,
+      tmdbId,
       directVideoUrl: itunes.previewUrl,
-      isFullStream: Boolean(imdbId),
+      isFullStream: Boolean(imdbId || tmdbId),
       dubbedPtBr: false,
-      languageLabel: imdbId ? "Addon HD \xB7 Trailer MP4" : "MP4 Oficial PT-BR",
-      coverImageUrl: itunes.artworkUrl
+      languageLabel: "MP4 Oficial PT-BR",
+      coverImageUrl: itunes.artworkUrl || jwHit?.coverImageUrl,
+      backdropUrl: jwHit?.backdropUrl
     };
   }
-  const existingMeta = existing ? await fetchYoutubeOembedMeta(existing) : { ok: false };
-  const existingValid = existingMeta.ok && !isUnofficialTrailerSource(existingMeta.authorName, existingMeta.title);
   return {
-    youtubeId: existingValid ? existing : null,
+    youtubeId: null,
     imdbId,
-    isFullStream: Boolean(imdbId),
+    tmdbId,
+    isFullStream: false,
     dubbedPtBr: false,
-    languageLabel: existingValid ? "Trailer Oficial" : imdbId ? "Addon HD Dispon\xEDvel" : "Sem v\xEDdeo dispon\xEDvel"
+    languageLabel: "Sem trailer oficial dispon\xEDvel",
+    coverImageUrl: jwHit?.coverImageUrl,
+    backdropUrl: jwHit?.backdropUrl
   };
 }
 async function healCinemaStateIfNeeded(state) {
@@ -1749,7 +1940,8 @@ async function healCinemaStateIfNeeded(state) {
       if (idx < 3) return healItem(cand);
       if (cand.trailerYoutubeId) {
         const meta = await fetchYoutubeOembedMeta(cand.trailerYoutubeId);
-        if (!meta.ok || cand.category !== "Ao Vivo" && isUnofficialTrailerSource(meta.authorName, meta.title)) {
+        const matchesTitle = !meta.title || isRelevantTrailerTitle(meta.title, cand.title, cand.originalTitle);
+        if (!meta.ok || cand.category !== "Ao Vivo" && (isUnofficialTrailerSource(meta.authorName, meta.title) || !matchesTitle)) {
           const resolved = await resolveYoutubeTrailerLive(cand.title, true, "trailer", {
             originalTitle: cand.originalTitle,
             category: cand.category,
@@ -2669,8 +2861,8 @@ function buildQuantBestPickFallback(enriched, category) {
     probAltaPct: clamp2(Math.round(q.probAltaPct), 5, 95),
     riskLevel,
     marketRegime,
-    headlinePtBr: `${chosen.symbol} lidera o filtro quantitativo SYNQ (${Math.round(q.probAltaPct)}% prob. alta 24h).`,
-    reasoningPtBr: `Com profundidade estimada de $${Math.round(chosenDepthUsd).toLocaleString("en-US")}, press\xE3o compradora bayesiana de ${q.buyPressurePct}% e rela\xE7\xE3o risco/retorno ${q.riskReward}x, ${chosen.name} (${chosen.symbol}) apresenta a melhor assimetria estat\xEDstica na categoria ${category}. Volatilidade 24h estimada em ${q.volatility24hPct}%.`,
+    headlinePtBr: `${chosen.symbol} lidera o destaque estat\xEDstico 24h SYNQ (${Math.round(q.probAltaPct)}% \xEDndice de for\xE7a compradora).`,
+    reasoningPtBr: `Com profundidade estimada de $${Math.round(chosenDepthUsd).toLocaleString("en-US")}, \xEDndice de for\xE7a compradora de ${q.buyPressurePct}% e rela\xE7\xE3o risco/volatilidade ${q.riskReward}x, ${chosen.name} (${chosen.symbol}) apresenta o maior \xEDndice quantitativo na categoria ${category} (fins educacionais, sem recomenda\xE7\xE3o financeira). Volatilidade 24h estimada em ${q.volatility24hPct}%.`,
     criteriaMatched,
     runnerUps,
     quantMetrics: q
@@ -2692,21 +2884,21 @@ function buildQuantProbFallback(target, quant) {
     confidencePct: Math.round(clamp2(quant.confidencePct, 25, 94)),
     horizon: "24h",
     riskLevel,
-    bullScenarioPtBr: `Manuten\xE7\xE3o do fluxo comprador acima de ${quant.buyPressurePct}% pode sustentar extens\xE3o de alta com R/R de ${quant.riskReward}x.`,
-    bearScenarioPtBr: `Perda de volume ou aumento de volatilidade (${quant.volatility24hPct}%) favorece realiza\xE7\xE3o at\xE9 suportes recentes.`,
-    rationalePtBr: `Leitura estat\xEDstica em tempo real para ${target.symbol}: EV 24h de ${quant.ev24hPct >= 0 ? "+" : ""}${quant.ev24hPct}%, score quantitativo ${Math.round(quant.quantScore)}/100 e giro di\xE1rio ${(quant.turnoverRatio * 100).toFixed(1)}%.`,
+    bullScenarioPtBr: `Leitura matem\xE1tica de for\xE7a compradora em ${quant.buyPressurePct}% e raz\xE3o estat\xEDstica de ${quant.riskReward}x (dados hist\xF3ricos/educacionais).`,
+    bearScenarioPtBr: `Oscila\xE7\xE3o de volume ou aumento de volatilidade (${quant.volatility24hPct}%) eleva a dispers\xE3o estat\xEDstica de curto prazo.`,
+    rationalePtBr: `Leitura estat\xEDstica em tempo real para ${target.symbol}: varia\xE7\xE3o matem\xE1tica 24h de ${quant.ev24hPct >= 0 ? "+" : ""}${quant.ev24hPct}%, score quantitativo ${Math.round(quant.quantScore)}/100 e giro di\xE1rio ${(quant.turnoverRatio * 100).toFixed(1)}%. Dados educacionais; n\xE3o constitui recomenda\xE7\xE3o de investimento.`,
     keySignals: [
       {
-        label: `Press\xE3o compradora: ${quant.buyPressurePct}%`,
-        impact: quant.buyPressurePct >= 52 ? "positivo" : "neutro"
+        label: `\xCDndice de for\xE7a compradora: ${quant.buyPressurePct}%`,
+        impact: quant.buyPressurePct >= 52 ? "elevado" : "neutro"
       },
       {
         label: `Volatilidade 24h: ${quant.volatility24hPct}%`,
-        impact: quant.volatility24hPct > 15 ? "cautela" : "est\xE1vel"
+        impact: quant.volatility24hPct > 15 ? "alta oscila\xE7\xE3o" : "moderada"
       },
       {
         label: `Score Quant SYNQ: ${Math.round(quant.quantScore)}/100`,
-        impact: quant.quantScore >= 60 ? "favor\xE1vel" : "moderado"
+        impact: quant.quantScore >= 60 ? "alto" : "moderado"
       }
     ],
     quantMetrics: quant
@@ -2745,11 +2937,11 @@ async function runCryptoGeminiAnalysis(body) {
       try {
         const response = await generateContentWithRetry(ai, {
           model: "gemini-4-hydrogen",
-          contents: `Voc\xEA recebeu uma lista de ativos reais ao vivo (categoria="${category}") j\xE1 pr\xE9-calculada com um modelo matem\xE1tico quantitativo em "quantModel" (score composto log-liquidez + turnover + fluxo bayesiano com suaviza\xE7\xE3o de Laplace + momentum multi-horizonte + volatilidade + EV 24h). Filtre o MELHOR ativo do momento ponderando o quantModel e os fundamentos on-chain/mercado, escolhendo obrigatoriamente bestAssetId exato da lista:
+          contents: `Voc\xEA recebeu uma lista de ativos ao vivo (categoria="${category}") pr\xE9-calculada com m\xE9tricas matem\xE1ticas em "quantModel" (liquidez, turnover, for\xE7a compradora bayesiana, momentum e volatilidade 24h). Identifique o DESTAQUE ESTAT\xCDSTICO 24h estritamente por crit\xE9rios matem\xE1ticos, sem emitir recomenda\xE7\xE3o de compra/investimento, escolhendo bestAssetId exato da lista:
 ${JSON.stringify(compactList)}`,
           config: {
             thinkingConfig: { thinkingLevel: ThinkingLevel2.LOW },
-            systemInstruction: 'Voc\xEA \xE9 um analista quantitativo de criptomoedas e memecoins on-chain. Use os valores matem\xE1ticos de quantModel como base rigorosa. Escolha obrigatoriamente bestAssetId igual a um "id" existente na lista. Responda estritamente em Portugu\xEAs do Brasil de forma t\xE9cnica e transparente sobre risco.',
+            systemInstruction: 'Voc\xEA \xE9 um sistema estat\xEDstico descritivo de criptoativos. Use os valores matem\xE1ticos de quantModel de forma estritamente informativa e educacional. Nunca recomende compra, venda ou investimento. Escolha bestAssetId igual a um "id" existente na lista e responda em Portugu\xEAs do Brasil.',
             responseMimeType: "application/json",
             responseSchema: {
               type: Type2.OBJECT,
@@ -2838,7 +3030,7 @@ ${JSON.stringify(compactList)}`,
     }
     const target = body.asset;
     if (!target || !target.symbol) {
-      return { status: 400, error: "Selecione um token para calcular probabilidades." };
+      return { status: 400, error: "Selecione um token para calcular a an\xE1lise estat\xEDstica." };
     }
     const quant = computeQuantitativeMetrics(target);
     const probCacheKey = `${target.id}:${target.price.toPrecision(4)}:${Math.round(target.change24h)}`;
@@ -2855,11 +3047,11 @@ ${JSON.stringify(compactList)}`,
       const compactTarget = compactAssetForPrompt({ ...target, quant });
       const response = await generateContentWithRetry(ai, {
         model: "gemini-4-hydrogen",
-        contents: `Analise as probabilidades estat\xEDsticas de movimento nas pr\xF3ximas 24h para este ativo com base em suas m\xE9tricas reais ao vivo e nos c\xE1lculos matem\xE1ticos em "quantModel" (softmax probabil\xEDstico j\xE1 calibrado: Alta=${quant.probAltaPct}%, Lateral=${quant.probLateralPct}%, Queda=${quant.probQuedaPct}%, EV=${quant.ev24hPct}%, Vol=${quant.volatility24hPct}%, Press\xE3o Compradora Bayesiana=${quant.buyPressurePct}%, R/R=${quant.riskReward}):
+        contents: `Calcule os \xEDndices estat\xEDsticos descritivos nas \xFAltimas/pr\xF3ximas 24h para este ativo com base em suas m\xE9tricas reais e nos c\xE1lculos em "quantModel" (\xCDndice For\xE7a Compradora=${quant.probAltaPct}%, Equil\xEDbrio=${quant.probLateralPct}%, Press\xE3o Vendedora=${quant.probQuedaPct}%, EV=${quant.ev24hPct}%, Vol=${quant.volatility24hPct}%, Press\xE3o Bayesiana=${quant.buyPressurePct}%, R/R=${quant.riskReward}):
 ${JSON.stringify(compactTarget)}`,
         config: {
           thinkingConfig: { thinkingLevel: ThinkingLevel2.LOW },
-          systemInstruction: "Voc\xEA \xE9 uma IA quantitativa de probabilidades cripto e DEX. Mantenha consist\xEAncia estrita com o quantModel matem\xE1tico fornecido e garanta que probAltaPct + probLateralPct + probQuedaPct somem exatamente 100. Seja realista sobre liquidez e volatilidade e responda em Portugu\xEAs do Brasil.",
+          systemInstruction: "Voc\xEA \xE9 um m\xF3dulo estat\xEDstico descritivo de criptoativos. Mantenha consist\xEAncia estrita com o quantModel matem\xE1tico, fa\xE7a probAltaPct + probLateralPct + probQuedaPct somarem 100 e N\xC3O forne\xE7a recomenda\xE7\xE3o de compra ou investimento. Responda de forma educacional em Portugu\xEAs do Brasil.",
           responseMimeType: "application/json",
           responseSchema: {
             type: Type2.OBJECT,
@@ -2926,8 +3118,8 @@ ${JSON.stringify(compactTarget)}`,
           confidencePct,
           horizon: String(parsed.horizon || "24h"),
           riskLevel: String(parsed.riskLevel || "Moderado"),
-          bullScenarioPtBr: String(parsed.bullScenarioPtBr || "Continuidade de fluxo comprador e rompimento de resist\xEAncia."),
-          bearScenarioPtBr: String(parsed.bearScenarioPtBr || "Realiza\xE7\xE3o de lucros e recuo para suporte de liquidez."),
+          bullScenarioPtBr: String(parsed.bullScenarioPtBr || "Varia\xE7\xE3o hist\xF3rica positiva de fluxo comprador (leitura puramente matem\xE1tica)."),
+          bearScenarioPtBr: String(parsed.bearScenarioPtBr || "Dispers\xE3o estat\xEDstica de curto prazo associada \xE0 volatilidade do par."),
           rationalePtBr: String(parsed.rationalePtBr || ""),
           keySignals: safeSignals,
           quantMetrics: quant
@@ -3007,25 +3199,89 @@ function sendHtml(res, statusCode, html) {
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.end(html);
 }
+var ALLOWED_CALL_SIGNAL_TYPES = /* @__PURE__ */ new Set([
+  "call:invite",
+  "call:ringing",
+  "call:accept",
+  "call:reject",
+  "call:end",
+  "call:offer",
+  "call:answer",
+  "call:ice",
+  "call:media-state"
+]);
+function stripUnsafeObjectKeys(val, depth = 0) {
+  if (depth > 8 || val === null || typeof val !== "object") return val;
+  if (Array.isArray(val)) {
+    return val.slice(0, 120).map((item) => stripUnsafeObjectKeys(item, depth + 1));
+  }
+  const clean = {};
+  for (const [k, v] of Object.entries(val)) {
+    if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+    clean[k] = stripUnsafeObjectKeys(v, depth + 1);
+  }
+  return clean;
+}
+var apiRateBuckets = globalThis.__synqRateBuckets || /* @__PURE__ */ new Map();
+globalThis.__synqRateBuckets = apiRateBuckets;
+function checkApiRateLimit(req, bucket, maxRequests, windowMs) {
+  const fwd = String(req.headers["x-forwarded-for"] || "").split(",")[0]?.trim();
+  const ip = fwd || req.socket?.remoteAddress || "anon";
+  const key = `${bucket}:${ip}`;
+  const now = Date.now();
+  if (apiRateBuckets.size > 4e3) {
+    for (const [k, v] of apiRateBuckets.entries()) {
+      if (v.resetAt <= now) apiRateBuckets.delete(k);
+    }
+  }
+  const entry = apiRateBuckets.get(key);
+  if (!entry || entry.resetAt <= now) {
+    apiRateBuckets.set(key, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  if (entry.count >= maxRequests) return false;
+  entry.count += 1;
+  return true;
+}
+function getCallerToken(req) {
+  const authHeader = String(req.headers.authorization || "");
+  return authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+}
+function resolveSafeHostOrigin(req) {
+  const fwdHost = String(req.headers["x-forwarded-host"] || "").split(",")[0]?.trim();
+  const host = (fwdHost || String(req.headers.host || "")).trim();
+  if (!host || !/^[a-z0-9.-]+(:\d{1,5})?$/i.test(host)) return "";
+  const protoHeader = String(req.headers["x-forwarded-proto"] || "").split(",")[0]?.trim().toLowerCase();
+  const proto = protoHeader === "http" || protoHeader === "https" ? protoHeader : "https";
+  return `${proto}://${host}`;
+}
 async function readJsonBody(req) {
   if (req.body && typeof req.body === "object") {
-    return req.body;
+    return stripUnsafeObjectKeys(req.body);
   }
   if (typeof req.body === "string" && req.body.trim()) {
     try {
-      return JSON.parse(req.body);
+      const parsed = JSON.parse(req.body);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? stripUnsafeObjectKeys(parsed) : {};
     } catch {
       return {};
     }
   }
   const chunks = [];
+  let totalBytes = 0;
   for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    totalBytes += buf.length;
+    if (totalBytes > 8 * 1024 * 1024) {
+      throw new Error("Payload muito grande.");
+    }
+    chunks.push(buf);
   }
   const raw = Buffer.concat(chunks).toString("utf8").trim();
   if (!raw) return {};
   try {
-    return JSON.parse(raw);
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? stripUnsafeObjectKeys(parsed) : {};
   } catch {
     return {};
   }
@@ -3107,6 +3363,10 @@ async function fetchSupabaseProfile(userId, authKey) {
 }
 async function handler(req, res) {
   try {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("Permissions-Policy", "geolocation=(), payment=(), usb=()");
+    res.setHeader("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
     const urlObj = new URL(req.url || "/", "https://vercel.local");
     const rawQueryPath = urlObj.searchParams.get("__path") || (typeof req.query?.__path === "string" ? req.query.__path : Array.isArray(req.query?.__path) ? req.query.__path[0] : "");
     const rawPathname = urlObj.pathname.replace(/\/+$/, "") || "/";
@@ -3131,6 +3391,7 @@ async function handler(req, res) {
         state,
         error
       }).replace(/</g, "\\u003c");
+      const targetOriginJson = JSON.stringify(resolveSafeHostOrigin(req)).replace(/</g, "\\u003c");
       sendHtml(
         res,
         200,
@@ -3157,7 +3418,8 @@ async function handler(req, res) {
   <script>
     try {
       if (window.opener && !window.opener.closed) {
-        window.opener.postMessage(${payloadJson}, '*');
+        var dest = ${targetOriginJson} || window.location.origin;
+        window.opener.postMessage(${payloadJson}, dest);
       }
     } catch (e) {}
     setTimeout(function(){ try { window.close(); } catch (e) {} }, 350);
@@ -3168,6 +3430,10 @@ async function handler(req, res) {
       return;
     }
     if (pathname === "/api/crypto/markets") {
+      if (!checkApiRateLimit(req, "crypto-markets", 120, 6e4)) {
+        sendJson(res, 429, { error: "Muitas consultas em sequ\xEAncia. Aguarde alguns segundos.", assets: [] });
+        return;
+      }
       res.setHeader("Cache-Control", "s-maxage=30, stale-while-revalidate=60");
       const mode = urlObj.searchParams.get("mode") || "all";
       const q = urlObj.searchParams.get("q") || "";
@@ -3181,22 +3447,56 @@ async function handler(req, res) {
       return;
     }
     if (pathname === "/api/calls/signal") {
+      if (!checkApiRateLimit(req, "calls-signal", 90, 1e4)) {
+        sendJson(res, 429, { error: "Muitos sinais de chamada em sequ\xEAncia." });
+        return;
+      }
+      const token = getCallerToken(req);
+      const sbUser = token ? await fetchSupabaseUser(token) : null;
+      if (!sbUser) {
+        sendJson(res, 401, { error: "Sess\xE3o obrigat\xF3ria para sinaliza\xE7\xE3o de chamadas." });
+        return;
+      }
       if (method === "POST") {
         const body = await readJsonBody(req);
         const signal = body.signal || body;
-        if (!signal || typeof signal !== "object" || !signal.type) {
+        const sigType = typeof signal?.type === "string" ? signal.type.trim() : "";
+        if (!signal || typeof signal !== "object" || !ALLOWED_CALL_SIGNAL_TYPES.has(sigType)) {
           sendJson(res, 400, { error: "Sinal de chamada inv\xE1lido." });
           return;
         }
-        const entry = pushCallSignalMailbox(signal);
+        if (typeof signal.fromId === "string" && signal.fromId.trim() && signal.fromId.trim() !== sbUser.id) {
+          sendJson(res, 403, { error: "Identidade de chamada n\xE3o corresponde \xE0 sess\xE3o atual." });
+          return;
+        }
+        const sanitizedSignal = {
+          ...signal,
+          type: sigType,
+          fromId: sbUser.id,
+          callId: typeof signal.callId === "string" ? signal.callId.trim().slice(0, 120) : "",
+          toId: typeof signal.toId === "string" ? signal.toId.trim().slice(0, 120) : ""
+        };
+        const entry = pushCallSignalMailbox(sanitizedSignal);
         sendJson(res, 200, { ok: true, id: entry.id, ts: entry.ts });
         return;
       }
       if (method === "GET") {
-        const userId = urlObj.searchParams.get("userId") || void 0;
+        const requestedUserId = urlObj.searchParams.get("userId") || void 0;
         const callId = urlObj.searchParams.get("callId") || void 0;
+        if (requestedUserId && requestedUserId !== sbUser.id) {
+          sendJson(res, 403, { error: "Sem permiss\xE3o para ler sinais de outro usu\xE1rio." });
+          return;
+        }
         const since = Number(urlObj.searchParams.get("since") || 0) || 0;
-        const signals = readCallSignalMailbox({ userId, callId, since });
+        const rawSignals = readCallSignalMailbox({
+          userId: callId ? void 0 : sbUser.id,
+          callId,
+          since
+        });
+        const signals = rawSignals.filter((item) => {
+          const sig = item.signal;
+          return sig.toId === sbUser.id || sig.fromId === sbUser.id || sig.toUserId === sbUser.id;
+        });
         sendJson(res, 200, { signals, now: Date.now() });
         return;
       }
@@ -3370,6 +3670,7 @@ async function handler(req, res) {
           category,
           existingYoutubeId: typeof body.existingYoutubeId === "string" ? body.existingYoutubeId : void 0,
           existingImdbId: typeof body.existingImdbId === "string" ? body.existingImdbId : void 0,
+          existingTmdbId: typeof body.existingTmdbId === "string" ? body.existingTmdbId : void 0,
           preferDubbed: body.preferDubbed !== false,
           mode: body.mode === "full" ? "full" : "trailer",
           forceReplace: Boolean(body.forceReplace)
@@ -3439,6 +3740,10 @@ async function handler(req, res) {
       return;
     }
     if (pathname === "/api/auth/login" && method === "POST") {
+      if (!checkApiRateLimit(req, "auth-login", 20, 6e4)) {
+        sendJson(res, 429, { error: "Muitas tentativas de login. Aguarde 1 minuto e tente novamente." });
+        return;
+      }
       const body = await readJsonBody(req);
       const identifier = String(body.identifier || "").trim().toLowerCase();
       const password = String(body.password || "").trim();
@@ -3492,6 +3797,10 @@ async function handler(req, res) {
       return;
     }
     if (pathname === "/api/auth/register" && method === "POST") {
+      if (!checkApiRateLimit(req, "auth-register", 15, 6e4)) {
+        sendJson(res, 429, { error: "Muitas cria\xE7\xF5es de conta em sequ\xEAncia. Aguarde um minuto." });
+        return;
+      }
       const body = await readJsonBody(req);
       const email = String(body.email || "").trim().toLowerCase();
       const password = String(body.password || "").trim();
@@ -3674,8 +3983,11 @@ async function handler(req, res) {
       return;
     }
     if (pathname === "/api/admin/action" && method === "POST") {
-      const authHeader = String(req.headers.authorization || "");
-      const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+      if (!checkApiRateLimit(req, "admin-action", 40, 6e4)) {
+        sendJson(res, 429, { error: "Limite de requisi\xE7\xF5es administrativas excedido." });
+        return;
+      }
+      const token = getCallerToken(req);
       if (!token) {
         sendJson(res, 401, { error: "Sess\xE3o inv\xE1lida." });
         return;
@@ -3688,6 +4000,10 @@ async function handler(req, res) {
       const callerEmail = (sbUser.email || "").trim().toLowerCase();
       const callerIsFounder = callerEmail === FOUNDER_EMAIL;
       const callerProfile = !callerIsFounder ? await fetchSupabaseProfile(sbUser.id, token) : null;
+      if (!callerIsFounder && (callerProfile?.suspended || callerProfile?.banned)) {
+        sendJson(res, 403, { error: "Conta suspensa ou banida n\xE3o pode executar a\xE7\xF5es administrativas." });
+        return;
+      }
       const callerIsModerator = !callerIsFounder && callerProfile?.role === "moderator";
       if (!callerIsFounder && !callerIsModerator) {
         sendJson(res, 403, { error: "Acesso restrito ao Fundador ou Moderadores." });
@@ -4090,29 +4406,61 @@ async function handler(req, res) {
     if (chatMsgMatch && method === "DELETE") {
       const chatId = decodeURIComponent(chatMsgMatch[1]);
       const msgId = decodeURIComponent(chatMsgMatch[2]);
-      const authHeader = String(req.headers.authorization || "");
-      const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+      const token = getCallerToken(req);
+      if (!token) {
+        sendJson(res, 401, { error: "Sess\xE3o obrigat\xF3ria para apagar mensagens." });
+        return;
+      }
+      const sbUser = await fetchSupabaseUser(token);
+      if (!sbUser) {
+        sendJson(res, 401, { error: "Sess\xE3o expirada." });
+        return;
+      }
       const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || "";
       const writeToken = serviceKey || token;
       const writeKey = serviceKey || SUPABASE_KEY;
-      if (writeToken) {
-        try {
-          const delRes = await fetch(
-            `${SUPABASE_URL}/rest/v1/chat_messages?id=eq.${encodeURIComponent(msgId)}&chat_id=eq.${encodeURIComponent(chatId)}`,
-            {
-              method: "DELETE",
-              headers: {
-                apikey: writeKey,
-                Authorization: `Bearer ${writeToken}`
-              }
-            }
-          );
-          if (delRes.ok) {
-            sendJson(res, 200, { ok: true, deleted: true, msgId });
-            return;
-          }
-        } catch {
+      const callerEmail = (sbUser.email || "").trim().toLowerCase();
+      const callerIsFounder = callerEmail === FOUNDER_EMAIL;
+      const callerProfile = !callerIsFounder ? await fetchSupabaseProfile(sbUser.id, token) : null;
+      const callerIsActiveMod = !callerIsFounder && callerProfile?.role === "moderator" && !callerProfile?.suspended && !callerProfile?.banned;
+      try {
+        const readHeaders = { apikey: writeKey, Authorization: `Bearer ${writeToken}` };
+        const [msgRes, chatRes] = await Promise.all([
+          fetch(
+            `${SUPABASE_URL}/rest/v1/chat_messages?select=id,sender_id,chat_id&id=eq.${encodeURIComponent(msgId)}&chat_id=eq.${encodeURIComponent(chatId)}&limit=1`,
+            { headers: readHeaders }
+          ),
+          fetch(
+            `${SUPABASE_URL}/rest/v1/chats?select=id,owner_id,is_official,participant_ids&id=eq.${encodeURIComponent(chatId)}&limit=1`,
+            { headers: readHeaders }
+          )
+        ]);
+        const msgRows = msgRes.ok ? await msgRes.json() : [];
+        const chatRows = chatRes.ok ? await chatRes.json() : [];
+        const targetMsg = msgRows[0];
+        const targetChat = chatRows[0];
+        if (!targetMsg) {
+          sendJson(res, 200, { ok: true, mode: "vercel", msgId });
+          return;
         }
+        const isParticipant = Boolean(targetChat) && (targetChat.owner_id === sbUser.id || Array.isArray(targetChat.participant_ids) && targetChat.participant_ids.includes(sbUser.id));
+        const canDelete = callerIsFounder || callerIsActiveMod || targetMsg.sender_id === sbUser.id || Boolean(targetChat) && !targetChat.is_official && isParticipant;
+        if (!canDelete) {
+          sendJson(res, 403, { error: "Sem permiss\xE3o para apagar esta mensagem." });
+          return;
+        }
+        const delRes = await fetch(
+          `${SUPABASE_URL}/rest/v1/chat_messages?id=eq.${encodeURIComponent(msgId)}&chat_id=eq.${encodeURIComponent(chatId)}`,
+          {
+            method: "DELETE",
+            headers: readHeaders
+          }
+        );
+        if (delRes.ok) {
+          sendJson(res, 200, { ok: true, deleted: true, msgId });
+          return;
+        }
+      } catch {
       }
       sendJson(res, 200, { ok: true, mode: "vercel", msgId });
       return;

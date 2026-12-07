@@ -312,7 +312,7 @@ export function searchExplorePosts(
     );
     if (relatedScore === 0 && isMusicalSearch && (post.music || post.kind === 'reel')) {
       relatedScore = 10;
-      relatedLabel = post.niche || (post.music ? 'Som / Vídeo próximo' : 'Reel relacionado');
+      relatedLabel = post.niche || (post.music ? 'Som / Vídeo próximo' : 'Take relacionado');
     }
 
     if (relatedScore > 0) {

@@ -153,16 +153,23 @@ export interface YoutubeOembedMeta {
 const youtubeOembedCache = new Map<string, YoutubeOembedMeta & { expiresAt: number }>();
 
 const UNOFFICIAL_TRAILER_RE =
-  /trailers?\s*exclusiv|trailers?\s*br\b|mundo\s*dos\s*trailers|canal\s*dos\s*trailers|cine\s*trailer|screen\s*culture|kh\s*studio|royal\s*trailer|teaser\s*pro|fan[\s-]?made|concept\s*trailer|top\s*trailers|trailer\s*city|fandub|dublagem\s*de\s*f[aã]|rapid\s*trailer|trailer\s*spot|one\s*media\b|joblo|kinocheck|\b(react|review|an[aá]lise|explicado|resumo|parody|ai\s*trailer|fake)\b/i;
+  /trailers?\s*exclusiv|trailers?\s*br\b|mundo\s*dos\s*trailers|canal\s*dos\s*trailers|cine\s*trailer|screen\s*culture|kh\s*studio|royal\s*trailer|teaser\s*pro|fan[\s-]?made|concept\s*trailer|top\s*trailers|trailer\s*city|fandub|dublagem\s*de\s*f[aã]|rapid\s*trailer|trailer\s*spot|one\s*media\b|joblo|kinocheck|\b(react|reaction|review|an[aá]lise|explicado|resumo|recap|parody|ai\s*trailer|fake|shorts?|gameplay|making\s*of|behind\s*the\s*scenes|bastidores|interview|entrevista|podcast|soundtrack|ost|breakdown|ending\s*explained)\b/i;
 
 const OFFICIAL_PTBR_CHANNEL_RE =
   /sony\s*pictures\s*brasil|warner\s*bros\.?\s*(pictures\s*)?brasil|universal\s*pictures\s*brasil|paramount\s*(pictures\s*)?brasil|disney\s*(brasil|plus)|20th\s*century\s*(studios\s*)?brasil|marvel\s*brasil|dc\s*brasil|netflix\s*brasil|prime\s*video\s*brasil|max\s*brasil|hbo\s*(brasil|max)|apple\s*tv|paris\s*filmes|diamond\s*films|imagem\s*filmes|globoplay|playarte|crunchyroll\s*brasil|star\+|telecine|lionsgate\s*brasil/i;
 
 const OFFICIAL_GLOBAL_CHANNEL_RE =
-  /warner\s*bros|universal\s*pictures|sony\s*pictures|paramount\s*pictures|walt\s*disney|marvel\s*entertainment|20th\s*century|netflix|prime\s*video|amazon\s*mgm|hbo|max\b|apple\s*tv|a24|lionsgate|blumhouse|focus\s*features|neon|searchlight|mgm|pixar|dreamworks|illumination|peacock|hulu|showtime|starz|fx\s*networks|amc|syfy|legendary|miramax|studio\s*canal|dc\b/i;
+  /warner\s*bros|universal\s*pictures|sony\s*pictures|paramount\s*pictures|walt\s*disney|marvel\s*entertainment|20th\s*century|netflix|prime\s*video|amazon\s*mgm|hbo\s*max|hbo\b|stream\s*on\s*max|max\s*brasil|apple\s*tv|a24|lionsgate|blumhouse|focus\s*features|neon|searchlight|mgm|pixar|dreamworks|illumination|peacock|hulu|showtime|starz|fx\s*networks|amc|syfy|legendary|miramax|studio\s*canal|dc\s*(comics|entertainment|studios?)\b/i;
 
 const OFFICIAL_ANIME_CHANNEL_RE =
   /crunchyroll|toho(\s*animation)?|aniplex|kadokawa|mappa|bandai(\s*namco)?|shonen\s*jump|jump\s*comics|viz\s*media|pony\s*canyon|avex|ufotable|kyoto\s*animation|bones|studio\s*ghibli|trigger|wit\s*studio|cloverworks|toei\s*animation|kodansha|tms\s*entertainment|shochiku|king\s*records|netflix\s*anime/i;
+
+const TITLE_MATCH_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'into', 'this', 'that', 'you', 'your', 'are', 'was',
+  'com', 'dos', 'das', 'para', 'por', 'uma', 'uns', 'umas', 'nos', 'nas', 'aos', 'del', 'las', 'los', 'les',
+  'filme', 'movie', 'serie', 'series', 'anime', 'part', 'parte', 'season', 'temporada', 'vol', 'volume',
+  'episode', 'episodio', 'official', 'oficial', 'trailer', 'teaser',
+]);
 
 export function isUnofficialTrailerSource(authorName?: string, videoTitle?: string): boolean {
   const author = String(authorName || '').trim();
@@ -172,27 +179,57 @@ export function isUnofficialTrailerSource(authorName?: string, videoTitle?: stri
   return false;
 }
 
-function normalizeMatchTokens(text: string): string[] {
-  return text
+function normalizeForStrictMatch(text: string): string {
+  return String(text || '')
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-z0-9\s]/g, ' ')
-    .split(/\s+/)
-    .filter((w) => w.length >= 3 && !['the', 'and', 'com', 'dos', 'das', 'para', 'por', 'filme', 'movie', 'serie', 'series', 'anime'].includes(w));
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
-function isRelevantTrailerTitle(videoTitle: string, targetTitle: string, originalTitle?: string): boolean {
-  const normVid = videoTitle
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '');
-  const titleTokens = [
-    ...normalizeMatchTokens(targetTitle),
-    ...(originalTitle ? normalizeMatchTokens(originalTitle) : []),
-  ];
-  if (titleTokens.length === 0) return true;
-  return titleTokens.some((tok) => normVid.includes(tok));
+function normalizeMatchTokens(text: string): string[] {
+  return normalizeForStrictMatch(text)
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 && !TITLE_MATCH_STOPWORDS.has(w));
+}
+
+function escapeRegexLiteral(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function hasWholeWord(haystackNorm: string, token: string): boolean {
+  return new RegExp(`(?:^|\\s)${escapeRegexLiteral(token)}(?:\\s|$)`).test(haystackNorm);
+}
+
+function matchesSingleCandidateTitle(vidNorm: string, candidateTitle?: string): boolean {
+  const clean = normalizeForStrictMatch(candidateTitle || '');
+  if (!clean) return false;
+  if (clean.length >= 4 && new RegExp(`(?:^|\\s)${escapeRegexLiteral(clean)}(?:\\s|$)`).test(vidNorm)) {
+    return true;
+  }
+  const tokens = normalizeMatchTokens(clean);
+  if (tokens.length === 0) return false;
+  const matchedCount = tokens.filter((tok) => hasWholeWord(vidNorm, tok)).length;
+  if (tokens.length <= 2) {
+    return matchedCount === tokens.length;
+  }
+  return matchedCount >= Math.ceil(tokens.length * 0.75);
+}
+
+export function isRelevantTrailerTitle(
+  videoTitle: string,
+  targetTitle: string,
+  originalTitle?: string
+): boolean {
+  const vidNorm = normalizeForStrictMatch(videoTitle);
+  if (!vidNorm) return false;
+  if (!targetTitle.trim() && !(originalTitle || '').trim()) return true;
+  return (
+    matchesSingleCandidateTitle(vidNorm, targetTitle) ||
+    matchesSingleCandidateTitle(vidNorm, originalTitle)
+  );
 }
 
 function scoreOfficialTrailerMeta(
@@ -208,10 +245,14 @@ function scoreOfficialTrailerMeta(
   if (isUnofficialTrailerSource(author, title)) return -1000;
 
   if (mode === 'trailer') {
-    if (/\b(filme\s*completo|full\s*movie|epis[oó]dio\s*completo|opening|ending|soundtrack|ost|trilha\s*sonora)\b/i.test(title)) {
+    if (
+      /\b(filme\s*completo|full\s*movie|epis[oó]dio\s*completo|opening|ending|soundtrack|ost|trilha\s*sonora|clip|featurette|cenas?)\b/i.test(
+        title
+      )
+    ) {
       return -1000;
     }
-    if (!/\b(trailer|teaser|pv|pr[eé]via|sneak\s*peek|official\s*clip)\b/i.test(title)) {
+    if (!/\b(trailer|teaser|pv|pr[eé]via|sneak\s*peek)\b/i.test(title)) {
       return -1000;
     }
     if (targetTitle && !isRelevantTrailerTitle(title, targetTitle, originalTitle)) {
@@ -223,8 +264,15 @@ function scoreOfficialTrailerMeta(
   if (OFFICIAL_PTBR_CHANNEL_RE.test(author)) score += 450;
   else if (category === 'Anime' && OFFICIAL_ANIME_CHANNEL_RE.test(author)) score += 380;
   else if (OFFICIAL_GLOBAL_CHANNEL_RE.test(author)) score += 350;
-  else if (/\b(official|oficial)\b/i.test(author) && /\b(pictures|studios?|entertainment|animation)\b/i.test(author)) score += 160;
-  else return -200;
+  else if (
+    /\b(official|oficial)\b/i.test(author) &&
+    /\b(pictures|studios?|entertainment|animation)\b/i.test(author) &&
+    !/\btrailers?\b/i.test(author)
+  ) {
+    score += 180;
+  } else {
+    return -200;
+  }
 
   if (/\b(official|oficial)\b/i.test(title)) score += 40;
   if (/\b(dublado|portugu[eê]s|pt-br)\b/i.test(`${author} ${title}`)) score += 25;
@@ -422,10 +470,16 @@ async function fetchYoutubeOfficialChannelFeeds(): Promise<LiveCinemaSeed[]> {
         const desc = block.match(/<media:description>([\s\S]*?)<\/media:description>/)?.[1]?.trim() || '';
         const pub = block.match(/<published>([^<]+)<\/published>/)?.[1] || '';
         if (!vid || !YOUTUBE_ID_REGEX.test(vid) || !rawTitle) continue;
-        if (/#shorts/i.test(rawTitle) || /\bClip\b/i.test(rawTitle)) continue;
+        if (
+          /#shorts|\b(shorts|clip|featurette|interview|entrevista|podcast|making\s*of|behind\s*the\s*scenes|recap|opening|ending)\b/i.test(
+            rawTitle
+          )
+        ) {
+          continue;
+        }
 
-        const isTrailerish = /\b(trailer|teaser|sneak peek|season|temporada|filme|movie|official)\b/i.test(rawTitle);
-        if (!isTrailerish && list.length >= 2) continue;
+        const isTrailerish = /\b(trailer|teaser|official)\b/i.test(rawTitle);
+        if (!isTrailerish) continue;
 
         const cleaned = cleanTrailerTitle(rawTitle);
         const displayTitle = cleaned.length >= 3 ? cleaned : decodeXmlEntities(rawTitle).slice(0, 60);
@@ -724,12 +778,14 @@ async function fetchJustWatchBrazilCatalog(options: {
       });
     }
 
-    // Validate extracted YouTube clip IDs via oEmbed so private OR unofficial reuploaders NEVER break trust
+    // Validate extracted YouTube clip IDs via oEmbed so private, unofficial, OR mismatched trailers NEVER slip in
     await Promise.all(
       items.map(async (item) => {
         if (!item.trailerYoutubeId) return;
         const meta = await fetchYoutubeOembedMeta(item.trailerYoutubeId);
-        if (!meta.ok || isUnofficialTrailerSource(meta.authorName, meta.title)) {
+        const matchesTitle =
+          meta.title && isRelevantTrailerTitle(meta.title, item.title, item.originalTitle);
+        if (!meta.ok || isUnofficialTrailerSource(meta.authorName, meta.title) || !matchesTitle) {
           item.trailerYoutubeId = '';
           item.dubbedPtBr = false;
         }
@@ -985,9 +1041,9 @@ async function fetchCinemetaAddonCatalog(options: {
             backdropUrl:
               m.background || `https://images.metahub.space/background/medium/${imdbId}/img`,
             dubbedPtBr: false,
-            languageLabel: validImdb ? 'Addon HD · PT-BR / EN' : 'PT-BR / EN (Addon)',
+            languageLabel: validImdb ? 'Catálogo Oficial · PT-BR / EN' : 'PT-BR / EN',
             aiScore: scoreRaw > 0 ? clamp(Math.round(scoreRaw * 10), 68, 98) : 85,
-            aiVerdictPtBr: 'Player HD integrado via Addon SYNQ · Sem necessidade de login.',
+            aiVerdictPtBr: 'Trailer oficial e metadados públicos · Sem necessidade de login.',
             posterSpec: buildPosterSpecDeterministic(title, cat, false),
             voterIds: [],
             votesCount: 0,
@@ -1154,37 +1210,56 @@ async function fetchFreeNoLoginAddonCatalog(query?: string): Promise<CinemaCandi
 
 async function fetchCinemetaOfficialTrailer(
   imdbId: string | null | undefined,
-  category: CinemaCategory = 'Filme'
+  category: CinemaCategory = 'Filme',
+  expectedTitle?: string,
+  expectedOriginalTitle?: string
 ): Promise<string | null> {
   if (!imdbId || !/^tt\d{5,}$/i.test(imdbId) || category === 'Ao Vivo') return null;
-  const type = category === 'Filme' ? 'movie' : 'series';
-  try {
-    const res = await fetch(`https://v3-cinemeta.strem.io/meta/${type}/${imdbId}.json`, {
-      signal: AbortSignal.timeout(3500),
-    });
-    if (!res.ok) return null;
-    const json = (await res.json()) as {
-      meta?: {
-        trailers?: Array<{ source?: string; type?: string }>;
-        trailer?: string;
+  const typesToTry: Array<'movie' | 'series'> =
+    category === 'Filme' ? ['movie', 'series'] : ['series', 'movie'];
+  for (const type of typesToTry) {
+    try {
+      const res = await fetch(`https://v3-cinemeta.strem.io/meta/${type}/${imdbId}.json`, {
+        signal: AbortSignal.timeout(3500),
+      });
+      if (!res.ok) continue;
+      const json = (await res.json()) as {
+        meta?: {
+          name?: string;
+          trailers?: Array<{ source?: string; type?: string }>;
+          trailerStreams?: Array<{ ytId?: string; title?: string }>;
+          trailer?: string;
+        };
       };
-    };
-    const rawList = [
-      ...(json.meta?.trailers ?? []).map((t) => t.source),
-      json.meta?.trailer,
-    ];
-    for (const rawId of rawList) {
-      const ytId = extractYoutubeIdFromAny(rawId);
-      if (!ytId) continue;
-      const meta = await fetchYoutubeOembedMeta(ytId);
-      if (meta.ok && !isUnofficialTrailerSource(meta.authorName, meta.title)) {
+      const metaName = json.meta?.name;
+      const rawList = [
+        ...(json.meta?.trailers ?? []).map((t) => t.source),
+        ...(json.meta?.trailerStreams ?? []).map((t) => t.ytId),
+        json.meta?.trailer,
+      ];
+      for (const rawId of rawList) {
+        const ytId = extractYoutubeIdFromAny(rawId);
+        if (!ytId) continue;
+        const meta = await fetchYoutubeOembedMeta(ytId);
+        if (!meta.ok || isUnofficialTrailerSource(meta.authorName, meta.title)) continue;
+        if (
+          meta.title &&
+          (expectedTitle || metaName) &&
+          !isRelevantTrailerTitle(
+            meta.title,
+            expectedTitle || metaName || '',
+            expectedOriginalTitle || metaName
+          )
+        ) {
+          continue;
+        }
         return ytId;
       }
+    } catch {
+      // try next type
     }
-    return null;
-  } catch {
-    return null;
   }
+  return null;
 }
 
 async function resolveYoutubeTrailerLive(
@@ -1194,7 +1269,10 @@ async function resolveYoutubeTrailerLive(
   opts?: { originalTitle?: string; category?: CinemaCategory; imdbId?: string | null }
 ): Promise<{ youtubeId: string | null; dubbedPtBr: boolean; languageLabel?: string }> {
   const category = opts?.category || 'Filme';
-  const origQuery = (opts?.originalTitle || '').trim() || query;
+  const cleanTitle = query.trim();
+  const origQuery = (opts?.originalTitle || '').trim() || cleanTitle;
+  const suffix =
+    category === 'Anime' ? 'anime' : category === 'Série' ? 'série' : category === 'Ao Vivo' ? 'ao vivo' : 'filme';
   const cleanFilter = '-react -review -analise -explicado -resumo -gameplay -shorts -concept -fan';
 
   const queries: Array<{
@@ -1203,34 +1281,39 @@ async function resolveYoutubeTrailerLive(
   }> =
     mode === 'full'
       ? [
-          { q: `${query} completo dublado pt br ${cleanFilter} -trailer -teaser`, langTag: 'full' },
-          { q: `${query} filme completo dublado ${cleanFilter} -trailer`, langTag: 'full' },
+          { q: `${cleanTitle} completo dublado pt br ${cleanFilter} -trailer -teaser`, langTag: 'full' },
+          { q: `${cleanTitle} filme completo dublado ${cleanFilter} -trailer`, langTag: 'full' },
           { q: `${origQuery} full movie official ${cleanFilter} -trailer`, langTag: 'full' },
         ]
       : preferDubbedPtBr
         ? [
-            { q: `${query} trailer oficial dublado ${cleanFilter}`, langTag: 'ptbr_dub' },
-            { q: `${query} trailer oficial legendado ${cleanFilter}`, langTag: 'ptbr_leg' },
+            { q: `"${cleanTitle}" ${suffix} trailer oficial dublado ${cleanFilter}`, langTag: 'ptbr_dub' },
+            { q: `"${cleanTitle}" ${suffix} trailer oficial legendado ${cleanFilter}`, langTag: 'ptbr_leg' },
             category === 'Anime'
-              ? { q: `${origQuery} official trailer PV ${cleanFilter}`, langTag: 'orig_jp' }
-              : { q: `${origQuery} official trailer ${cleanFilter}`, langTag: 'orig_en' },
+              ? { q: `"${origQuery}" official trailer PV ${cleanFilter}`, langTag: 'orig_jp' }
+              : { q: `"${origQuery}" official trailer ${cleanFilter}`, langTag: 'orig_en' },
           ]
         : [
             category === 'Anime'
-              ? { q: `${origQuery} official trailer PV ${cleanFilter}`, langTag: 'orig_jp' }
-              : { q: `${origQuery} official trailer ${cleanFilter}`, langTag: 'orig_en' },
+              ? { q: `"${origQuery}" official trailer PV ${cleanFilter}`, langTag: 'orig_jp' }
+              : { q: `"${origQuery}" official trailer ${cleanFilter}`, langTag: 'orig_en' },
           ];
 
   for (let i = 0; i < queries.length; i += 1) {
     const entry = queries[i];
 
-    // Before doing unverified English/JP HTML scraping, check Cinemeta's official IMDb studio trailer!
+    // Prefer official IMDb/Cinemeta studio trailer over unverified scraping when reaching EN/JP tier
     if (
       mode === 'trailer' &&
       (entry.langTag === 'orig_en' || entry.langTag === 'orig_jp') &&
       opts?.imdbId
     ) {
-      const officialFromImdb = await fetchCinemetaOfficialTrailer(opts.imdbId, category);
+      const officialFromImdb = await fetchCinemetaOfficialTrailer(
+        opts.imdbId,
+        category,
+        cleanTitle,
+        opts.originalTitle
+      );
       if (officialFromImdb) {
         return {
           youtubeId: officialFromImdb,
@@ -1277,12 +1360,16 @@ async function resolveYoutubeTrailerLive(
           rawIds.map(async (id) => {
             const meta = await fetchYoutubeOembedMeta(id);
             if (!meta.ok) return null;
+            const titleLower = String(meta.title || '').toLowerCase();
+            if (mode === 'trailer' && (titleLower.includes('#shorts') || titleLower.includes('/shorts/') || titleLower.includes('youtube shorts'))) {
+              return null;
+            }
             const channelScore = scoreOfficialTrailerMeta(
               meta.authorName,
               meta.title,
               category,
               mode,
-              query,
+              cleanTitle,
               opts?.originalTitle
             );
             return {
@@ -1298,8 +1385,8 @@ async function resolveYoutubeTrailerLive(
           .filter((c): c is NonNullable<typeof c> => Boolean(c && c.score > 0))
           .sort((a, b) => b.score - a.score);
 
-        // Enforce strict official-channel gate for trailers (no fake/reupload channels!)
-        const minAcceptScore = mode === 'trailer' ? 80 : 0;
+        // Enforce strict official-channel gate (must match official studio/distributor + title tokens)
+        const minAcceptScore = mode === 'trailer' ? 180 : 0;
         const best = validScored.find((c) => c.score >= minAcceptScore);
         if (best) {
           const hasDubWord = /\b(dublado|áudio\s*pt|pt-br|versão\s*brasileira)\b/i.test(
@@ -1326,9 +1413,13 @@ async function resolveYoutubeTrailerLive(
     }
   }
 
-  // Final safety check on IMDb official trailer even if PT-BR searches found nothing
   if (mode === 'trailer' && opts?.imdbId) {
-    const officialFromImdb = await fetchCinemetaOfficialTrailer(opts.imdbId, category);
+    const officialFromImdb = await fetchCinemetaOfficialTrailer(
+      opts.imdbId,
+      category,
+      cleanTitle,
+      opts.originalTitle
+    );
     if (officialFromImdb) {
       return {
         youtubeId: officialFromImdb,
@@ -2047,11 +2138,25 @@ Regras obrigatórias:
 
                 let ytId = parsedYt || exactSeed?.trailerYoutubeId || '';
                 let dubbedPtBr = Boolean(exactSeed?.source.includes('Dublado'));
+                const origTitle =
+                  typeof item.originalTitle === 'string' && item.originalTitle.trim()
+                    ? item.originalTitle.trim()
+                    : exactSeed?.originalTitle;
+                if (ytId) {
+                  const ytMeta = await fetchYoutubeOembedMeta(ytId);
+                  if (
+                    !ytMeta.ok ||
+                    isUnofficialTrailerSource(ytMeta.authorName, ytMeta.title) ||
+                    (ytMeta.title && !isRelevantTrailerTitle(ytMeta.title, title, origTitle))
+                  ) {
+                    ytId = '';
+                  }
+                }
                 if (!ytId) {
-                  const liveRes = await resolveYoutubeTrailerLive(
-                    `${title} ${category === 'Anime' ? 'anime' : category === 'Série' ? 'série' : 'filme'}`,
-                    true
-                  );
+                  const liveRes = await resolveYoutubeTrailerLive(title, true, 'trailer', {
+                    originalTitle: origTitle,
+                    category,
+                  });
                   ytId = liveRes.youtubeId || '';
                   dubbedPtBr = liveRes.dubbedPtBr;
                 }
@@ -2327,44 +2432,102 @@ export async function resolveCinemaTrailerLive(options: {
   const mode = options.mode === 'full' ? 'full' : 'trailer';
   const existing = extractYoutubeIdFromAny(options.existingYoutubeId);
 
+  // Resolve JustWatch Brazil official metadata & trailer when originalTitle or trailer is missing
+  let effectiveOriginalTitle = options.originalTitle;
+  let jwHit: CinemaCandidate | undefined;
+  if (mode === 'trailer' && category !== 'Ao Vivo') {
+    const jwLookup = await fetchJustWatchBrazilCatalog({
+      query: title,
+      category,
+      first: 3,
+    }).catch(() => ({ items: [] as CinemaCandidate[] }));
+    const normTarget = normalizeForStrictMatch(title);
+    jwHit =
+      jwLookup.items.find((it) => normalizeForStrictMatch(it.title) === normTarget) ||
+      jwLookup.items[0];
+    if (!effectiveOriginalTitle && jwHit?.originalTitle) {
+      effectiveOriginalTitle = jwHit.originalTitle;
+    }
+  }
+
   const imdbPromise = options.existingImdbId
     ? Promise.resolve(options.existingImdbId)
-    : resolveImdbIdForTitle(options.originalTitle || title, category).then((hit) =>
-        hit || (options.originalTitle ? resolveImdbIdForTitle(title, category) : null)
+    : resolveImdbIdForTitle(effectiveOriginalTitle || title, category).then((hit) =>
+        hit || (effectiveOriginalTitle ? resolveImdbIdForTitle(title, category) : null)
       );
 
   const tmdbPromise = options.existingTmdbId && /^\d{1,12}$/.test(options.existingTmdbId)
     ? Promise.resolve(options.existingTmdbId)
     : imdbPromise.then((id) => (id ? resolveTmdbIdForImdb(id, category) : null));
 
-  if (existing && !options.forceReplace && mode === 'trailer') {
-    const [existingMeta, imdbId, tmdbId] = await Promise.all([
-      fetchYoutubeOembedMeta(existing),
-      imdbPromise,
-      tmdbPromise,
-    ]);
-    const officialExisting =
-      existingMeta.ok && !isUnofficialTrailerSource(existingMeta.authorName, existingMeta.title);
-    if (officialExisting && options.preferDubbed === false) {
+  const [existingMeta, imdbId, tmdbId] = await Promise.all([
+    existing ? fetchYoutubeOembedMeta(existing) : Promise.resolve({ ok: false } as YoutubeOembedMeta),
+    imdbPromise,
+    tmdbPromise,
+  ]);
+
+  const existingIsOfficialAndRelevant = Boolean(
+    existing &&
+      existingMeta.ok &&
+      !isUnofficialTrailerSource(existingMeta.authorName, existingMeta.title) &&
+      (!existingMeta.title || isRelevantTrailerTitle(existingMeta.title, title, effectiveOriginalTitle))
+  );
+
+  const existingIsPtBr = Boolean(
+    existingMeta.ok &&
+      (OFFICIAL_PTBR_CHANNEL_RE.test(existingMeta.authorName || '') ||
+        /\b(dublado|portugu[eê]s|pt-br|brasil|legendado)\b/i.test(
+          `${existingMeta.authorName || ''} ${existingMeta.title || ''}`
+        ))
+  );
+
+  // Keep existing official relevant trailer if already PT-BR or PT-BR preference isn't required
+  if (
+    existingIsOfficialAndRelevant &&
+    !options.forceReplace &&
+    mode === 'trailer' &&
+    (options.preferDubbed === false || existingIsPtBr)
+  ) {
+    return {
+      youtubeId: existing!,
+      imdbId,
+      tmdbId,
+      dubbedPtBr: existingIsPtBr && /\b(dublado|brasil)\b/i.test(`${existingMeta.authorName || ''} ${existingMeta.title || ''}`),
+      languageLabel: existingIsPtBr ? 'Trailer Oficial PT-BR' : 'Trailer Oficial',
+    };
+  }
+
+  // If JustWatch Brazil returned a verified PT-BR official trailer for this exact title, prefer it over scraping
+  if (
+    jwHit?.trailerYoutubeId &&
+    mode === 'trailer' &&
+    !options.forceReplace
+  ) {
+    const jwMeta = await fetchYoutubeOembedMeta(jwHit.trailerYoutubeId);
+    if (
+      jwMeta.ok &&
+      !isUnofficialTrailerSource(jwMeta.authorName, jwMeta.title) &&
+      (!jwMeta.title || isRelevantTrailerTitle(jwMeta.title, title, effectiveOriginalTitle))
+    ) {
       return {
-        youtubeId: existing,
+        youtubeId: jwHit.trailerYoutubeId,
         imdbId,
         tmdbId,
-        dubbedPtBr: false,
-        languageLabel: 'Trailer Oficial',
+        dubbedPtBr: Boolean(jwHit.dubbedPtBr),
+        languageLabel: jwHit.languageLabel || 'Trailer Oficial BR',
+        coverImageUrl: jwHit.coverImageUrl,
+        backdropUrl: jwHit.backdropUrl,
       };
     }
   }
 
-  const [imdbId, tmdbId] = await Promise.all([imdbPromise, tmdbPromise]);
-  const suffix = category === 'Anime' ? 'anime' : category === 'Série' ? 'série' : category === 'Ao Vivo' ? 'ao vivo' : 'filme';
   const [live, itunes] = await Promise.all([
     resolveYoutubeTrailerLive(
-      `${title} ${suffix}`,
+      title,
       options.preferDubbed !== false,
       mode,
       {
-        originalTitle: options.originalTitle,
+        originalTitle: effectiveOriginalTitle,
         category,
         imdbId,
       }
@@ -2393,7 +2556,22 @@ export async function resolveCinemaTrailerLive(options: {
             : category === 'Anime'
               ? 'Original Japonês c/ Legenda'
               : 'Original (EN) c/ Legenda'),
-      coverImageUrl: itunes.artworkUrl,
+      coverImageUrl: itunes.artworkUrl || jwHit?.coverImageUrl,
+      backdropUrl: jwHit?.backdropUrl,
+    };
+  }
+
+  if (existingIsOfficialAndRelevant && existing) {
+    return {
+      youtubeId: existing,
+      imdbId,
+      tmdbId,
+      directVideoUrl: itunes.previewUrl,
+      isFullStream: Boolean(imdbId || tmdbId),
+      dubbedPtBr: existingIsPtBr,
+      languageLabel: 'Trailer Oficial',
+      coverImageUrl: itunes.artworkUrl || jwHit?.coverImageUrl,
+      backdropUrl: jwHit?.backdropUrl,
     };
   }
 
@@ -2405,21 +2583,21 @@ export async function resolveCinemaTrailerLive(options: {
       directVideoUrl: itunes.previewUrl,
       isFullStream: Boolean(imdbId || tmdbId),
       dubbedPtBr: false,
-      languageLabel: imdbId || tmdbId ? 'Addon HD · Trailer MP4' : 'MP4 Oficial PT-BR',
-      coverImageUrl: itunes.artworkUrl,
+      languageLabel: 'MP4 Oficial PT-BR',
+      coverImageUrl: itunes.artworkUrl || jwHit?.coverImageUrl,
+      backdropUrl: jwHit?.backdropUrl,
     };
   }
 
-  const existingMeta = existing ? await fetchYoutubeOembedMeta(existing) : { ok: false };
-  const existingValid =
-    existingMeta.ok && !isUnofficialTrailerSource(existingMeta.authorName, existingMeta.title);
   return {
-    youtubeId: existingValid ? existing : null,
+    youtubeId: null,
     imdbId,
     tmdbId,
-    isFullStream: Boolean(imdbId || tmdbId),
+    isFullStream: false,
     dubbedPtBr: false,
-    languageLabel: existingValid ? 'Trailer Oficial' : imdbId || tmdbId ? 'Addon HD Disponível' : 'Sem vídeo disponível',
+    languageLabel: 'Sem trailer oficial disponível',
+    coverImageUrl: jwHit?.coverImageUrl,
+    backdropUrl: jwHit?.backdropUrl,
   };
 }
 
@@ -2499,7 +2677,12 @@ export async function healCinemaStateIfNeeded(state: CinemaState): Promise<{
       if (idx < 3) return healItem(cand);
       if (cand.trailerYoutubeId) {
         const meta = await fetchYoutubeOembedMeta(cand.trailerYoutubeId);
-        if (!meta.ok || (cand.category !== 'Ao Vivo' && isUnofficialTrailerSource(meta.authorName, meta.title))) {
+        const matchesTitle = !meta.title || isRelevantTrailerTitle(meta.title, cand.title, cand.originalTitle);
+        if (
+          !meta.ok ||
+          (cand.category !== 'Ao Vivo' &&
+            (isUnofficialTrailerSource(meta.authorName, meta.title) || !matchesTitle))
+        ) {
           const resolved = await resolveYoutubeTrailerLive(cand.title, true, 'trailer', {
             originalTitle: cand.originalTitle,
             category: cand.category,
@@ -2666,249 +2849,5 @@ export async function nominateCandidateToCinemaState(
   }
 
   return { nextState, candidate: targetCandidate, changedScreening };
-}
-
-export type AddonProviderId = 'addon1' | 'addon2' | 'addon3' | 'addon4' | 'addon5';
-
-export interface ProbedAddonStream {
-  id: AddonProviderId;
-  label: string;
-  url: string;
-  reachable: boolean;
-  embeddable: boolean;
-  status: number;
-  reason?: string;
-}
-
-const ALLOWED_ADDON_PROBE_HOSTS = new Set([
-  'vidnest.fun',
-  'vidlink.pro',
-  'autoembed.me',
-  'vidsrc.su',
-  'vidfast.vc',
-]);
-
-const ADDON_PROVIDER_DEFS: Array<{ id: AddonProviderId; label: string; host: string }> = [
-  { id: 'addon1', label: 'Addon 1 · VidNest Sem Ads', host: 'vidnest.fun' },
-  { id: 'addon2', label: 'Addon 2 · VidLink HD', host: 'vidlink.pro' },
-  { id: 'addon3', label: 'Addon 3 · AutoEmbed', host: 'autoembed.me' },
-  { id: 'addon4', label: 'Addon 4 · VidSrc Su', host: 'vidsrc.su' },
-  { id: 'addon5', label: 'Addon 5 · VidFast HD', host: 'vidfast.vc' },
-];
-
-export function buildVerifiedAddonEmbedUrl(
-  provider: AddonProviderId,
-  imdbId: string,
-  category: CinemaCategory,
-  season = 1,
-  episode = 1,
-  tmdbId?: string
-): string | null {
-  const cleanImdb = imdbId.trim();
-  const cleanTmdb = String(tmdbId || '').trim();
-  const validImdb = /^tt\d{5,12}$/i.test(cleanImdb) ? cleanImdb : '';
-  const validTmdb = /^\d{1,12}$/.test(cleanTmdb) ? cleanTmdb : '';
-  if ((!validImdb && !validTmdb) || category === 'Ao Vivo') return null;
-  const isSeries = category === 'Série' || category === 'Anime';
-  const s = clamp(Math.floor(season) || 1, 1, 50);
-  const e = clamp(Math.floor(episode) || 1, 1, 200);
-  const preferredId = validTmdb || validImdb;
-
-  let candidateUrl = '';
-  if (provider === 'addon1') {
-    candidateUrl = isSeries
-      ? `https://vidnest.fun/tv/${preferredId}/${s}/${e}`
-      : `https://vidnest.fun/movie/${preferredId}`;
-  } else if (provider === 'addon2') {
-    if (isSeries && !validTmdb) return null;
-    candidateUrl = isSeries
-      ? `https://vidlink.pro/tv/${validTmdb}/${s}/${e}?primaryColor=00D18F&autoplay=true`
-      : `https://vidlink.pro/movie/${preferredId}?primaryColor=00D18F&autoplay=true`;
-  } else if (provider === 'addon3') {
-    if (validTmdb) {
-      candidateUrl = isSeries
-        ? `https://autoembed.me/tv/tmdb/${validTmdb}-${s}-${e}`
-        : `https://autoembed.me/movie/tmdb/${validTmdb}`;
-    } else {
-      candidateUrl = isSeries
-        ? `https://autoembed.me/tv/imdb/${validImdb}-${s}-${e}`
-        : `https://autoembed.me/movie/imdb/${validImdb}`;
-    }
-  } else if (provider === 'addon4') {
-    candidateUrl = isSeries
-      ? `https://vidsrc.su/embed/tv/${preferredId}/${s}/${e}`
-      : `https://vidsrc.su/embed/movie/${preferredId}`;
-  } else {
-    candidateUrl = isSeries
-      ? `https://vidfast.vc/tv/${preferredId}/${s}/${e}?theme=00D18F`
-      : `https://vidfast.vc/movie/${preferredId}?theme=00D18F`;
-  }
-
-  try {
-    const parsed = new URL(candidateUrl);
-    if (parsed.protocol !== 'https:' || !ALLOWED_ADDON_PROBE_HOSTS.has(parsed.hostname.toLowerCase())) {
-      return null;
-    }
-    return parsed.toString();
-  } catch {
-    return null;
-  }
-}
-
-const addonProbeCache = new Map<string, { cachedAt: number; tmdbId?: string | null; streams: ProbedAddonStream[] }>();
-const ADDON_PROBE_CACHE_MS = 5 * 60 * 1000;
-
-export async function probeCinemaAddonStreams(options: {
-  imdbId: string;
-  tmdbId?: string;
-  category?: CinemaCategory;
-  season?: number;
-  episode?: number;
-}): Promise<{
-  imdbId: string;
-  tmdbId?: string | null;
-  recommendedId: AddonProviderId | null;
-  streams: ProbedAddonStream[];
-}> {
-  const cleanImdb = String(options.imdbId || '').trim();
-  const validImdb = /^tt\d{5,12}$/i.test(cleanImdb) ? cleanImdb : '';
-  const initialTmdb = String(options.tmdbId || '').trim();
-  let resolvedTmdb: string | null = /^\d{1,12}$/.test(initialTmdb) ? initialTmdb : null;
-  const category: CinemaCategory =
-    options.category === 'Série' || options.category === 'Anime' ? options.category : 'Filme';
-
-  if (!validImdb && !resolvedTmdb) {
-    return { imdbId: '', tmdbId: null, recommendedId: null, streams: [] };
-  }
-  if (!resolvedTmdb && validImdb) {
-    resolvedTmdb = await resolveTmdbIdForImdb(validImdb, category);
-  }
-
-  const season = clamp(Math.floor(Number(options.season) || 1), 1, 50);
-  const episode = clamp(Math.floor(Number(options.episode) || 1), 1, 200);
-  const cacheKey = `${validImdb}:${resolvedTmdb || ''}:${category}:${season}:${episode}`;
-  const cached = addonProbeCache.get(cacheKey);
-  if (cached && Date.now() - cached.cachedAt < ADDON_PROBE_CACHE_MS) {
-    const firstOk = cached.streams.find((s) => s.embeddable) || cached.streams.find((s) => s.reachable) || null;
-    return {
-      imdbId: validImdb,
-      tmdbId: cached.tmdbId ?? resolvedTmdb,
-      recommendedId: firstOk?.id || null,
-      streams: cached.streams,
-    };
-  }
-
-  const probeOne = async (def: { id: AddonProviderId; label: string }): Promise<ProbedAddonStream> => {
-    const url = buildVerifiedAddonEmbedUrl(
-      def.id,
-      validImdb,
-      category,
-      season,
-      episode,
-      resolvedTmdb || undefined
-    );
-    if (!url) {
-      return {
-        id: def.id,
-        label: def.label,
-        url: '',
-        reachable: false,
-        embeddable: false,
-        status: 0,
-        reason: def.id === 'addon2' && !resolvedTmdb ? 'Requer ID TMDB para séries' : 'URL inválida',
-      };
-    }
-    try {
-      const parsed = new URL(url);
-      if (!ALLOWED_ADDON_PROBE_HOSTS.has(parsed.hostname.toLowerCase())) {
-        return {
-          id: def.id,
-          label: def.label,
-          url: '',
-          reachable: false,
-          embeddable: false,
-          status: 403,
-          reason: 'Domínio não permitido',
-        };
-      }
-      const res = await fetch(url, {
-        method: 'GET',
-        redirect: 'manual',
-        signal: AbortSignal.timeout(3500),
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (compatible; SYNQCinema/1.0)',
-          Accept: 'text/html,application/xhtml+xml',
-        },
-      });
-      const xfo = String(res.headers.get('x-frame-options') || '').toLowerCase();
-      const csp = String(res.headers.get('content-security-policy') || '').toLowerCase();
-      const blockedByXfo = xfo.includes('deny') || xfo.includes('sameorigin');
-      const faMatch = csp.match(/frame-ancestors\s+([^;]+)/);
-      const faVal = faMatch ? faMatch[1] : '';
-      const blockedByCsp = Boolean(
-        faVal &&
-          !faVal.includes('*') &&
-          !faVal.includes('https:') &&
-          (faVal.includes("'none'") || faVal.includes("'self'"))
-      );
-      const htmlSnippet = res.status >= 200 && res.status < 400 ? (await res.text()).slice(0, 8000).toLowerCase() : '';
-      const hasVerifyGate =
-        htmlSnippet.includes('just a moment...') ||
-        htmlSnippet.includes('attention required! | cloudflare') ||
-        htmlSnippet.includes('cf-turnstile') ||
-        htmlSnippet.includes('challenge-platform') ||
-        htmlSnippet.includes('verify you are human');
-      const hasSandboxRejectOrCasino =
-        htmlSnippet.includes('sandbox not allowed') ||
-        htmlSnippet.includes('bet365') ||
-        htmlSnippet.includes('1xbet') ||
-        htmlSnippet.includes('melbet') ||
-        htmlSnippet.includes('mostbet');
-
-      const reachable = res.status >= 200 && res.status < 400;
-      const embeddable = reachable && !blockedByXfo && !blockedByCsp && !hasVerifyGate && !hasSandboxRejectOrCasino;
-
-      let reason: string | undefined;
-      if (!reachable) reason = `HTTP ${res.status}`;
-      else if (hasVerifyGate) reason = 'Solicitou verificação anti-bot';
-      else if (hasSandboxRejectOrCasino) reason = 'Bloqueado por filtro anti-anúncios';
-      else if (blockedByXfo || blockedByCsp) reason = 'Bloqueado para iframe';
-
-      return {
-        id: def.id,
-        label: def.label,
-        url,
-        reachable,
-        embeddable,
-        status: res.status,
-        reason,
-      };
-    } catch {
-      return {
-        id: def.id,
-        label: def.label,
-        url,
-        reachable: false,
-        embeddable: false,
-        status: 0,
-        reason: 'Indisponível no momento',
-      };
-    }
-  };
-
-  const streams = await Promise.all(ADDON_PROVIDER_DEFS.map(probeOne));
-  if (addonProbeCache.size >= 200) {
-    const oldest = addonProbeCache.keys().next().value;
-    if (oldest) addonProbeCache.delete(oldest);
-  }
-  addonProbeCache.set(cacheKey, { cachedAt: Date.now(), tmdbId: resolvedTmdb, streams });
-
-  const firstOk = streams.find((s) => s.embeddable) || streams.find((s) => s.reachable) || null;
-  return {
-    imdbId: validImdb,
-    tmdbId: resolvedTmdb,
-    recommendedId: firstOk?.id || null,
-    streams,
-  };
 }
 

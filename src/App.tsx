@@ -1358,7 +1358,7 @@ export default function App() {
               }`}
             >
               <MinimalPlayIcon active={tab === 'reels'} />
-              <span>Reels</span>
+              <span>Takes</span>
             </button>
 
             <button
@@ -1481,7 +1481,7 @@ export default function App() {
           }}
         >
           {tab === 'feed' && (
-            <div className="md:mx-auto md:min-h-dvh md:max-w-2xl md:border-x md:border-white/[0.06]">
+            <div className="md:mx-auto md:min-h-dvh md:max-w-3xl lg:max-w-4xl md:border-x md:border-white/[0.06]">
             <FeedView
               user={user}
               accounts={accounts}
@@ -1605,7 +1605,7 @@ export default function App() {
           )}
 
           {tab === 'profile' && (
-            <div className="md:mx-auto md:min-h-dvh md:max-w-2xl md:border-x md:border-white/[0.06]">
+            <div className="md:mx-auto md:min-h-dvh md:max-w-4xl md:border-x md:border-white/[0.06]">
             <ProfileView
               user={user}
               accounts={accounts}
@@ -1711,7 +1711,7 @@ export default function App() {
             }`}
           >
             <MinimalPlayIcon active={tab === 'reels'} />
-            <span className="text-[10px] font-medium">Reels</span>
+            <span className="text-[10px] font-medium">Takes</span>
           </button>
 
           <button
@@ -1936,7 +1936,7 @@ export default function App() {
           onReply={(story, text) => {
             const peerThread = chats.find((c) => !c.isGroup && c.peerId === story.authorId);
             if (peerThread) {
-              sendChatMessage(peerThread.id, user.id, user.name, `Resposta ao story: ${text}`);
+              sendChatMessage(peerThread.id, user.id, user.name, `Resposta ao momento: ${text}`);
             }
             refreshAll();
           }}

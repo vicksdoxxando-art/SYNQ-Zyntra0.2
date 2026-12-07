@@ -21,6 +21,8 @@ import { isUsableVideoUrl } from '@/components/VaultVideo';
 import { formatCount } from '@/utils/format';
 import { ambientPlayer } from '@/utils/audio';
 import type { ReportTarget } from '@/components/ReportModal';
+import { ShareModal } from '@/components/ShareModal';
+import { sanitizeRenderText } from '@/utils/sanitize';
 
 interface ReelsViewProps {
   user: AuthUser;
@@ -48,6 +50,7 @@ interface ReelCardProps {
   onOpenComments: () => void;
   onDelete: () => void;
   onReport: () => void;
+  onShare: () => void;
   onInspectAuthor?: () => void;
 }
 
@@ -63,12 +66,14 @@ function ReelCard({
   onOpenComments,
   onDelete,
   onReport,
+  onShare,
   onInspectAuthor,
 }: ReelCardProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const musicAudioRef = useRef<HTMLAudioElement | null>(null);
   const [paused, setPaused] = useState(() => user.settings?.autoPlayReels === false);
   const [vaultVideoUrl, setVaultVideoUrl] = useState<string | null>(null);
+  const [isLandscape, setIsLandscape] = useState(false);
 
   const media = reel.media;
   const resolvedVideoSrc =
@@ -146,7 +151,7 @@ function ReelCard({
   const canDelete = reel.authorId === user.id || canModerateUsers(user);
 
   return (
-    <div className="relative h-full w-full snap-start overflow-hidden bg-black">
+    <div className="relative flex h-full w-full snap-start items-center justify-center overflow-hidden bg-black">
       {media?.kind === 'video' ? (
         resolvedVideoSrc ? (
           <video
@@ -158,16 +163,21 @@ function ReelCard({
             muted={muted || Boolean(reel.music)}
             playsInline
             preload="auto"
+            onLoadedMetadata={(e) => {
+              const v = e.currentTarget;
+              setIsLandscape(v.videoWidth > v.videoHeight);
+            }}
             onClick={togglePlay}
-            className="h-full w-full cursor-pointer object-cover"
+            data-landscape={isLandscape ? '1' : '0'}
+            className="h-full w-full cursor-pointer bg-black object-contain"
           />
         ) : media.posterUrl ? (
           <img
             src={media.posterUrl}
-            alt={reel.caption || 'Capa do Reel'}
+            alt={sanitizeRenderText(reel.caption) || 'Capa do Take'}
             referrerPolicy="no-referrer"
             onClick={togglePlay}
-            className="h-full w-full cursor-pointer object-cover"
+            className="h-full w-full cursor-pointer bg-black object-contain"
           />
         ) : (
           <div
@@ -180,17 +190,17 @@ function ReelCard({
       ) : media?.dataUrl && media.dataUrl !== '__vault__' ? (
         <img
           src={media.dataUrl}
-          alt={reel.caption || 'Reel visual'}
+          alt={sanitizeRenderText(reel.caption) || 'Take visual'}
           referrerPolicy="no-referrer"
           onClick={togglePlay}
-          className="h-full w-full cursor-pointer object-cover"
+          className="h-full w-full cursor-pointer bg-black object-contain"
         />
       ) : (
         <div
           onClick={togglePlay}
           className="flex h-full w-full items-center justify-center bg-surface-1 px-8 text-center"
         >
-          <p className="text-lg font-medium text-white">{reel.caption}</p>
+          <p className="text-lg font-medium text-white">{sanitizeRenderText(reel.caption)}</p>
         </div>
       )}
 
@@ -200,7 +210,7 @@ function ReelCard({
           style={{ left: `${ov.x}%`, top: `${ov.y}%`, color: ov.color }}
           className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-1/2 rounded-lg bg-black/50 px-3 py-1 text-base font-bold shadow"
         >
-          {ov.text}
+          {sanitizeRenderText(ov.text)}
         </span>
       ))}
 
@@ -209,7 +219,7 @@ function ReelCard({
       {paused && media?.kind === 'video' && (
         <button
           onClick={togglePlay}
-          aria-label="Retomar reel"
+          aria-label="Retomar take"
           className="absolute left-1/2 top-1/2 z-20 flex h-16 w-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-md transition"
         >
           <Play size={28} fill="currentColor" className="ml-0.5" />
@@ -246,7 +256,7 @@ function ReelCard({
               <Avatar name={reel.authorName} src={reel.authorAvatar} size={38} ring />
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
-                  <span className="truncate text-sm font-semibold text-white">{reel.authorName}</span>
+                  <span className="truncate text-sm font-semibold text-white">{sanitizeRenderText(reel.authorName)}</span>
                   <VerifiedBadge
                     tier={reel.authorBadgeTier}
                     verified={reel.authorVerified}
@@ -255,7 +265,7 @@ function ReelCard({
                     holderHandle={reel.authorHandle}
                   />
                 </div>
-                <div className="truncate text-xs text-white/75">{reel.authorHandle}</div>
+                <div className="truncate text-xs text-white/75">{sanitizeRenderText(reel.authorHandle)}</div>
               </div>
             </div>
 
@@ -275,15 +285,15 @@ function ReelCard({
           </div>
 
           {reel.caption && (
-            <p className="line-clamp-2 text-[13px] leading-snug text-white/95">{reel.caption}</p>
+            <p className="line-clamp-2 text-[13px] leading-snug text-white/95">{sanitizeRenderText(reel.caption)}</p>
           )}
 
           <div className="flex items-center gap-2 text-xs text-white/80">
             <Music2 size={13} className="shrink-0 text-up" />
             <span className="truncate">
               {reel.music
-                ? `${reel.music.title} — ${reel.music.artist}`
-                : reel.audioTrack || 'Áudio Original'}
+                ? `${sanitizeRenderText(reel.music.title)} — ${sanitizeRenderText(reel.music.artist)}`
+                : sanitizeRenderText(reel.audioTrack) || 'Áudio Original'}
             </span>
           </div>
         </div>
@@ -315,7 +325,7 @@ function ReelCard({
 
           <button
             onClick={onToggleSave}
-            aria-label="Salvar reel"
+            aria-label="Salvar take"
             className="flex flex-col items-center gap-1 text-white transition active:scale-90"
           >
             <span className="flex h-11 w-11 items-center justify-center rounded-full bg-black/45 backdrop-blur-sm">
@@ -327,7 +337,7 @@ function ReelCard({
           {media?.kind === 'video' && (
             <button
               onClick={togglePlay}
-              aria-label={paused ? 'Reproduzir reel' : 'Pausar reel'}
+              aria-label={paused ? 'Reproduzir take' : 'Pausar take'}
               className="flex h-11 w-11 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm"
             >
               {paused ? <Play size={18} fill="currentColor" /> : <Pause size={18} />}
@@ -336,7 +346,7 @@ function ReelCard({
 
           <button
             onClick={onReport}
-            aria-label="Denunciar reel"
+            aria-label="Denunciar take"
             title="Denunciar"
             className="flex h-10 w-10 items-center justify-center rounded-full bg-black/45 text-white/85 backdrop-blur-sm hover:text-down"
           >
@@ -346,7 +356,7 @@ function ReelCard({
           {canDelete && (
             <button
               onClick={onDelete}
-              aria-label="Excluir reel"
+              aria-label="Excluir take"
               className="flex h-10 w-10 items-center justify-center rounded-full bg-black/45 text-down backdrop-blur-sm"
             >
               <Trash2 size={16} />
@@ -354,12 +364,8 @@ function ReelCard({
           )}
 
           <button
-            onClick={() => {
-              if (navigator.clipboard) {
-                void navigator.clipboard.writeText(window.location.href);
-              }
-            }}
-            aria-label="Compartilhar reel"
+            onClick={onShare}
+            aria-label="Compartilhar take"
             className="flex h-10 w-10 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm"
           >
             <Share2 size={17} />
@@ -386,6 +392,7 @@ export function ReelsView({
   const containerRef = useRef<HTMLDivElement>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const [muted, setMuted] = useState(() => Boolean(user.settings?.startVideosMuted));
+  const [sharingPost, setSharingPost] = useState<Post | null>(null);
 
   useEffect(() => {
     if (!initialReelId || !containerRef.current) return;
@@ -409,7 +416,7 @@ export function ReelsView({
   return (
     <div className="relative h-[calc(100dvh-64px)] md:h-dvh w-full bg-[#0B0B0D]">
       <div className="pointer-events-none absolute inset-x-0 top-0 z-30 flex items-center justify-between px-4 pt-3.5">
-        <span className="text-base font-bold tracking-tight text-white drop-shadow">Reels</span>
+        <span className="text-base font-bold tracking-tight text-white drop-shadow">Takes</span>
         <button
           onClick={onOpenComposer}
           className="pointer-events-auto flex h-9 items-center gap-1.5 rounded-full bg-surface-2 px-3 text-xs font-medium text-white backdrop-blur-md hairline hover:bg-surface-3"
@@ -422,7 +429,7 @@ export function ReelsView({
       {reels.length === 0 ? (
         <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
           <Film size={28} className="text-text-3" />
-          <p className="text-sm font-semibold text-white">Nenhum Reel ainda</p>
+          <p className="text-sm font-semibold text-white">Nenhum Take ainda</p>
           <p className="max-w-xs text-xs text-text-3">
             Grave com sua câmera, faça um Boomerang ou envie um vídeo da sua galeria.
           </p>
@@ -430,7 +437,7 @@ export function ReelsView({
             onClick={onOpenComposer}
             className="mt-1 rounded-full bg-white px-5 py-2.5 text-xs font-semibold text-black"
           >
-            Criar Reel
+            Criar Take
           </button>
         </div>
       ) : (
@@ -452,6 +459,7 @@ export function ReelsView({
                 onToggleFollow={() => onToggleFollow(reel.authorId)}
                 onOpenComments={() => onOpenComments(reel)}
                 onDelete={() => onDeletePost(reel.id)}
+                onShare={() => setSharingPost(reel)}
                 onInspectAuthor={() => onInspectAuthor?.(reel)}
                 onReport={() =>
                   onReport({
@@ -459,7 +467,7 @@ export function ReelsView({
                     targetId: reel.id,
                     targetUserId: reel.authorId,
                     targetHandle: reel.authorHandle,
-                    contentPreview: reel.caption || reel.audioTrack || 'Reel Vertical',
+                    contentPreview: reel.caption || reel.audioTrack || 'Take Vertical',
                   })
                 }
               />
@@ -467,6 +475,12 @@ export function ReelsView({
           ))}
         </div>
       )}
+
+      <ShareModal
+        open={Boolean(sharingPost)}
+        onClose={() => setSharingPost(null)}
+        post={sharingPost}
+      />
     </div>
   );
 }

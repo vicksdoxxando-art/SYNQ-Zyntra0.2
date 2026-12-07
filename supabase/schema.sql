@@ -799,6 +799,52 @@ create policy "Autor apaga story" on public.stories for delete using (
       )
   )
 );
+drop policy if exists "Usuários marcam story como visto" on public.stories;
+create policy "Usuários marcam story como visto" on public.stories
+  for update using (auth.uid() is not null);
+
+-- 3b. Destaques Permanentes de Perfil (Highlights)
+create table if not exists public.highlights (
+  id text primary key,
+  owner_id uuid not null references public.profiles(id) on delete cascade,
+  title text not null,
+  cover_url text not null default '',
+  music jsonb,
+  items jsonb not null default '[]'::jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_highlights_owner on public.highlights (owner_id, created_at desc);
+
+alter table public.highlights enable row level security;
+
+drop policy if exists "Destaques visíveis para todos" on public.highlights;
+create policy "Destaques visíveis para todos" on public.highlights for select using (true);
+drop policy if exists "Dono cria destaque" on public.highlights;
+create policy "Dono cria destaque" on public.highlights for insert with check (auth.uid() = owner_id);
+drop policy if exists "Dono atualiza destaque" on public.highlights;
+create policy "Dono atualiza destaque" on public.highlights for update using (
+  auth.uid() = owner_id or exists (
+    select 1 from public.profiles p
+    where p.id = auth.uid()
+      and (
+        p.is_founder = true
+        or (p.role = 'moderator' and not coalesce(p.suspended, false) and not coalesce(p.banned, false))
+      )
+  )
+);
+drop policy if exists "Dono apaga destaque" on public.highlights;
+create policy "Dono apaga destaque" on public.highlights for delete using (
+  auth.uid() = owner_id or exists (
+    select 1 from public.profiles p
+    where p.id = auth.uid()
+      and (
+        p.is_founder = true
+        or (p.role = 'moderator' and not coalesce(p.suspended, false) and not coalesce(p.banned, false))
+      )
+  )
+);
 
 drop policy if exists "Notas visíveis" on public.chat_notes;
 create policy "Notas visíveis" on public.chat_notes for select using (true);
@@ -980,6 +1026,8 @@ begin
   delete from public.stories where author_id = v_uid;
   delete from public.highlights where owner_id = v_uid;
   delete from public.posts where author_id = v_uid;
+  delete from public.notifications where recipient_id = v_uid;
+  delete from public.user_addons where user_id = v_uid;
   delete from public.profiles where id = v_uid;
 
   begin
@@ -1011,7 +1059,193 @@ create policy "Cinema atualizável" on public.cinema_state
   using (auth.uid() is not null)
   with check (auth.uid() is not null);
 
--- 7. Habilita Realtime (idempotente)
+-- 7. Denúncias, Pedidos da Comunidade, Anúncios Oficiais, Notificações, Sentinela & Addons do Usuário
+create table if not exists public.reports (
+  id text primary key,
+  reporter_id uuid references public.profiles(id) on delete set null,
+  reporter_handle text not null default '',
+  target_type text not null,
+  target_id text not null,
+  target_user_id text not null,
+  target_handle text not null default '',
+  reason text not null,
+  content_preview text not null default '',
+  status text not null default 'open' check (status in ('open', 'resolved', 'dismissed')),
+  created_at timestamptz not null default now()
+);
+
+alter table public.reports enable row level security;
+
+drop policy if exists "Denúncias visíveis para autor ou moderação" on public.reports;
+create policy "Denúncias visíveis para autor ou moderação" on public.reports
+  for select using (
+    auth.uid() = reporter_id
+    or lower(trim(coalesce(auth.jwt() ->> 'email', ''))) = 'vandalizmu@gmail.com'
+    or exists (
+      select 1 from public.profiles p
+      where p.id = auth.uid()
+        and (
+          p.is_founder = true
+          or (p.role = 'moderator' and not coalesce(p.suspended, false) and not coalesce(p.banned, false))
+        )
+    )
+  );
+drop policy if exists "Usuário envia denúncia" on public.reports;
+create policy "Usuário envia denúncia" on public.reports
+  for insert with check (auth.uid() is not null);
+drop policy if exists "Moderação atualiza denúncia" on public.reports;
+create policy "Moderação atualiza denúncia" on public.reports
+  for update using (
+    lower(trim(coalesce(auth.jwt() ->> 'email', ''))) = 'vandalizmu@gmail.com'
+    or exists (
+      select 1 from public.profiles p
+      where p.id = auth.uid()
+        and (
+          p.is_founder = true
+          or (p.role = 'moderator' and not coalesce(p.suspended, false) and not coalesce(p.banned, false))
+        )
+    )
+  );
+
+create table if not exists public.community_requests (
+  id text primary key,
+  title text not null,
+  category text not null,
+  note text not null default '',
+  author_id uuid references public.profiles(id) on delete set null,
+  author_handle text not null default '',
+  upvoter_ids jsonb not null default '[]'::jsonb,
+  status text not null default 'Pending',
+  created_at timestamptz not null default now()
+);
+
+alter table public.community_requests enable row level security;
+
+drop policy if exists "Pedidos visíveis para todos" on public.community_requests;
+create policy "Pedidos visíveis para todos" on public.community_requests for select using (true);
+drop policy if exists "Usuário cria pedido" on public.community_requests;
+create policy "Usuário cria pedido" on public.community_requests for insert with check (auth.uid() is not null);
+drop policy if exists "Usuários atualizam votos ou status de pedido" on public.community_requests;
+create policy "Usuários atualizam votos ou status de pedido" on public.community_requests for update using (auth.uid() is not null);
+
+create table if not exists public.official_announcements (
+  id text primary key,
+  title text not null,
+  body text not null,
+  tag text not null default 'Announcement',
+  video_url text,
+  created_at timestamptz not null default now()
+);
+
+alter table public.official_announcements enable row level security;
+
+drop policy if exists "Anúncios oficiais visíveis" on public.official_announcements;
+create policy "Anúncios oficiais visíveis" on public.official_announcements for select using (true);
+drop policy if exists "Fundador ou Moderador publica anúncio" on public.official_announcements;
+create policy "Fundador ou Moderador publica anúncio" on public.official_announcements
+  for all using (
+    lower(trim(coalesce(auth.jwt() ->> 'email', ''))) = 'vandalizmu@gmail.com'
+    or exists (
+      select 1 from public.profiles p
+      where p.id = auth.uid()
+        and (
+          p.is_founder = true
+          or (p.role = 'moderator' and not coalesce(p.suspended, false) and not coalesce(p.banned, false))
+        )
+    )
+  );
+
+create table if not exists public.notifications (
+  id text primary key,
+  recipient_id uuid not null references public.profiles(id) on delete cascade,
+  actor_id text not null,
+  actor_handle text not null default '',
+  actor_name text not null default '',
+  category text not null default 'system',
+  text text not null default '',
+  target_id text,
+  read boolean not null default false,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_notifications_recipient on public.notifications (recipient_id, created_at desc);
+
+alter table public.notifications enable row level security;
+
+drop policy if exists "Usuário lê próprias notificações" on public.notifications;
+create policy "Usuário lê próprias notificações" on public.notifications
+  for select using (auth.uid() = recipient_id);
+drop policy if exists "Usuários geram notificações" on public.notifications;
+create policy "Usuários geram notificações" on public.notifications
+  for insert with check (auth.uid() is not null);
+drop policy if exists "Usuário marca notificações como lidas" on public.notifications;
+create policy "Usuário marca notificações como lidas" on public.notifications
+  for update using (auth.uid() = recipient_id);
+drop policy if exists "Usuário apaga notificações" on public.notifications;
+create policy "Usuário apaga notificações" on public.notifications
+  for delete using (auth.uid() = recipient_id);
+
+create table if not exists public.sentinela_alerts (
+  id text primary key,
+  code text not null default 'CRITICAL_CSAM',
+  timestamp text not null default '',
+  room_id text not null,
+  room_title text not null,
+  offending_link text not null default '',
+  detected_trigger text not null default 'link',
+  reason text not null default '',
+  room_owner jsonb not null default '{}'::jsonb,
+  uploader jsonb not null default '{}'::jsonb,
+  participants jsonb not null default '[]'::jsonb,
+  status text not null default 'active_freeze',
+  created_at timestamptz not null default now()
+);
+
+alter table public.sentinela_alerts enable row level security;
+
+drop policy if exists "Moderação lê alertas Sentinela" on public.sentinela_alerts;
+create policy "Moderação lê alertas Sentinela" on public.sentinela_alerts
+  for select using (
+    lower(trim(coalesce(auth.jwt() ->> 'email', ''))) = 'vandalizmu@gmail.com'
+    or exists (
+      select 1 from public.profiles p
+      where p.id = auth.uid()
+        and (
+          p.is_founder = true
+          or (p.role = 'moderator' and not coalesce(p.suspended, false) and not coalesce(p.banned, false))
+        )
+    )
+  );
+drop policy if exists "Sistema registra alerta Sentinela" on public.sentinela_alerts;
+create policy "Sistema registra alerta Sentinela" on public.sentinela_alerts
+  for insert with check (auth.uid() is not null);
+drop policy if exists "Moderação atualiza alerta Sentinela" on public.sentinela_alerts;
+create policy "Moderação atualiza alerta Sentinela" on public.sentinela_alerts
+  for update using (
+    lower(trim(coalesce(auth.jwt() ->> 'email', ''))) = 'vandalizmu@gmail.com'
+    or exists (
+      select 1 from public.profiles p
+      where p.id = auth.uid()
+        and (
+          p.is_founder = true
+          or (p.role = 'moderator' and not coalesce(p.suspended, false) and not coalesce(p.banned, false))
+        )
+    )
+  );
+
+create table if not exists public.user_addons (
+  user_id uuid primary key references public.profiles(id) on delete cascade,
+  addons jsonb not null default '[]'::jsonb,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.user_addons enable row level security;
+
+drop policy if exists "Usuário gerencia próprios addons" on public.user_addons;
+create policy "Usuário gerencia próprios addons" on public.user_addons
+  for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+
+-- 8. Habilita Realtime (idempotente)
 do $$
 declare
   tbl text;
@@ -1024,11 +1258,18 @@ begin
     'likes',
     'comments',
     'stories',
+    'highlights',
     'chat_notes',
     'chats',
     'chat_messages',
     'watch_party_rooms',
-    'cinema_state'
+    'cinema_state',
+    'reports',
+    'community_requests',
+    'official_announcements',
+    'notifications',
+    'sentinela_alerts',
+    'user_addons'
   ] loop
     begin
       execute format('alter publication supabase_realtime add table public.%I', tbl);

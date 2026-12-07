@@ -19,7 +19,6 @@ import {
   fetchCinemaCatalog,
   healCinemaStateIfNeeded,
   nominateCandidateToCinemaState,
-  probeCinemaAddonStreams,
   resolveCinemaTrailerLive,
   runAutonomousCinemaCuration,
   tickCinemaStateSync,
@@ -137,6 +136,23 @@ function stripUnsafeObjectKeys<T>(input: T, depth = 0): T {
     out[k] = stripUnsafeObjectKeys(v, depth + 1);
   }
   return out as T;
+}
+
+function sanitizePlainText(raw: unknown, maxLen: number, multiline = true): string {
+  if (typeof raw !== 'string') return '';
+  let text = raw
+    .replace(/\u0000/g, '')
+    .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?>[\s\S]*?<\/style>/gi, '')
+    .replace(/<\/?[a-z!][^>]*>/gi, '')
+    .replace(/[<>]/g, '')
+    .replace(/(?:javascript|vbscript):/gi, '');
+  if (!multiline) {
+    text = text.replace(/[\r\n]+/g, ' ');
+  } else {
+    text = text.replace(/\r\n/g, '\n');
+  }
+  return text.trim().slice(0, maxLen);
 }
 
 function sanitizeSafeMediaOrUrl(
@@ -641,10 +657,10 @@ function setSessionCookie(req: Request, res: Response, token: string): void {
     'Path=/',
     'HttpOnly',
     `Max-Age=${30 * 24 * 60 * 60}`,
-    isHttps ? 'SameSite=None' : 'SameSite=Lax',
+    'SameSite=Strict',
   ];
   if (isHttps) {
-    attrs.push('Secure', 'Partitioned');
+    attrs.push('Secure');
   }
   res.setHeader('Set-Cookie', attrs.join('; '));
 }
@@ -659,10 +675,10 @@ function clearSessionCookie(req: Request, res: Response): void {
     'Path=/',
     'HttpOnly',
     'Max-Age=0',
-    isHttps ? 'SameSite=None' : 'SameSite=Lax',
+    'SameSite=Strict',
   ];
   if (isHttps) {
-    attrs.push('Secure', 'Partitioned');
+    attrs.push('Secure');
   }
   res.setHeader('Set-Cookie', attrs.join('; '));
 }
@@ -1218,22 +1234,6 @@ async function startServer() {
     res.json(resolved);
   });
 
-  app.get('/api/cinema/probe-streams', publicApiRateLimit, async (req, res) => {
-    const imdbId = typeof req.query.imdbId === 'string' ? req.query.imdbId.trim() : '';
-    const tmdbId = typeof req.query.tmdbId === 'string' ? req.query.tmdbId.trim() : '';
-    const rawCat = typeof req.query.category === 'string' ? req.query.category : 'Filme';
-    const category: CinemaCategory =
-      rawCat === 'Série' || rawCat === 'Anime' ? rawCat : 'Filme';
-    const season = Number(req.query.season || 1) || 1;
-    const episode = Number(req.query.episode || 1) || 1;
-    if (!/^tt\d{5,12}$/i.test(imdbId) && !/^\d{1,12}$/.test(tmdbId)) {
-      res.status(400).json({ error: 'ID de mídia inválido.', imdbId: '', tmdbId: null, recommendedId: null, streams: [] });
-      return;
-    }
-    const probed = await probeCinemaAddonStreams({ imdbId, tmdbId, category, season, episode });
-    res.json(probed);
-  });
-
   app.post('/api/cinema/nominate', publicApiRateLimit, async (req, res) => {
     const { user: caller } = getRequestAuth(req);
     const body = (req.body || {}) as {
@@ -1426,7 +1426,7 @@ async function startServer() {
     const passwordHash = await hashPassword(cleanPass);
     const created = enforceAccountInvariant({
       id: `usr-${crypto.randomUUID().slice(0, 12)}`,
-      name: ((name || '').trim() || (founder ? 'Fundador SYNQ' : cleanEmail.split('@')[0])).slice(0, 60),
+      name: sanitizePlainText(name, 60, false) || (founder ? 'Fundador SYNQ' : cleanEmail.split('@')[0]),
       handle: normHandle,
       email: cleanEmail,
       passwordHash,
@@ -1767,12 +1767,21 @@ async function startServer() {
                 { maxLen: 500 }
               ) ?? a.link
             : a.link;
-      const safeName =
-        typeof rawPatch.name === 'string' && rawPatch.name.trim()
-          ? rawPatch.name.trim().slice(0, 60)
-          : a.name;
+      const safeNameInput = sanitizePlainText(rawPatch.name, 60, false);
+      const safeName = safeNameInput || a.name;
       const safeBio =
-        typeof rawPatch.bio === 'string' ? rawPatch.bio.slice(0, 320) : a.bio;
+        typeof rawPatch.bio === 'string' ? sanitizePlainText(rawPatch.bio, 320, true) : a.bio;
+      const rawStatus =
+        rawPatch.statusBubble && typeof rawPatch.statusBubble === 'object'
+          ? (rawPatch.statusBubble as Record<string, unknown>)
+          : null;
+      const safeStatusBubble = rawStatus
+        ? {
+            emoji: sanitizePlainText(rawStatus.emoji ?? a.statusBubble?.emoji ?? '🌑', 12, false) || '🌑',
+            text: sanitizePlainText(rawStatus.text ?? '', 80, false),
+            ...(rawStatus.music ? { music: sanitizeMusicTrackPayload(rawStatus.music) } : {}),
+          }
+        : a.statusBubble;
       const safeSettings =
         rawPatch.settings && typeof rawPatch.settings === 'object'
           ? { ...(a.settings || {}), ...(rawPatch.settings as Record<string, unknown>) }
@@ -1787,10 +1796,7 @@ async function startServer() {
         link: safeLink,
         avatar: safeAvatar,
         banner: safeBanner,
-        statusBubble:
-          rawPatch.statusBubble && typeof rawPatch.statusBubble === 'object'
-            ? rawPatch.statusBubble
-            : a.statusBubble,
+        statusBubble: safeStatusBubble,
         bioSong: rawPatch.bioSong !== undefined ? rawPatch.bioSong : a.bioSong,
         spotifyActivity:
           rawPatch.spotifyActivity !== undefined ? rawPatch.spotifyActivity : a.spotifyActivity,
@@ -1922,12 +1928,12 @@ async function startServer() {
     const safeMedia = sanitizePreparedMediaPayload(body.media);
     const safeMusic = sanitizeMusicTrackPayload(body.music);
     const safeTags = Array.isArray(body.tags)
-      ? body.tags.map((t) => String(t).trim().slice(0, 40)).filter(Boolean).slice(0, 12)
+      ? body.tags.map((t) => sanitizePlainText(t, 40, false)).filter(Boolean).slice(0, 12)
       : [];
     const post = {
       id: cleanId,
       kind: safeKind,
-      caption: String(body.caption || '').slice(0, 2200),
+      caption: sanitizePlainText(body.caption, 2200, true),
       ...(safeMedia ? { media: safeMedia } : {}),
       ...(safeMusic ? { music: safeMusic } : {}),
       tags: safeTags,
@@ -1983,7 +1989,7 @@ async function startServer() {
   app.post('/api/posts/:id/comments', requireAuth, (req, res) => {
     const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
     const postId = String(req.params.id);
-    const text = String(req.body?.text || '').trim();
+    const text = sanitizePlainText(req.body?.text, 1000, true);
     if (!text) {
       res.status(400).json({ error: 'Comentário vazio.' });
       return;
@@ -2106,7 +2112,7 @@ async function startServer() {
         : `story-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
     const story = {
       id: storyId,
-      caption: String(body.caption || '').slice(0, 500),
+      caption: sanitizePlainText(body.caption, 500, true),
       media: safeMedia,
       ...(safeMusic ? { music: safeMusic } : {}),
       authorId: authUser.id,
@@ -2159,10 +2165,13 @@ async function startServer() {
         ? body.id
         : `hl-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
     const rawItems = Array.isArray(body.items) ? (body.items as Array<Record<string, unknown>>) : [];
+    const safeHighlightMusic = sanitizeMusicTrackPayload(body.music);
     const safeItems = rawItems
+      .slice(0, 20)
       .map((item) => {
         const safeMedia = sanitizePreparedMediaPayload(item.media);
         if (!safeMedia) return null;
+        const itemMusic = sanitizeMusicTrackPayload(item.music) ?? safeHighlightMusic;
         return {
           id: String(item.id || `hl-item-${Date.now()}`).slice(0, 80),
           authorId: authUser.id,
@@ -2171,8 +2180,9 @@ async function startServer() {
           authorAvatar: authUser.avatar,
           authorVerified: Boolean(authUser.verified || authUser.isOfficial),
           authorBadgeTier: authUser.badgeTier,
-          caption: String(item.caption || '').slice(0, 500),
+          caption: sanitizePlainText(item.caption, 500, true),
           media: safeMedia,
+          ...(itemMusic ? { music: itemMusic } : {}),
           createdAt: Number(item.createdAt) || Date.now(),
           viewedByIds: [],
         };
@@ -2187,8 +2197,9 @@ async function startServer() {
     const created = {
       id: hlId,
       ownerId: authUser.id,
-      title: String(body.title || 'Destaque').trim().slice(0, 50) || 'Destaque',
+      title: sanitizePlainText(body.title, 50, false) || 'Destaque',
       coverUrl: safeCover,
+      ...(safeHighlightMusic ? { music: safeHighlightMusic } : {}),
       items: safeItems,
     };
     db.highlights = [created, ...db.highlights.filter((h) => h.id !== hlId)];
@@ -2298,7 +2309,7 @@ async function startServer() {
 
   app.post('/api/chats/group', requireAuth, (req, res) => {
     const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
-    const title = String(req.body?.title || '').trim().slice(0, 60) || 'Grupo Watch Party';
+    const title = sanitizePlainText(req.body?.title, 60, false) || 'Grupo Watch Party';
     const memberIds = Array.isArray(req.body?.memberIds)
       ? (req.body.memberIds as unknown[]).map((id) => String(id).trim()).filter(Boolean).slice(0, 50)
       : [];
@@ -2329,9 +2340,9 @@ async function startServer() {
     const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
     const chatId = String(req.params.id);
     const { id, text, media } = req.body as { id?: string; text?: string; media?: unknown };
-    const cleanText = String(text || '').slice(0, 4000);
+    const cleanText = sanitizePlainText(text, 4000, true);
     const safeMedia = sanitizePreparedMediaPayload(media);
-    if (!cleanText.trim() && !safeMedia) {
+    if (!cleanText && !safeMedia) {
       res.status(400).json({ error: 'Mensagem vazia.' });
       return;
     }
@@ -2460,10 +2471,10 @@ async function startServer() {
     if (typeof rawPatch.muted === 'boolean') allowedPatch.muted = rawPatch.muted;
     if (typeof rawPatch.blocked === 'boolean') allowedPatch.blocked = rawPatch.blocked;
     if (typeof rawPatch.customNickname === 'string') {
-      allowedPatch.customNickname = rawPatch.customNickname.trim().slice(0, 60) || undefined;
+      allowedPatch.customNickname = sanitizePlainText(rawPatch.customNickname, 60, false) || undefined;
     }
     if (target.isGroup && typeof rawPatch.peerName === 'string' && rawPatch.peerName.trim()) {
-      allowedPatch.peerName = rawPatch.peerName.trim().slice(0, 60);
+      allowedPatch.peerName = sanitizePlainText(rawPatch.peerName, 60, false) || target.peerName;
     }
 
     db.chats = db.chats.map((c) => (c.id === chatId ? { ...c, ...allowedPatch } : c));
@@ -2500,7 +2511,7 @@ async function startServer() {
     pruneExpiredEphemeralData();
     const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
     const body = (req.body || {}) as Record<string, unknown>;
-    const cleanText = String(body.text || '').trim().slice(0, 80);
+    const cleanText = sanitizePlainText(body.text, 80, false);
     const safeMusic = sanitizeMusicTrackPayload(body.music);
     if (!cleanText && !safeMusic) {
       res.status(400).json({ error: 'Informe um texto ou música para a nota.' });
@@ -2560,7 +2571,7 @@ async function startServer() {
         : String(prev.videoUrl || '');
     const safeTitle =
       typeof body.title === 'string' && body.title.trim()
-        ? body.title.trim().slice(0, 120)
+        ? sanitizePlainText(body.title, 120, false) || String(prev.title || `Sala Cinema ${db.brandName}`)
         : String(prev.title || `Sala Cinema ${db.brandName}`);
     const safeMessages = Array.isArray(body.messages)
       ? (body.messages as Array<Record<string, unknown>>)
@@ -2568,8 +2579,8 @@ async function startServer() {
           .map((m) => ({
             id: String(m.id || `wpm-${Date.now()}`).slice(0, 64),
             senderId: String(m.senderId || authUser.id).slice(0, 64),
-            senderName: String(m.senderName || authUser.name).slice(0, 60),
-            text: String(m.text || '').slice(0, 600),
+            senderName: sanitizePlainText(m.senderName || authUser.name, 60, false) || authUser.name,
+            text: sanitizePlainText(m.text, 600, true),
             createdAt: Number(m.createdAt) || Date.now(),
           }))
       : Array.isArray(prev.messages)
@@ -2602,11 +2613,11 @@ async function startServer() {
     const authUser = (req as Request & { authUser: ServerAccountRecord }).authUser;
     const created = {
       id: `req-${Date.now()}`,
-      title: String(req.body?.title || '').trim().slice(0, 120),
+      title: sanitizePlainText(req.body?.title, 120, false),
       category: ['Movie', 'Series', 'Anime', 'Feature'].includes(String(req.body?.category))
         ? String(req.body?.category)
         : 'Movie',
-      note: String(req.body?.note || '').trim().slice(0, 400),
+      note: sanitizePlainText(req.body?.note, 400, true),
       authorId: authUser.id,
       authorHandle: authUser.handle,
       upvoterIds: [authUser.id],
@@ -2646,9 +2657,9 @@ async function startServer() {
       targetType,
       targetId: String(body.targetId || '').slice(0, 96),
       targetUserId: typeof body.targetUserId === 'string' ? body.targetUserId.slice(0, 96) : undefined,
-      targetHandle: typeof body.targetHandle === 'string' ? body.targetHandle.slice(0, 60) : undefined,
-      reason: String(body.reason || 'Violação das diretrizes').trim().slice(0, 120),
-      details: String(body.details || '').trim().slice(0, 600),
+      targetHandle: typeof body.targetHandle === 'string' ? sanitizePlainText(body.targetHandle, 60, false) : undefined,
+      reason: sanitizePlainText(body.reason, 120, false) || 'Violação das diretrizes',
+      details: sanitizePlainText(body.details, 600, true),
       reporterId: authUser.id,
       reporterHandle: authUser.handle,
       createdAt: Date.now(),
@@ -2671,9 +2682,9 @@ async function startServer() {
       : undefined;
     const created = {
       id: `ann-${Date.now()}`,
-      title: String(req.body?.title || '').trim().slice(0, 120),
-      body: String(req.body?.body || '').trim().slice(0, 2000),
-      tag: String(req.body?.tag || 'Announcement').slice(0, 40),
+      title: sanitizePlainText(req.body?.title, 120, false),
+      body: sanitizePlainText(req.body?.body, 2000, true),
+      tag: sanitizePlainText(req.body?.tag, 40, false) || 'Announcement',
       videoUrl: safeVideo,
       createdAt: Date.now(),
     };

@@ -9,10 +9,14 @@ import {
   ExternalLink,
   Info,
   Languages,
+  Package,
   Play,
+  Plus,
   RefreshCw,
   Search,
+  ShieldAlert,
   Sparkles,
+  Trash2,
   Tv,
   Users,
   Vote,
@@ -22,6 +26,25 @@ import { type AuthUser, updateUserSettings } from '@/store';
 import { getAuthToken } from '@/services/cloudSync';
 import { fetchDirectCinemaCatalogFallback } from '@/services/cinemaClientFallback';
 import { sanitizeExternalUrl } from '@/utils/format';
+import {
+  sanitizeRenderText,
+  sanitizeStrictHttpsAddonUrl,
+} from '@/utils/sanitize';
+import {
+  ADDON_PRESET_TAGS,
+  type LocalAddonEntry,
+  type LocalAddonStream,
+  fetchUserAddonsCatalogPreview,
+  inspectAndBuildLocalAddon,
+  matchesAddonGenreFilter,
+  queryAllLocalAddonsForItem,
+  readLocalAddonDisclaimerAccepted,
+  readLocalAddons,
+  removePlaylistCacheForAddon,
+  resolveExternalIdsForItem,
+  saveLocalAddonDisclaimerAccepted,
+  saveLocalAddons,
+} from '@/services/cinemaAddons';
 import { AiCinemaPoster } from '@/components/AiCinemaPoster';
 import { CinemaTrailerFrame } from '@/components/CinemaTrailerFrame';
 
@@ -35,6 +58,10 @@ export interface CinemaWatchOffer {
 
 export interface CinemaCandidate {
   id: string;
+  sourceAddonId?: string;
+  sourceAddonName?: string;
+  sourceCatalogType?: string;
+  sourceRawId?: string;
   title: string;
   originalTitle?: string;
   imdbId?: string;
@@ -170,119 +197,7 @@ function formatOfferLabel(type: CinemaWatchOffer['type']): string {
   return 'Catálogo';
 }
 
-type ModalStreamMode =
-  | 'addon1'
-  | 'addon2'
-  | 'addon3'
-  | 'addon4'
-  | 'addon5'
-  | 'mp4'
-  | 'youtube';
-
-type AddonProviderId = 'addon1' | 'addon2' | 'addon3' | 'addon4' | 'addon5';
-
-const ADDON_PROVIDERS: Array<{ id: AddonProviderId; label: string }> = [
-  { id: 'addon1', label: 'Addon 1 · VidNest Sem Ads' },
-  { id: 'addon2', label: 'Addon 2 · VidLink HD' },
-  { id: 'addon3', label: 'Addon 3 · AutoEmbed' },
-  { id: 'addon4', label: 'Addon 4 · VidSrc Su' },
-  { id: 'addon5', label: 'Addon 5 · VidFast HD' },
-];
-
-interface ProbedStreamInfo {
-  id: AddonProviderId;
-  label: string;
-  url: string;
-  reachable: boolean;
-  embeddable: boolean;
-  status: number;
-  reason?: string;
-}
-
-function buildAddonEmbedUrl(
-  provider: AddonProviderId,
-  imdbId: string | undefined,
-  category: CinemaCategory,
-  season: number,
-  episode: number,
-  tmdbId?: string
-): string | undefined {
-  const cleanImdb = imdbId ? imdbId.trim() : '';
-  const cleanTmdb = tmdbId ? tmdbId.trim() : '';
-  const validImdb = /^tt\d{5,12}$/i.test(cleanImdb) ? cleanImdb : '';
-  const validTmdb = /^\d{1,12}$/.test(cleanTmdb) ? cleanTmdb : '';
-  if ((!validImdb && !validTmdb) || category === 'Ao Vivo') return undefined;
-  const isSeries = category === 'Série' || category === 'Anime';
-  const s = Math.max(1, season);
-  const e = Math.max(1, episode);
-  const preferredId = validTmdb || validImdb;
-
-  if (provider === 'addon1') {
-    return isSeries
-      ? `https://vidnest.fun/tv/${preferredId}/${s}/${e}`
-      : `https://vidnest.fun/movie/${preferredId}`;
-  }
-  if (provider === 'addon2') {
-    if (isSeries && !validTmdb) return undefined;
-    return isSeries
-      ? `https://vidlink.pro/tv/${validTmdb}/${s}/${e}?primaryColor=00D18F&autoplay=true`
-      : `https://vidlink.pro/movie/${preferredId}?primaryColor=00D18F&autoplay=true`;
-  }
-  if (provider === 'addon3') {
-    if (validTmdb) {
-      return isSeries
-        ? `https://autoembed.me/tv/tmdb/${validTmdb}-${s}-${e}`
-        : `https://autoembed.me/movie/tmdb/${validTmdb}`;
-    }
-    return isSeries
-      ? `https://autoembed.me/tv/imdb/${validImdb}-${s}-${e}`
-      : `https://autoembed.me/movie/imdb/${validImdb}`;
-  }
-  if (provider === 'addon4') {
-    return isSeries
-      ? `https://vidsrc.su/embed/tv/${preferredId}/${s}/${e}`
-      : `https://vidsrc.su/embed/movie/${preferredId}`;
-  }
-  return isSeries
-    ? `https://vidfast.vc/tv/${preferredId}/${s}/${e}?theme=00D18F`
-    : `https://vidfast.vc/movie/${preferredId}?theme=00D18F`;
-}
-
-async function resolveMediaIdsClientFallback(
-  title: string,
-  originalTitle: string | undefined,
-  category: CinemaCategory
-): Promise<{ imdbId: string | null; tmdbId: string | null }> {
-  if (category === 'Ao Vivo') return { imdbId: null, tmdbId: null };
-  const type = category === 'Filme' ? 'movie' : 'series';
-  const queries = [originalTitle, title].filter((q): q is string => Boolean(q && q.trim()));
-  for (const q of queries) {
-    try {
-      const res = await fetch(
-        `https://v3-cinemeta.strem.io/catalog/${type}/top/search=${encodeURIComponent(q.trim())}.json`,
-        { signal: AbortSignal.timeout(4000) }
-      );
-      if (!res.ok) continue;
-      const json = (await res.json()) as {
-        metas?: Array<{ id?: string; imdb_id?: string; moviedb_id?: string | number; name?: string }>;
-      };
-      const norm = q.trim().toLowerCase();
-      const hit =
-        (json.metas ?? []).find((m) => String(m.name || '').trim().toLowerCase() === norm) ||
-        (json.metas ?? [])[0];
-      const candImdb = String(hit?.imdb_id || hit?.id || '').trim();
-      const candTmdb = hit?.moviedb_id ? String(hit.moviedb_id).trim() : '';
-      const validImdb = /^tt\d{5,}$/i.test(candImdb) ? candImdb : null;
-      const validTmdb = /^\d{1,12}$/.test(candTmdb) ? candTmdb : null;
-      if (validImdb || validTmdb) {
-        return { imdbId: validImdb, tmdbId: validTmdb };
-      }
-    } catch {
-      // try next query
-    }
-  }
-  return { imdbId: null, tmdbId: null };
-}
+type ModalStreamMode = 'youtube' | 'mp4' | 'local_addon';
 
 interface HorizontalRowProps {
   title: string;
@@ -475,8 +390,27 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
   const [modalStreamMode, setModalStreamMode] = useState<ModalStreamMode>('youtube');
   const [episodeSeason, setEpisodeSeason] = useState(1);
   const [episodeNumber, setEpisodeNumber] = useState(1);
-  const [probedStreams, setProbedStreams] = useState<Partial<Record<AddonProviderId, ProbedStreamInfo>>>({});
-  const [probingStreams, setProbingStreams] = useState(false);
+  const [localAddons, setLocalAddons] = useState<LocalAddonEntry[]>(() => readLocalAddons());
+  const [addonManagerOpen, setAddonManagerOpen] = useState(false);
+  const [addonDisclaimerAccepted, setAddonDisclaimerAccepted] = useState<boolean>(() =>
+    readLocalAddonDisclaimerAccepted()
+  );
+  const [addonUrlInput, setAddonUrlInput] = useState('');
+  const [addonBusy, setAddonBusy] = useState(false);
+  const [addonError, setAddonError] = useState('');
+  const [addonSuccessMessage, setAddonSuccessMessage] = useState('');
+  const [localStreams, setLocalStreams] = useState<LocalAddonStream[]>([]);
+  const [selectedLocalStream, setSelectedLocalStream] = useState<LocalAddonStream | null>(null);
+  const [localRenderOverride, setLocalRenderOverride] = useState<'auto' | 'video' | 'iframe'>('auto');
+  const [loadingLocalStreams, setLoadingLocalStreams] = useState(false);
+  const [hasP2pOnlyStreams, setHasP2pOnlyStreams] = useState(false);
+  const [addonStreamDiagnostic, setAddonStreamDiagnostic] = useState('');
+  const [userAddonsCatalog, setUserAddonsCatalog] = useState<CinemaCandidate[]>([]);
+  const [loadingUserAddonsCatalog, setLoadingUserAddonsCatalog] = useState(false);
+  const [addonLangFilter, setAddonLangFilter] = useState<'all' | 'ptbr' | 'orig'>('all');
+  const [addonGenreFilter, setAddonGenreFilter] = useState<string>('Todos');
+  const [addonSourceFilter, setAddonSourceFilter] = useState<string>('all');
+  const [modalOnlyPtBrStreams, setModalOnlyPtBrStreams] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const [savedItems, setSavedItems] = useState<CinemaCandidate[]>(() =>
@@ -486,7 +420,7 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchExpanded, setSearchExpanded] = useState(false);
   const [showSavedOnly, setShowSavedOnly] = useState(false);
-  const [categoryFilter, setCategoryFilter] = useState<'all' | 'Grátis' | CinemaCategory>('all');
+  const [categoryFilter, setCategoryFilter] = useState<'all' | 'Grátis' | 'Meus Addons' | CinemaCategory>('all');
   const [preferDubbedPtBr, setPreferDubbedPtBr] = useState(true);
   const [heroSlideIdx, setHeroSlideIdx] = useState(0);
   const [heroPaused, setHeroPaused] = useState(false);
@@ -499,18 +433,25 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
   const [searchRow, setSearchRow] = useState<CatalogRowState>({ ...INITIAL_ROW_STATE, loading: false });
 
   const recoveredIdsRef = useRef<Set<string>>(new Set());
+  const legacyHydratedRef = useRef<Set<string>>(new Set());
+  const userPinnedStreamModeRef = useRef(false);
   const myListSectionRef = useRef<HTMLDivElement | null>(null);
+  const myAddonsSectionRef = useRef<HTMLDivElement | null>(null);
 
-  // Hardware Back support closes the Cinema player modal instead of leaving the page
+  // Hardware Back support closes Cinema modals instead of leaving the page
   useEffect(() => {
-    if (!previewItem) return;
+    if (!previewItem && !addonManagerOpen) return;
     const onBack = (ev: Event) => {
       ev.preventDefault();
+      if (addonManagerOpen) {
+        setAddonManagerOpen(false);
+        return;
+      }
       setPreviewItem(null);
     };
     window.addEventListener('synq:back', onBack);
     return () => window.removeEventListener('synq:back', onBack);
-  }, [previewItem]);
+  }, [previewItem, addonManagerOpen]);
 
   useEffect(() => {
     setSavedItems(readInitialSavedCinema(user));
@@ -675,7 +616,8 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
       return;
     }
     const timer = window.setTimeout(() => {
-      void loadCategoryStrip(categoryFilter, setSearchRow, {
+      const apiCat = categoryFilter === 'Meus Addons' ? 'all' : categoryFilter;
+      void loadCategoryStrip(apiCat, setSearchRow, {
         q: trimmed,
         page: 1,
         append: false,
@@ -767,6 +709,9 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
             if (data.youtubeId) {
               youtubeId = data.youtubeId;
               dubbedPtBr = Boolean(data.dubbedPtBr);
+            } else if ('youtubeId' in data && data.youtubeId === null && !item.isLiveChannel) {
+              youtubeId = '';
+              dubbedPtBr = false;
             } else if (data.dubbedPtBr) {
               dubbedPtBr = true;
             }
@@ -780,27 +725,24 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
         }
 
         if ((!resolvedImdb || !resolvedTmdb) && item.category !== 'Ao Vivo') {
-          const clientIds = await resolveMediaIdsClientFallback(
-            item.title,
-            item.originalTitle,
-            item.category
-          );
+          const clientIds = await resolveExternalIdsForItem(item);
           if (!resolvedImdb && clientIds.imdbId) resolvedImdb = clientIds.imdbId;
           if (!resolvedTmdb && clientIds.tmdbId) resolvedTmdb = clientIds.tmdbId;
         }
 
-        if (youtubeId || directVideoUrl || resolvedImdb || resolvedTmdb) {
+        const trailerChanged = youtubeId !== (item.trailerYoutubeId || '');
+        if (trailerChanged || youtubeId || directVideoUrl || resolvedImdb || resolvedTmdb) {
           const enriched: CinemaCandidate = {
             ...item,
             imdbId: resolvedImdb || undefined,
             tmdbId: resolvedTmdb || undefined,
             trailerYoutubeId: youtubeId,
             directVideoUrl,
-            isFullStream: Boolean(isFullStream || resolvedImdb || resolvedTmdb),
+            isFullStream: Boolean(isFullStream),
             dubbedPtBr,
             languageLabel:
               languageLabel ||
-              (resolvedImdb || resolvedTmdb ? 'Player HD via Addon SYNQ' : item.languageLabel),
+              (youtubeId ? 'Trailer oficial YouTube' : item.languageLabel || 'Catálogo Oficial'),
             coverImageUrl:
               coverImageUrl ||
               (resolvedImdb
@@ -813,13 +755,7 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
                 : coverImageUrl),
           };
           patchItemEverywhere(enriched);
-          setPreviewItem((cur) => {
-            if (cur?.id !== item.id) return cur;
-            if (!cur.imdbId && !cur.tmdbId && (enriched.imdbId || enriched.tmdbId) && !cur.isLiveChannel) {
-              setModalStreamMode('addon1');
-            }
-            return enriched;
-          });
+          setPreviewItem((cur) => (cur?.id === item.id ? enriched : cur));
         }
       } catch {
         // stay gracefully on cover backdrop
@@ -830,84 +766,219 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
     [preferDubbedPtBr, patchItemEverywhere]
   );
 
+  // Hydrate any legacy v1 localStorage addons missing Stremio catalogs/idPrefixes metadata
   useEffect(() => {
-    const imdbId = previewItem?.imdbId || '';
-    const tmdbId = previewItem?.tmdbId || '';
-    if (!previewItem || previewItem.isLiveChannel || previewItem.category === 'Ao Vivo' || (!imdbId && !tmdbId)) {
-      setProbedStreams({});
-      setProbingStreams(false);
+    if (!addonDisclaimerAccepted || localAddons.length === 0) return;
+    const needsHydration = localAddons.filter(
+      (a) =>
+        a.kind === 'stremio' &&
+        a.catalogs.length === 0 &&
+        a.idPrefixes.length === 0 &&
+        !legacyHydratedRef.current.has(a.manifestUrl)
+    );
+    if (needsHydration.length === 0) return;
+    let cancelled = false;
+    void Promise.allSettled(
+      needsHydration.map(async (oldEntry) => {
+        legacyHydratedRef.current.add(oldEntry.manifestUrl);
+        const res = await inspectAndBuildLocalAddon(oldEntry.manifestUrl);
+        return res.entry ? { ...res.entry, id: oldEntry.id, addedAt: oldEntry.addedAt } : null;
+      })
+    ).then((results) => {
+      if (cancelled) return;
+      const updates = new Map<string, LocalAddonEntry>();
+      for (const r of results) {
+        if (r.status === 'fulfilled' && r.value) {
+          updates.set(r.value.manifestUrl, r.value);
+        }
+      }
+      if (updates.size === 0) return;
+      setLocalAddons((prev) => {
+        const next = prev.map((a) => updates.get(a.manifestUrl) ?? a);
+        saveLocalAddons(next);
+        return next;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [localAddons, addonDisclaimerAccepted]);
+
+  // Load browseable preview row from user's own local Stremio / M3U / JSON addons (strictly client-side)
+  useEffect(() => {
+    if (!addonDisclaimerAccepted || localAddons.length === 0) {
+      setUserAddonsCatalog([]);
+      setLoadingUserAddonsCatalog(false);
+      return;
+    }
+    let cancelled = false;
+    setLoadingUserAddonsCatalog(true);
+    void fetchUserAddonsCatalogPreview(localAddons)
+      .then((items) => {
+        if (!cancelled) setUserAddonsCatalog(items);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingUserAddonsCatalog(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [localAddons, addonDisclaimerAccepted]);
+
+  // Client-side execution of user's own local Stremio / M3U / HLS / JSON addons (never proxied through SYNQ backend)
+  useEffect(() => {
+    if (!previewItem || !addonDisclaimerAccepted || localAddons.length === 0) {
+      setLocalStreams([]);
+      setSelectedLocalStream(null);
+      setHasP2pOnlyStreams(false);
+      setAddonStreamDiagnostic('');
+      setLoadingLocalStreams(false);
       return;
     }
 
     let cancelled = false;
-    setProbingStreams(true);
-    const params = new URLSearchParams({
-      ...(imdbId ? { imdbId } : {}),
-      ...(tmdbId ? { tmdbId } : {}),
-      category: previewItem.category,
-      season: String(episodeSeason),
-      episode: String(episodeNumber),
-    });
+    setLoadingLocalStreams(true);
+    setHasP2pOnlyStreams(false);
+    setAddonStreamDiagnostic('');
 
-    void fetch(`/api/cinema/probe-streams?${params.toString()}`)
-      .then((res) => (res.ok ? res.json() : null))
-      .then(
-        (
-          data: {
-            tmdbId?: string | null;
-            recommendedId?: AddonProviderId | null;
-            streams?: ProbedStreamInfo[];
-          } | null
-        ) => {
-          if (cancelled || !data || !Array.isArray(data.streams)) return;
-          if (data.tmdbId && !previewItem.tmdbId) {
-            const nextItem: CinemaCandidate = { ...previewItem, tmdbId: data.tmdbId };
-            patchItemEverywhere(nextItem);
-            setPreviewItem((cur) => (cur?.id === previewItem.id ? { ...cur, tmdbId: data.tmdbId || cur.tmdbId } : cur));
-          }
-          const map: Partial<Record<AddonProviderId, ProbedStreamInfo>> = {};
-          for (const s of data.streams) {
-            map[s.id] = s;
-          }
-          setProbedStreams(map);
-
-          setModalStreamMode((curMode) => {
-            if (curMode === 'mp4' || curMode === 'youtube') return curMode;
-            const curProbe = map[curMode as AddonProviderId];
-            if (curProbe && curProbe.embeddable) return curMode;
-            if (data.recommendedId && map[data.recommendedId]?.embeddable) {
-              return data.recommendedId;
-            }
-            if (previewItem.directVideoUrl) return 'mp4';
-            if (previewItem.trailerYoutubeId) return 'youtube';
-            return curMode;
-          });
-        }
-      )
-      .catch(() => undefined)
-      .finally(() => {
-        if (!cancelled) setProbingStreams(false);
+    void (async () => {
+      const resolvedIds = await resolveExternalIdsForItem(previewItem);
+      const { streams, hasP2pOnlyStreams: p2pOnly, diagnosticMessagePtBr } = await queryAllLocalAddonsForItem({
+        addons: localAddons,
+        item: previewItem,
+        season: episodeSeason,
+        episode: episodeNumber,
+        resolvedIds,
       });
+
+      if (cancelled) return;
+      setLocalStreams(streams);
+      setHasP2pOnlyStreams(p2pOnly);
+      setAddonStreamDiagnostic(diagnosticMessagePtBr || '');
+      const firstPlayable = streams.find((c) => c.playbackMode !== 'external') ?? streams[0] ?? null;
+      setSelectedLocalStream((prev) =>
+        prev &&
+        streams.some(
+          (c) =>
+            (c.url && c.url === prev.url) ||
+            (c.ytId && c.ytId === prev.ytId) ||
+            (c.externalUrl && c.externalUrl === prev.externalUrl)
+        )
+          ? prev
+          : firstPlayable
+      );
+
+      // Automatically play the resolved addon stream unless the user explicitly pinned Trailer/Stream Aberto
+      if (firstPlayable && firstPlayable.playbackMode !== 'external' && !userPinnedStreamModeRef.current) {
+        setModalStreamMode('local_addon');
+      }
+    })().finally(() => {
+      if (!cancelled) setLoadingLocalStreams(false);
+    });
 
     return () => {
       cancelled = true;
     };
-  }, [previewItem?.id, previewItem?.imdbId, previewItem?.tmdbId, previewItem?.category, episodeSeason, episodeNumber, patchItemEverywhere]);
+  }, [
+    previewItem?.id,
+    previewItem?.imdbId,
+    previewItem?.tmdbId,
+    previewItem?.title,
+    previewItem?.category,
+    episodeSeason,
+    episodeNumber,
+    localAddons,
+    addonDisclaimerAccepted,
+  ]);
+
+  const handleInstallLocalAddon = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!addonDisclaimerAccepted) {
+      setAddonError('Aceite o termo de isenção de responsabilidade antes de adicionar fontes externas.');
+      return;
+    }
+    setAddonError('');
+    setAddonSuccessMessage('');
+    const validUrl = sanitizeStrictHttpsAddonUrl(addonUrlInput);
+    if (!validUrl) {
+      setAddonError(
+        'URL inválida. Use exclusivamente um endereço https:// ou stremio:// válido (protocolos http://, javascript:, data: e file: são bloqueados).'
+      );
+      return;
+    }
+    setAddonBusy(true);
+    try {
+      const result = await inspectAndBuildLocalAddon(addonUrlInput);
+      if (result.error || !result.entry) {
+        setAddonError(result.error || 'Não foi possível validar este addon.');
+        return;
+      }
+      const entry = result.entry;
+      setLocalAddons((prev) => {
+        const next = [entry, ...prev.filter((a) => a.manifestUrl !== entry.manifestUrl)];
+        saveLocalAddons(next);
+        return next;
+      });
+      setAddonUrlInput('');
+      setAddonSuccessMessage(
+        previewItem
+          ? `"${entry.name}" conectado! Buscando fontes para "${previewItem.title}"…`
+          : `"${entry.name}" conectado! Clique em qualquer filme/série/anime ou escolha abaixo para assistir.`
+      );
+      if (previewItem) {
+        userPinnedStreamModeRef.current = false;
+        window.setTimeout(() => setAddonManagerOpen(false), 320);
+      }
+    } finally {
+      setAddonBusy(false);
+    }
+  };
+
+  const handleRemoveLocalAddon = (id: string) => {
+    removePlaylistCacheForAddon(id);
+    if (addonSourceFilter === id) setAddonSourceFilter('all');
+    setLocalAddons((prev) => {
+      const next = prev.filter((a) => a.id !== id);
+      saveLocalAddons(next);
+      return next;
+    });
+  };
+
+  const handleToggleAddonTag = (addonId: string, tag: string) => {
+    setLocalAddons((prev) => {
+      const next = prev.map((a) => {
+        if (a.id !== addonId) return a;
+        const current = a.tags || [];
+        const updatedTags = current.includes(tag)
+          ? current.filter((t) => t !== tag)
+          : [...current, tag];
+        return { ...a, tags: updatedTags };
+      });
+      saveLocalAddons(next);
+      return next;
+    });
+  };
 
   const openWatchModal = async (item: CinemaCandidate, forceDubLookup = false) => {
+    userPinnedStreamModeRef.current = false;
     setEpisodeSeason(1);
     setEpisodeNumber(1);
-    setProbedStreams({});
+    setLocalStreams([]);
+    setSelectedLocalStream(null);
+    setHasP2pOnlyStreams(false);
+    setAddonStreamDiagnostic('');
+    setLocalRenderOverride('auto');
+    setModalOnlyPtBrStreams(false);
     if (item.isLiveChannel || item.category === 'Ao Vivo') {
       setModalStreamMode(item.directVideoUrl ? 'mp4' : 'youtube');
     } else if (item.directVideoUrl && item.isFullStream) {
       setModalStreamMode('mp4');
-    } else if (item.imdbId || item.tmdbId) {
-      setModalStreamMode('addon1');
     } else if (item.trailerYoutubeId) {
       setModalStreamMode('youtube');
+    } else if (item.directVideoUrl) {
+      setModalStreamMode('mp4');
     } else {
-      setModalStreamMode('addon1');
+      setModalStreamMode('youtube');
     }
     setPreviewItem(item);
 
@@ -919,7 +990,7 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
     if (needsLookup) {
       await resolveStreamForItem(item, {
         forceDub: preferDubbedPtBr || forceDubLookup,
-        mode: item.isFullStream || item.imdbId || item.tmdbId ? 'full' : 'trailer',
+        mode: 'trailer',
         forceReplace: forceDubLookup,
       });
     }
@@ -1130,24 +1201,98 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
     .filter((c) => previewItem && c.id !== previewItem.id)
     .slice(0, 10);
 
-  const isAddonMode =
-    modalStreamMode === 'addon1' ||
-    modalStreamMode === 'addon2' ||
-    modalStreamMode === 'addon3' ||
-    modalStreamMode === 'addon4' ||
-    modalStreamMode === 'addon5';
+  const activeLocalIsVideo =
+    modalStreamMode === 'local_addon' &&
+    Boolean(selectedLocalStream?.url) &&
+    (localRenderOverride === 'video' ||
+      (localRenderOverride === 'auto' &&
+        (selectedLocalStream?.playbackMode === 'video' || selectedLocalStream?.playbackMode === 'hls')));
 
-  const activeAddonUrl =
-    previewItem && isAddonMode
-      ? buildAddonEmbedUrl(
-          modalStreamMode as AddonProviderId,
-          previewItem.imdbId,
-          previewItem.category,
-          episodeSeason,
-          episodeNumber,
-          previewItem.tmdbId
-        )
+  const activeLocalVideoUrl = activeLocalIsVideo ? selectedLocalStream?.url : undefined;
+
+  const activeLocalIsHls =
+    activeLocalIsVideo && selectedLocalStream?.playbackMode === 'hls';
+
+  const activeLocalSubtitles =
+    activeLocalIsVideo ? selectedLocalStream?.subtitles : undefined;
+
+  const activeLocalIframeUrl =
+    modalStreamMode === 'local_addon' &&
+    Boolean(selectedLocalStream?.url) &&
+    !activeLocalIsVideo
+      ? selectedLocalStream?.url
       : undefined;
+
+  const activeLocalYoutubeId =
+    modalStreamMode === 'local_addon' && !selectedLocalStream?.url
+      ? selectedLocalStream?.ytId
+      : undefined;
+
+  // Derived filtered addons & catalog for the dedicated "Meus Addons" category
+  const filteredInstalledAddons = localAddons.filter((addon) => {
+    const tags = addon.tags || [];
+    const blob = `${addon.name} ${addon.description || ''} ${tags.join(' ')} ${addon.types.join(' ')}`.toLowerCase();
+    if (addonLangFilter === 'ptbr' && !tags.includes('Dublado PT-BR') && !/\bpt-?br|dublado|brasil\b/i.test(blob)) {
+      return false;
+    }
+    if (addonLangFilter === 'orig' && tags.includes('Dublado PT-BR')) {
+      return false;
+    }
+    if (addonGenreFilter !== 'Todos') {
+      const normGenre = addonGenreFilter.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      const hasMatchingTag = tags.some(
+        (t) => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '') === normGenre
+      );
+      const hasMatchingType =
+        (addonGenreFilter === 'Filmes' && addon.types.includes('movie')) ||
+        (addonGenreFilter === 'Séries' && addon.types.includes('series')) ||
+        (addonGenreFilter === 'Anime' && (addon.types.includes('anime') || /\banime\b/i.test(blob))) ||
+        (addonGenreFilter === 'Ao Vivo' && (addon.types.includes('tv') || addon.types.includes('channel')));
+      const hasCatalogItemsInGenre = userAddonsCatalog.some(
+        (c) => c.sourceAddonId === addon.id && matchesAddonGenreFilter(c, addonGenreFilter)
+      );
+      if (!hasMatchingTag && !hasMatchingType && !hasCatalogItemsInGenre && !blob.includes(normGenre)) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  const directFilteredAddonItems = userAddonsCatalog.filter((item) => {
+    if (addonSourceFilter !== 'all' && item.sourceAddonId !== addonSourceFilter) return false;
+    if (addonLangFilter === 'ptbr' && !item.dubbedPtBr) return false;
+    if (addonLangFilter === 'orig' && item.dubbedPtBr) return false;
+    if (!matchesAddonGenreFilter(item, addonGenreFilter)) return false;
+    if (searchQuery.trim().length >= 2) {
+      const q = searchQuery.trim().toLowerCase();
+      if (!`${item.title} ${item.genre} ${item.sourceAddonName || ''}`.toLowerCase().includes(q)) return false;
+    }
+    return true;
+  });
+
+  // Also offer matching titles from Cinema public catalog when stream-only addons (no catalog) are filtered
+  const fallbackAddonQueryItems: CinemaCandidate[] =
+    localAddons.length > 0 && directFilteredAddonItems.length < 6 && addonSourceFilter === 'all'
+      ? [
+          ...animesRow.items,
+          ...moviesRow.items,
+          ...seriesRow.items,
+          ...freeRow.items,
+          ...liveRow.items,
+        ].filter((item, idx, arr) => {
+          if (arr.findIndex((x) => x.id === item.id) !== idx) return false;
+          if (directFilteredAddonItems.some((d) => d.id === item.id)) return false;
+          if (addonLangFilter === 'ptbr' && !item.dubbedPtBr) return false;
+          if (!matchesAddonGenreFilter(item, addonGenreFilter)) return false;
+          return true;
+        }).slice(0, 24)
+      : [];
+
+  const hasAnyPtBrStreamInModal = localStreams.some((ls) => Boolean(ls.isDubbedPtBr));
+  const modalDisplayedStreams =
+    modalOnlyPtBrStreams && hasAnyPtBrStreamInModal
+      ? localStreams.filter((ls) => Boolean(ls.isDubbedPtBr))
+      : localStreams;
 
   return (
     <div className="min-h-dvh bg-[#0B0B0D] pb-24 text-text md:pb-12">
@@ -1203,6 +1348,28 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
               <button
                 type="button"
                 onClick={() => {
+                  setShowSavedOnly(false);
+                  setCategoryFilter('Meus Addons');
+                  if (localAddons.length === 0) {
+                    setAddonManagerOpen(true);
+                  } else {
+                    window.setTimeout(() => {
+                      myAddonsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }, 60);
+                  }
+                }}
+                className={`min-h-[34px] shrink-0 text-xs font-medium whitespace-nowrap transition sm:text-sm ${
+                  !showSavedOnly && categoryFilter === 'Meus Addons'
+                    ? 'font-bold text-up'
+                    : 'text-white/75 hover:text-white'
+                }`}
+              >
+                Meus Addons{localAddons.length > 0 ? ` (${localAddons.length})` : ''}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
                   setShowSavedOnly((v) => !v);
                   setCategoryFilter('all');
                   if (myListSectionRef.current) {
@@ -1251,6 +1418,22 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
                 <Search size={18} />
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => setAddonManagerOpen(true)}
+              aria-label="Gerenciar meus addons locais"
+              title="Addons compatíveis locais (manifest.json)"
+              className="liquid-glass-btn flex h-9 items-center gap-1.5 rounded-full px-3 text-[11px] font-semibold text-white transition whitespace-nowrap shrink-0 hover:text-up"
+            >
+              <Package size={14} className="text-up" />
+              <span className="hidden md:inline">Addons</span>
+              {localAddons.length > 0 && (
+                <span className="flex h-4 min-w-[16px] items-center justify-center rounded-full bg-up px-1 text-[9px] font-black text-black">
+                  {localAddons.length}
+                </span>
+              )}
+            </button>
 
             <button
               type="button"
@@ -1446,14 +1629,14 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
       <div className="relative z-20 -mt-3 space-y-7 pt-2">
         {isSearching && (
           <HorizontalCinemaRow
-            title={`Resultados para "${searchQuery.trim()}"`}
-            subtitle="Clique para assistir direto dentro do app ou salvar na sua lista"
+            title={`Resultados para "${sanitizeRenderText(searchQuery.trim())}"`}
+            subtitle="Trailers oficiais, metadados públicos e integração opcional via seus addons locais"
             items={searchRow.items}
             loading={searchRow.loading}
             hasMore={searchRow.hasNextPage}
             loadingMore={searchRow.loadingMore}
             onLoadMore={() =>
-              void loadCategoryStrip(categoryFilter, setSearchRow, {
+              void loadCategoryStrip(categoryFilter === 'Meus Addons' ? 'all' : categoryFilter, setSearchRow, {
                 q: searchQuery.trim(),
                 page: searchRow.page + 1,
                 cursor: searchRow.cursor,
@@ -1488,6 +1671,272 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
               </div>
             )
           )}
+        </div>
+
+        {/* Dedicated Category: MEUS ADDONS (Filter by Dublado PT-BR, Genre like Anime/Ação, and Specific Addon) */}
+        <div ref={myAddonsSectionRef}>
+          {!showSavedOnly && categoryFilter === 'Meus Addons' && (
+            <section className="mx-4 space-y-5 md:mx-6">
+              <div className="rounded-2xl bg-surface-1 p-4 space-y-4 hairline sm:p-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-base font-bold text-white sm:text-lg">
+                      Categoria Addons · Dublado PT-BR & Gêneros
+                    </h2>
+                    <p className="text-xs text-text-3">
+                      Filtre seus addons por idioma, gênero (Anime, Ação, Filmes, Séries, Infantil) e assista direto no player
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setAddonManagerOpen(true)}
+                    className="liquid-glass-accent flex min-h-[38px] items-center gap-1.5 rounded-xl px-4 text-xs font-bold text-black"
+                  >
+                    <Plus size={14} />
+                    <span>Adicionar / Gerenciar Addons</span>
+                  </button>
+                </div>
+
+                {/* Language Filter Pills */}
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] font-semibold text-text-3">Idioma:</span>
+                  {(
+                    [
+                      { key: 'all', label: 'Todos os Idiomas' },
+                      { key: 'ptbr', label: 'Dublado PT-BR' },
+                      { key: 'orig', label: 'Legendado / Original' },
+                    ] as const
+                  ).map((langOpt) => (
+                    <button
+                      key={langOpt.key}
+                      type="button"
+                      onClick={() => setAddonLangFilter(langOpt.key)}
+                      className={`min-h-[34px] rounded-xl px-3 text-xs font-semibold transition touch-manipulation ${
+                        addonLangFilter === langOpt.key
+                          ? 'liquid-glass-accent text-black font-bold'
+                          : 'liquid-glass-btn text-text-2 hover:text-white'
+                      }`}
+                    >
+                      {langOpt.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Genre Filter Pills */}
+                <div className="no-scrollbar flex flex-wrap items-center gap-1.5">
+                  <span className="mr-1 text-[11px] font-semibold text-text-3">Gênero:</span>
+                  {(
+                    [
+                      'Todos',
+                      'Anime',
+                      'Ação',
+                      'Filmes',
+                      'Séries',
+                      'Infantil',
+                      'Comédia',
+                      'Terror',
+                      'Sci-Fi',
+                      'Ao Vivo',
+                    ] as const
+                  ).map((genreName) => (
+                    <button
+                      key={genreName}
+                      type="button"
+                      onClick={() => setAddonGenreFilter(genreName)}
+                      className={`min-h-[32px] rounded-xl px-3 text-[11px] font-semibold transition touch-manipulation ${
+                        addonGenreFilter === genreName
+                          ? 'liquid-glass-light text-black font-bold'
+                          : 'bg-surface-2 text-text-2 hairline hover:text-white'
+                      }`}
+                    >
+                      {genreName}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Installed Addons Source Chips */}
+                {localAddons.length > 0 && (
+                  <div className="space-y-1.5 border-t border-white/[0.06] pt-3">
+                    <div className="text-[11px] font-semibold text-text-3">
+                      Addons correspondentes ({filteredInstalledAddons.length} de {localAddons.length}):
+                    </div>
+                    <div className="no-scrollbar flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setAddonSourceFilter('all')}
+                        className={`min-h-[32px] rounded-xl px-3 text-[11px] font-semibold transition ${
+                          addonSourceFilter === 'all'
+                            ? 'bg-up text-black font-bold'
+                            : 'bg-surface-2 text-text-2 hairline hover:text-white'
+                        }`}
+                      >
+                        Todos ({localAddons.length})
+                      </button>
+                      {filteredInstalledAddons.map((addon) => (
+                        <button
+                          key={`chip-${addon.id}`}
+                          type="button"
+                          onClick={() =>
+                            setAddonSourceFilter((cur) => (cur === addon.id ? 'all' : addon.id))
+                          }
+                          className={`flex min-h-[32px] items-center gap-1.5 rounded-xl px-3 text-[11px] font-semibold transition ${
+                            addonSourceFilter === addon.id
+                              ? 'bg-up text-black font-bold'
+                              : 'bg-surface-2 text-white hairline hover:bg-surface-3'
+                          }`}
+                        >
+                          <Package size={12} />
+                          <span>{sanitizeRenderText(addon.name)}</span>
+                          {addon.tags?.includes('Dublado PT-BR') && (
+                            <span className="rounded bg-black/25 px-1 py-0.5 text-[9px] font-black">
+                              PT-BR
+                            </span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {!addonDisclaimerAccepted || localAddons.length === 0 ? (
+                <div className="rounded-2xl bg-surface-1 p-6 text-center space-y-3 hairline">
+                  <Package size={28} className="mx-auto text-up" />
+                  <h3 className="text-sm font-bold text-white">Nenhum addon configurado ainda</h3>
+                  <p className="mx-auto max-w-md text-xs text-text-3">
+                    Adicione seus addons Stremio, listas M3U/M3U8 ou feeds JSON em HTTPS para filtrar por{' '}
+                    <strong className="text-white">Dublado PT-BR</strong>, <strong className="text-white">Anime</strong>,{' '}
+                    <strong className="text-white">Ação</strong> e assistir dentro do app.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setAddonManagerOpen(true)}
+                    className="liquid-glass-accent inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-5 text-xs font-bold text-black"
+                  >
+                    <Plus size={15} />
+                    <span>Configurar Meu Primeiro Addon</span>
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {/* Direct Catalog Items from Installed Addons */}
+                  {directFilteredAddonItems.length > 0 && (
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-sm font-bold text-white sm:text-base">
+                          Catálogo Direto dos Seus Addons ({directFilteredAddonItems.length})
+                        </h3>
+                        {addonGenreFilter !== 'Todos' || addonLangFilter !== 'all' || addonSourceFilter !== 'all' ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAddonLangFilter('all');
+                              setAddonGenreFilter('Todos');
+                              setAddonSourceFilter('all');
+                            }}
+                            className="text-xs font-semibold text-up hover:underline"
+                          >
+                            Limpar filtros
+                          </button>
+                        ) : null}
+                      </div>
+                      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6">
+                        {directFilteredAddonItems.map((item) => (
+                          <article key={`hub-${item.id}`} className="space-y-1.5">
+                            <AiCinemaPoster item={item} compact onClick={() => void openWatchModal(item)} />
+                            <button
+                              type="button"
+                              onClick={() => void openWatchModal(item)}
+                              className="flex min-h-[34px] w-full items-center justify-center gap-1 rounded-xl bg-surface-2 px-2 text-[11px] font-semibold text-white hairline transition hover:bg-up hover:text-black"
+                            >
+                              <Play size={11} fill="currentColor" />
+                              <span>Assistir</span>
+                            </button>
+                          </article>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Fallback Compatible Titles matching the selected Language & Genre to query user's stream addons */}
+                  {fallbackAddonQueryItems.length > 0 && (
+                    <div className="space-y-3">
+                      <div>
+                        <h3 className="text-sm font-bold text-white sm:text-base">
+                          Títulos Compatíveis para Buscar nos Seus Addons ({addonGenreFilter}
+                          {addonLangFilter === 'ptbr' ? ' · PT-BR' : ''})
+                        </h3>
+                        <p className="text-[11px] text-text-3">
+                          Ao clicar em Assistir, o player consulta automaticamente seus addons instalados para este gênero
+                        </p>
+                      </div>
+                      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6">
+                        {fallbackAddonQueryItems.map((item) => (
+                          <article key={`hub-fb-${item.id}`} className="space-y-1.5">
+                            <AiCinemaPoster item={item} compact onClick={() => void openWatchModal(item)} />
+                            <button
+                              type="button"
+                              onClick={() => void openWatchModal(item)}
+                              className="flex min-h-[34px] w-full items-center justify-center gap-1 rounded-xl bg-surface-2 px-2 text-[11px] font-semibold text-white hairline transition hover:bg-up hover:text-black"
+                            >
+                              <Play size={11} fill="currentColor" />
+                              <span>Assistir via Addon</span>
+                            </button>
+                          </article>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {!loadingUserAddonsCatalog &&
+                    directFilteredAddonItems.length === 0 &&
+                    fallbackAddonQueryItems.length === 0 && (
+                      <div className="rounded-2xl bg-surface-1 p-6 text-center text-xs text-text-3 hairline">
+                        Nenhum item encontrado para essa combinação de filtros. Experimente limpar o filtro ou adicionar um novo addon de {addonGenreFilter}.
+                      </div>
+                    )}
+                </>
+              )}
+            </section>
+          )}
+
+          {/* Row 0.5 on Home ('all'): Compact Addons Preview Strip */}
+          {!showSavedOnly &&
+            categoryFilter === 'all' &&
+            addonDisclaimerAccepted &&
+            localAddons.length > 0 &&
+            (loadingUserAddonsCatalog || userAddonsCatalog.length > 0 ? (
+              <HorizontalCinemaRow
+                title="Catálogo dos Meus Addons (Local)"
+                subtitle="Toque em qualquer item para assistir ou use a aba Meus Addons para filtrar por PT-BR e gênero"
+                items={userAddonsCatalog.slice(0, 24)}
+                loading={loadingUserAddonsCatalog}
+                onSelect={(item) => void openWatchModal(item)}
+                userId={user.id}
+                votingId={votingId}
+                savedIds={savedIds}
+                onToggleSave={toggleSaveItem}
+              />
+            ) : (
+              <div className="mx-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-surface-1 p-4 text-xs text-text-2 hairline md:mx-6">
+                <div>
+                  <div className="font-bold text-white">
+                    Seus addons estão ativos ({localAddons.length})
+                  </div>
+                  <p className="text-[11px] text-text-3">
+                    Este addon não expõe uma vitrine própria — abra qualquer título abaixo ou acesse a aba{' '}
+                    <strong className="text-up">Meus Addons</strong> para filtrar por Dublado PT-BR e gênero!
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCategoryFilter('Meus Addons')}
+                  className="liquid-glass-btn rounded-xl px-3 py-2 text-[11px] font-semibold text-up"
+                >
+                  Abrir Categoria Addons
+                </button>
+              </div>
+            ))}
         </div>
 
         {/* Row 1: Live TV Channels (Desenhos Infantis, Animes 24h, Filmes ao Vivo) */}
@@ -1560,11 +2009,11 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
           </div>
         )}
 
-        {/* Row 3: Free Full-Length Movies & Animes (No Login Required via Addons) */}
+        {/* Row 3: Public Domain & Official Open Streams */}
         {!showSavedOnly && (categoryFilter === 'all' || categoryFilter === 'Grátis') && (
           <HorizontalCinemaRow
-            title="Completos Grátis · Sem Login"
-            subtitle="Filmes e animes completos direto no SYNQ sem baixar nada nem logar fora"
+            title="Catálogo Aberto · Domínio Público"
+            subtitle="Obras em domínio público e trailers oficiais direto no player do SYNQ"
             items={freeRow.items}
             loading={freeRow.loading}
             onSelect={(item) => void openWatchModal(item)}
@@ -1579,7 +2028,7 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
         {!showSavedOnly && (categoryFilter === 'all' || categoryFilter === 'Filme') && (
           <HorizontalCinemaRow
             title="Filmes Populares PT-BR & EN"
-            subtitle={`${(moviesRow.totalCount || 49000).toLocaleString('pt-BR')}+ filmes · Player HD via addons`}
+            subtitle={`${(moviesRow.totalCount || 49000).toLocaleString('pt-BR')}+ títulos · Trailers oficiais e metadados públicos`}
             items={moviesRow.items}
             loading={moviesRow.loading}
             hasMore={moviesRow.hasNextPage}
@@ -1603,7 +2052,7 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
         {!showSavedOnly && (categoryFilter === 'all' || categoryFilter === 'Série') && (
           <HorizontalCinemaRow
             title="Séries em Alta PT-BR & EN"
-            subtitle="Milhares de séries com seleção de Temporada e Episódio dentro do app"
+            subtitle="Catálogo público com temporadas, sinopses, trailers YouTube e addons locais"
             items={seriesRow.items}
             loading={seriesRow.loading}
             hasMore={seriesRow.hasNextPage}
@@ -1626,8 +2075,8 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
         {/* Row 6: Animes Side-by-Side */}
         {!showSavedOnly && (categoryFilter === 'all' || categoryFilter === 'Anime') && (
           <HorizontalCinemaRow
-            title="Animes Dublados & Populares"
-            subtitle="25.000+ animes disponíveis em PT-BR e legendado"
+            title="Animes Populares & Trailers Oficiais"
+            subtitle="25.000+ animes com trailers oficiais e suporte a addons locais do usuário"
             items={animesRow.items}
             loading={animesRow.loading}
             hasMore={animesRow.hasNextPage}
@@ -1736,19 +2185,25 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
               </div>
             </div>
 
-            {/* Player Multi-Addon HD + YouTube + MP4 dentro do App */}
+            {/* Neutral Official YouTube / Direct Video / HLS / Local Global Addon Player */}
             <CinemaTrailerFrame
-              key={`modal-${previewItem.id}-${modalStreamMode}-${episodeSeason}-${episodeNumber}-${previewItem.trailerYoutubeId || previewItem.directVideoUrl || previewItem.imdbId || 'art'}`}
-              addonUrl={activeAddonUrl}
-              youtubeId={modalStreamMode === 'youtube' ? previewItem.trailerYoutubeId : undefined}
+              key={`modal-${previewItem.id}-${modalStreamMode}-${selectedLocalStream?.id || 'none'}-${localRenderOverride}-${episodeSeason}-${episodeNumber}-${previewItem.trailerYoutubeId || previewItem.directVideoUrl || previewItem.imdbId || 'art'}`}
+              addonUrl={activeLocalIframeUrl}
+              youtubeId={
+                activeLocalYoutubeId ||
+                (modalStreamMode === 'youtube' ? previewItem.trailerYoutubeId : undefined)
+              }
               imdbId={previewItem.imdbId}
               videoUrl={
-                modalStreamMode === 'mp4'
+                activeLocalVideoUrl ||
+                (modalStreamMode === 'mp4'
                   ? previewItem.directVideoUrl
-                  : !activeAddonUrl && !previewItem.trailerYoutubeId
+                  : !activeLocalIframeUrl && !activeLocalYoutubeId && !previewItem.trailerYoutubeId
                     ? previewItem.directVideoUrl
-                    : undefined
+                    : undefined)
               }
+              isHlsStream={activeLocalIsHls}
+              subtitles={activeLocalSubtitles}
               title={previewItem.title}
               autoPlay
               initialMuted={false}
@@ -1758,126 +2213,170 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
               onPlaybackError={() =>
                 void resolveStreamForItem(previewItem, {
                   forceDub: preferDubbedPtBr,
-                  mode: previewItem.isFullStream ? 'full' : 'trailer',
+                  mode: 'trailer',
                   forceReplace: true,
                 })
               }
-              onRequestSwitchServer={() => {
-                const ordered = ADDON_PROVIDERS.map((p) => p.id);
-                const curIdx = ordered.indexOf(modalStreamMode as AddonProviderId);
-                const embeddableNext = ordered.find((id, idx) => idx > curIdx && probedStreams[id]?.embeddable) ||
-                  ordered.find((id) => id !== modalStreamMode && probedStreams[id]?.embeddable);
-                if (embeddableNext) {
-                  setModalStreamMode(embeddableNext);
-                  return;
-                }
-                const nextIdx = (curIdx + 1) % ordered.length;
-                if (nextIdx === 0 && previewItem.directVideoUrl) {
-                  setModalStreamMode('mp4');
-                } else if (nextIdx === 0 && previewItem.trailerYoutubeId) {
-                  setModalStreamMode('youtube');
-                } else {
-                  setModalStreamMode(ordered[nextIdx]);
-                }
-              }}
               className="aspect-video w-full"
             />
 
-            {/* Fonte / Servidor Addon & Episódios */}
+            {/* Fonte Oficial & Addons Locais do Dispositivo */}
             <div className="space-y-4 p-4 sm:p-5">
-              {!previewItem.isLiveChannel && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-surface-1 p-2.5 hairline">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {(previewItem.imdbId || previewItem.tmdbId) ? (
-                      <>
-                        {ADDON_PROVIDERS.filter((srv) => {
-                          // Hide VidLink if TV/Anime lacks numeric TMDB ID
-                          if (
-                            srv.id === 'addon2' &&
-                            (previewItem.category === 'Série' || previewItem.category === 'Anime') &&
-                            !previewItem.tmdbId
-                          ) {
-                            return false;
-                          }
-                          return true;
-                        }).map((srv) => {
-                          const probe = probedStreams[srv.id];
-                          const isBlocked = Boolean(probe && !probe.embeddable);
-                          const isOk = Boolean(probe && probe.embeddable);
-                          return (
-                            <button
-                              key={srv.id}
-                              type="button"
-                              title={probe?.reason || 'Servidor Addon HD sem login'}
-                              onClick={() => setModalStreamMode(srv.id)}
-                              className={`flex min-h-[34px] items-center gap-1.5 rounded-xl px-2.5 text-[11px] font-semibold transition touch-manipulation ${
-                                modalStreamMode === srv.id
-                                  ? 'liquid-glass-accent text-black font-bold'
-                                  : isBlocked
-                                    ? 'bg-white/[0.04] text-text-3/65 hover:text-white'
-                                    : 'liquid-glass-btn text-text-2 hover:text-white'
-                              }`}
-                            >
-                              {isOk && (
-                                <span
-                                  className={`h-1.5 w-1.5 rounded-full ${
-                                    modalStreamMode === srv.id ? 'bg-black' : 'bg-up'
-                                  }`}
-                                />
-                              )}
-                              <span>{srv.label}</span>
-                            </button>
-                          );
-                        })}
-                        {probingStreams && (
-                          <span className="px-1.5 text-[10px] text-text-3">
-                            Verificando servidores…
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-surface-1 p-2.5 hairline">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {previewItem.trailerYoutubeId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        userPinnedStreamModeRef.current = true;
+                        setModalStreamMode('youtube');
+                      }}
+                      className={`min-h-[34px] rounded-xl px-3 text-[11px] font-semibold transition touch-manipulation ${
+                        modalStreamMode === 'youtube'
+                          ? 'liquid-glass-light text-black font-bold'
+                          : 'liquid-glass-btn text-text-2 hover:text-white'
+                      }`}
+                    >
+                      Trailer Oficial YouTube
+                    </button>
+                  )}
+
+                  {previewItem.directVideoUrl && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        userPinnedStreamModeRef.current = true;
+                        setModalStreamMode('mp4');
+                      }}
+                      className={`min-h-[34px] rounded-xl px-3 text-[11px] font-semibold transition touch-manipulation ${
+                        modalStreamMode === 'mp4'
+                          ? 'liquid-glass-accent text-black font-bold'
+                          : 'liquid-glass-btn text-text-2 hover:text-white'
+                      }`}
+                    >
+                      Stream Aberto
+                    </button>
+                  )}
+
+                  {hasAnyPtBrStreamInModal && localStreams.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setModalOnlyPtBrStreams((v) => !v)}
+                      className={`min-h-[34px] rounded-xl px-2.5 text-[11px] font-bold transition touch-manipulation ${
+                        modalOnlyPtBrStreams
+                          ? 'bg-up text-black'
+                          : 'bg-surface-2 text-up hairline hover:bg-surface-3'
+                      }`}
+                    >
+                      {modalOnlyPtBrStreams ? 'Só Dublado PT-BR ✓' : 'Filtrar PT-BR'}
+                    </button>
+                  )}
+
+                  {modalDisplayedStreams.map((ls) =>
+                    ls.externalUrl && !ls.url && !ls.ytId ? (
+                      <a
+                        key={ls.id}
+                        href={ls.externalUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex min-h-[34px] max-w-[230px] items-center gap-1.5 truncate rounded-xl bg-surface-2 px-3 text-[11px] font-semibold text-white hairline hover:text-up"
+                      >
+                        {ls.isDubbedPtBr && (
+                          <span className="shrink-0 rounded bg-up px-1 py-0.5 text-[9px] font-black text-black">
+                            PT-BR
                           </span>
                         )}
-                        {!probingStreams && (
-                          <span className="px-1.5 text-[10px] text-up/85">
-                            Pop-ups & anúncios bloqueados
-                          </span>
-                        )}
-                      </>
+                        <span className="truncate">{ls.addonName}: {ls.title}</span>
+                        <ExternalLink size={11} className="shrink-0" />
+                      </a>
                     ) : (
-                      <span className="px-2 text-[11px] text-text-3">
-                        {resolvingTrailerId === previewItem.id
-                          ? 'Conectando servidor addon HD…'
-                          : 'Trailer & streaming direto'}
-                      </span>
-                    )}
-                    {previewItem.directVideoUrl && (
                       <button
+                        key={ls.id}
                         type="button"
-                        onClick={() => setModalStreamMode('mp4')}
-                        className={`min-h-[34px] rounded-xl px-3 text-[11px] font-semibold transition touch-manipulation ${
-                          modalStreamMode === 'mp4'
+                        onClick={() => {
+                          userPinnedStreamModeRef.current = true;
+                          setSelectedLocalStream(ls);
+                          setLocalRenderOverride('auto');
+                          setModalStreamMode('local_addon');
+                        }}
+                        className={`inline-flex min-h-[34px] max-w-[240px] items-center gap-1.5 truncate rounded-xl px-3 text-[11px] font-semibold transition touch-manipulation ${
+                          modalStreamMode === 'local_addon' && selectedLocalStream?.id === ls.id
                             ? 'liquid-glass-accent text-black font-bold'
                             : 'liquid-glass-btn text-text-2 hover:text-white'
                         }`}
                       >
-                        MP4 Direto
+                        {ls.isDubbedPtBr && (
+                          <span className="shrink-0 rounded bg-up/25 px-1 py-0.5 text-[9px] font-black text-up">
+                            PT-BR
+                          </span>
+                        )}
+                        <span className="truncate">{ls.addonName}: {ls.title}</span>
                       </button>
-                    )}
-                    {previewItem.trailerYoutubeId && (
-                      <button
-                        type="button"
-                        onClick={() => setModalStreamMode('youtube')}
-                        className={`min-h-[34px] rounded-xl px-3 text-[11px] font-semibold transition touch-manipulation ${
-                          modalStreamMode === 'youtube'
-                            ? 'liquid-glass-light text-black font-bold'
-                            : 'liquid-glass-btn text-text-2 hover:text-white'
-                        }`}
-                      >
-                        Trailer YouTube
-                      </button>
-                    )}
-                  </div>
+                    )
+                  )}
 
-                  {previewItem.imdbId &&
-                    (previewItem.category === 'Série' || previewItem.category === 'Anime') &&
-                    isAddonMode && (
+                  {modalStreamMode === 'local_addon' && selectedLocalStream?.url && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setLocalRenderOverride((cur) =>
+                          cur === 'video' || (cur === 'auto' && activeLocalIsVideo) ? 'iframe' : 'video'
+                        )
+                      }
+                      title="Alternar modo de reprodução do addon (Player Nativo/HLS vs Embed)"
+                      className="min-h-[34px] rounded-xl bg-surface-2 px-2.5 text-[11px] font-semibold text-text-2 hairline hover:text-white"
+                    >
+                      {activeLocalIsVideo ? 'Modo: Player HLS/MP4' : 'Modo: Embed'}
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setAddonManagerOpen(true)}
+                    className="flex min-h-[34px] items-center gap-1.5 rounded-xl bg-surface-2 px-3 text-[11px] font-semibold text-up hairline hover:bg-surface-3"
+                  >
+                    <Package size={12} />
+                    {localAddons.length > 0
+                      ? loadingLocalStreams
+                        ? 'Buscando nos seus addons…'
+                        : `Meus Addons (${localAddons.length})`
+                      : 'Adicionar Addon'}
+                  </button>
+                </div>
+
+                {loadingLocalStreams && localAddons.length > 0 && (
+                  <p className="w-full text-[11px] text-up">
+                    Procurando fontes nos seus addons conectados e iniciando reprodução automática…
+                  </p>
+                )}
+
+                {!loadingLocalStreams &&
+                  addonDisclaimerAccepted &&
+                  localAddons.length > 0 &&
+                  localStreams.length === 0 &&
+                  !hasP2pOnlyStreams && (
+                    <p className="w-full text-[11px] text-text-3">
+                      {addonStreamDiagnostic ||
+                        'Nenhuma fonte HTTPS direta foi retornada para este título pelos seus addons ativos (exibindo o trailer oficial).'}
+                    </p>
+                  )}
+
+                {!loadingLocalStreams &&
+                  localStreams.length > 0 &&
+                  localStreams.every((s) => s.playbackMode === 'external') && (
+                    <p className="w-full text-[11px] text-amber-200/90">
+                      Este addon disponibilizou apenas link externo — toque no botão do addon acima para abrir o player em nova guia.
+                    </p>
+                  )}
+
+                {hasP2pOnlyStreams && (
+                  <p className="w-full text-[11px] text-amber-300/90">
+                    Este addon retornou apenas fontes P2P/torrent (<code>infoHash</code>). Para rodar direto no navegador,
+                    use addons configurados com HTTPS direto (MP4, HLS/M3U8, Debrid HTTPS ou YouTube).
+                  </p>
+                )}
+
+                  {(previewItem.category === 'Série' || previewItem.category === 'Anime') && (
                       <div className="flex items-center gap-1.5 text-xs">
                         <label className="flex items-center gap-1 text-text-3">
                           <span>Temp.</span>
@@ -1910,32 +2409,13 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
                       </div>
                     )}
                 </div>
-              )}
 
               <p className="text-xs leading-relaxed text-text-2 sm:text-sm">
                 {previewItem.synopsisPtBr}
               </p>
 
-              {/* Direct SYNQ No-Login Addon Controls */}
+              {/* Official Neutral Player & Watch Party Controls */}
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={resolvingTrailerId === previewItem.id}
-                  onClick={() =>
-                    void resolveStreamForItem(previewItem, {
-                      forceDub: true,
-                      mode: 'full',
-                      forceReplace: true,
-                    })
-                  }
-                  className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-white px-3.5 text-xs font-bold text-black touch-manipulation transition hover:bg-white/90 disabled:opacity-50"
-                >
-                  <Play size={13} fill="currentColor" />
-                  {resolvingTrailerId === previewItem.id
-                    ? 'Buscando versão completa…'
-                    : 'Buscar Completo Grátis (Sem Login)'}
-                </button>
-
                 <button
                   type="button"
                   disabled={resolvingTrailerId === previewItem.id}
@@ -1949,7 +2429,7 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
                   className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-surface-2 px-3 text-xs font-semibold text-white hairline touch-manipulation hover:bg-surface-3 disabled:opacity-50"
                 >
                   <Languages size={14} className="text-up" />
-                  <span>Buscar Dublado PT-BR</span>
+                  <span>{resolvingTrailerId === previewItem.id ? 'Buscando trailer…' : 'Buscar Trailer PT-BR'}</span>
                 </button>
 
                 <button
@@ -2033,6 +2513,226 @@ export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
                       </div>
                     ))}
                   </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Client-Only Universal Local Addon Manager Modal (Stremio / M3U / HLS / JSON + Strict HTTPS + Legal Disclaimer) */}
+      {addonManagerOpen && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm"
+          onClick={() => setAddonManagerOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg space-y-4 rounded-2xl bg-[#121216] p-5 shadow-2xl hairline"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2 hairline-b pb-3">
+              <div className="flex items-center gap-2">
+                <Package size={16} className="text-up" />
+                <h2 className="text-sm font-bold text-white">Addons Universais (Local no Dispositivo)</h2>
+              </div>
+              <button
+                type="button"
+                aria-label="Fechar gerenciador de addons"
+                onClick={() => setAddonManagerOpen(false)}
+                className="flex h-8 w-8 items-center justify-center rounded-full text-text-2 hover:bg-white/10 hover:text-white"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="space-y-2.5 rounded-xl bg-amber-500/10 p-3.5 text-xs leading-relaxed text-amber-100 hairline">
+              <div className="flex items-center gap-1.5 font-bold text-amber-300">
+                <ShieldAlert size={14} />
+                Termo de Isenção de Responsabilidade
+              </div>
+              <p className="text-[11px] text-amber-100/90">
+                O SYNQ Cinema exibe por padrão apenas metadados públicos e trailers oficiais do YouTube.
+                Você pode conectar qualquer addon global compatível — <strong>Stremio</strong> (
+                <code>manifest.json</code>, <code>stremio://</code>, IMDb, TMDB, Kitsu, AniList ou busca de
+                catálogo), listas <strong>M3U / M3U8 (HLS)</strong> ou feeds <strong>JSON</strong> — exclusivamente
+                via <strong>https://</strong> rodando direto no seu navegador, sem passar ou fazer proxy pelos
+                servidores da SYNQ (GESTOR OF / M2 DIGITAN). Você é o único responsável pelas fontes externas que
+                adicionar.
+              </p>
+              {!addonDisclaimerAccepted ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    saveLocalAddonDisclaimerAccepted();
+                    setAddonDisclaimerAccepted(true);
+                    setAddonError('');
+                  }}
+                  className="liquid-glass-accent flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 text-[11px] font-bold text-black"
+                >
+                  <Check size={13} />
+                  Li e assumo integralmente a responsabilidade
+                </button>
+              ) : (
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-up">
+                  <Check size={13} />
+                  Termo aceito neste dispositivo
+                </div>
+              )}
+            </div>
+
+            <form onSubmit={(e) => void handleInstallLocalAddon(e)} className="space-y-2.5">
+              <label className="block text-xs font-semibold text-text-2">
+                Cole a URL do Addon (Stremio manifest.json, stremio://, lista .m3u/.m3u8 ou .json HTTPS)
+              </label>
+              <div className="flex gap-2">
+                <input
+                  value={addonUrlInput}
+                  onChange={(e) => setAddonUrlInput(e.target.value)}
+                  disabled={!addonDisclaimerAccepted || addonBusy}
+                  placeholder="https://addon.com/manifest.json ou https://lista.m3u8"
+                  className="flex-1 rounded-xl bg-surface-2 px-3.5 py-2.5 text-xs text-white outline-none placeholder:text-text-3 hairline disabled:opacity-45"
+                />
+                <button
+                  type="submit"
+                  disabled={!addonDisclaimerAccepted || addonBusy || !addonUrlInput.trim()}
+                  className="liquid-glass-accent flex items-center gap-1.5 rounded-xl px-4 text-xs font-bold text-black disabled:opacity-40"
+                >
+                  <Plus size={14} />
+                  {addonBusy ? 'Detectando…' : 'Adicionar'}
+                </button>
+              </div>
+              {addonError && <p className="text-[11px] text-down">{addonError}</p>}
+              {addonSuccessMessage && (
+                <div className="flex items-center justify-between gap-2 rounded-xl bg-up/15 px-3 py-2 text-[11px] font-semibold text-up hairline">
+                  <span>{addonSuccessMessage}</span>
+                  <Check size={13} className="shrink-0" />
+                </div>
+              )}
+            </form>
+
+            {/* Quick 1-click Watch Strip right inside the Addon Manager so users immediately know how to play */}
+            {addonDisclaimerAccepted && localAddons.length > 0 && (
+              <div className="space-y-2 rounded-xl bg-surface-1 p-3 hairline">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-white">
+                    Como assistir agora com seus addons
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAddonManagerOpen(false);
+                      setShowSavedOnly(false);
+                      setCategoryFilter('all');
+                      window.setTimeout(() => {
+                        myAddonsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                      }, 80);
+                    }}
+                    className="liquid-glass-accent flex min-h-[30px] items-center gap-1 rounded-lg px-2.5 text-[11px] font-bold text-black"
+                  >
+                    <Play size={11} fill="currentColor" />
+                    <span>Ir para Catálogo</span>
+                  </button>
+                </div>
+                <p className="text-[11px] text-text-3">
+                  Ao tocar em <strong className="text-white">Assistir</strong> em qualquer filme, série, anime ou
+                  canal abaixo, seus addons são consultados e iniciam automaticamente dentro do player:
+                </p>
+                {loadingUserAddonsCatalog ? (
+                  <div className="py-2 text-[11px] text-up">Carregando títulos do seu addon…</div>
+                ) : userAddonsCatalog.length > 0 ? (
+                  <div className="no-scrollbar flex gap-2 overflow-x-auto pt-1">
+                    {userAddonsCatalog.slice(0, 6).map((item) => (
+                      <button
+                        key={`quick-${item.id}`}
+                        type="button"
+                        onClick={() => {
+                          setAddonManagerOpen(false);
+                          void openWatchModal(item);
+                        }}
+                        className="flex min-w-[140px] max-w-[160px] shrink-0 items-center gap-2 rounded-xl bg-surface-2 px-2.5 py-2 text-left hairline transition hover:bg-surface-3"
+                      >
+                        <Play size={13} className="shrink-0 text-up" fill="currentColor" />
+                        <span className="truncate text-[11px] font-semibold text-white">
+                          {item.title}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <div className="text-xs font-semibold text-text-2">
+                Addons salvos localmente ({localAddons.length})
+              </div>
+              {localAddons.length === 0 ? (
+                <p className="rounded-xl bg-surface-1 px-3 py-4 text-center text-[11px] text-text-3 hairline">
+                  Nenhum addon configurado neste navegador.
+                </p>
+              ) : (
+                <div className="max-h-56 space-y-2.5 overflow-y-auto">
+                  {localAddons.map((addon) => (
+                    <div
+                      key={addon.id}
+                      className="space-y-2 rounded-xl bg-surface-1 px-3 py-2.5 hairline"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="truncate text-xs font-semibold text-white">
+                              {sanitizeRenderText(addon.name)}
+                            </span>
+                            <span className="shrink-0 rounded bg-up/15 px-1.5 py-0.5 text-[9px] font-bold uppercase text-up">
+                              {addon.kind === 'm3u' ? 'M3U/HLS' : addon.kind === 'json' ? 'JSON' : 'STREMIO'}
+                            </span>
+                            {addon.kind === 'stremio' && !addon.hasStreamResource && (
+                              <span className="shrink-0 rounded bg-white/10 px-1.5 py-0.5 text-[9px] font-semibold text-text-2">
+                                Apenas Catálogo
+                              </span>
+                            )}
+                            {addon.configurationRequired && (
+                              <span className="shrink-0 rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold text-amber-300">
+                                Requer /configure
+                              </span>
+                            )}
+                          </div>
+                          <div className="truncate font-mono text-[10px] text-text-3">
+                            {addon.manifestUrl}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveLocalAddon(addon.id)}
+                          aria-label={`Remover addon ${addon.name}`}
+                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-text-3 hover:bg-down/15 hover:text-down"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+
+                      {/* Editable Language & Genre Category Tags for this Addon */}
+                      <div className="flex flex-wrap items-center gap-1">
+                        {ADDON_PRESET_TAGS.map((tag) => {
+                          const active = (addon.tags || []).includes(tag);
+                          return (
+                            <button
+                              key={`${addon.id}-${tag}`}
+                              type="button"
+                              onClick={() => handleToggleAddonTag(addon.id, tag)}
+                              className={`rounded-lg px-2 py-0.5 text-[10px] font-semibold transition ${
+                                active
+                                  ? 'bg-up text-black font-bold'
+                                  : 'bg-surface-2 text-text-3 hover:text-white'
+                              }`}
+                            >
+                              {tag}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
                 </div>
               )}
             </div>

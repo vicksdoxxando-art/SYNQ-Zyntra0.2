@@ -33,15 +33,36 @@ export function timeAgo(ts: number): string {
 }
 
 export function sanitizeExternalUrl(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  const cleaned = String(raw || '')
+    .replace(/[\u0000-\u001F\u007F-\u009F\s]+/g, '')
+    .trim();
+  if (!cleaned) return null;
+  if (/^(javascript|vbscript|data|file|blob|about):/i.test(cleaned)) {
+    return null;
+  }
+  const hasExplicitScheme = /^[a-z][a-z0-9+.-]*:/i.test(cleaned);
+  if (hasExplicitScheme && !/^https?:/i.test(cleaned)) {
+    return null;
+  }
+  const candidate = /^https?:\/\//i.test(cleaned) ? cleaned : `https://${cleaned}`;
   try {
     const parsed = new URL(candidate);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      return parsed.toString();
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
     }
-    return null;
+    const host = parsed.hostname.toLowerCase();
+    if (!host || !host.includes('.')) return null;
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      host.startsWith('169.254.')
+    ) {
+      return null;
+    }
+    return parsed.toString();
   } catch {
     return null;
   }
