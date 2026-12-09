@@ -1,0 +1,524 @@
+@import "tailwindcss";
+
+/* ==========================================================================
+   SYNQ — TEMA CLARO FORÇADO
+   Branco gelo #EDF6F7 · Azul petróleo #2C647E / #213D58 · Glassmorphism
+   Texto #132133 · Subtítulos #526B7E · Borda de vidro #A2D3DC/60
+   ========================================================================== */
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-bg: #EDF6F7;
+  --color-surface-1: rgba(255, 255, 255, 0.8);
+  --color-surface-2: rgba(255, 255, 255, 0.8);
+  --color-surface-3: rgba(162, 211, 220, 0.35);
+  --color-text: #132133;
+  --color-text-2: #526B7E;
+  --color-text-3: #6A8294;
+  --color-up: #0A8A5F;
+  --color-down: #D93636;
+  --color-hairline: rgba(162, 211, 220, 0.6);
+
+  /* Paleta oficial (use: bg-brand, hover:bg-brand-hover, border-brand-soft) */
+  --color-brand: #2C647E;
+  --color-brand-hover: #213D58;
+  --color-brand-soft: #A2D3DC;
+}
+
+@layer base {
+  html,
+  body {
+    min-height: 100dvh;
+    background-color: #EDF6F7;
+    color: #132133;
+    font-family: var(--font-sans);
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior-y: none;
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
+  }
+
+  html {
+    color-scheme: light;
+  }
+
+  input,
+  textarea,
+  button {
+    font-family: inherit;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   ESCOPOS DE COR
+   Tudo é claro por padrão. Só "telas de mídia" (bg-black, gradientes from-black:
+   reels, câmera, stories, vídeo) mantêm o visual escuro, e painéis de vidro
+   (bg-surface-1 etc.) dentro delas voltam a ser claros. O escopo mais próximo
+   do elemento vence (herança de variáveis CSS).
+   -------------------------------------------------------------------------- */
+:root,
+[class~="bg-surface-1"],
+[class~="bg-[#0B0B0D]"],
+[class~="bg-[#070709]"],
+[class*="bg-[#131317]"],
+[class*="bg-[#121216]"],
+[class*="bg-[#16161B]"],
+[class*="bg-[#111115]"],
+.liquid-glass {
+  --color-text: #132133;
+  --color-text-2: #526B7E;
+  --color-text-3: #6A8294;
+  --color-surface-1: rgba(255, 255, 255, 0.8);
+  --color-surface-2: rgba(255, 255, 255, 0.8);
+  --color-surface-3: rgba(162, 211, 220, 0.35);
+  --color-up: #0A8A5F;
+  --color-down: #D93636;
+  --color-hairline: rgba(162, 211, 220, 0.6);
+  --syn-ink: #132133;
+  --syn-ink-rgb: 19 33 51;
+  --syn-tint-rgb: 44 100 126;
+  --syn-line: rgba(162, 211, 220, 0.6);
+  --syn-amber: #B45309;
+  --syn-bg: #EDF6F7;
+}
+
+[class~="bg-black"],
+[class*="bg-black/"],
+[class*="from-black"],
+[class*="via-black"] {
+  --color-text: #F5F5F7;
+  --color-text-2: #9A9AA6;
+  --color-text-3: #7A7A86;
+  --color-surface-1: #131317;
+  --color-surface-2: #1A1A20;
+  --color-surface-3: #23232B;
+  --color-up: #00D18F;
+  --color-down: #FF4D4D;
+  --color-hairline: rgba(255, 255, 255, 0.12);
+  --syn-ink: #FFFFFF;
+  --syn-ink-rgb: 255 255 255;
+  --syn-tint-rgb: 255 255 255;
+  --syn-line: rgba(255, 255, 255, 0.16);
+  --syn-amber: #FCD34D;
+  --syn-bg: #0B0B0D;
+}
+
+/* --------------------------------------------------------------------------
+   FUNDOS DA PÁGINA, SIDEBAR E BARRAS (substitui bg-[#0B0B0D] / #070709)
+   -------------------------------------------------------------------------- */
+[class~="bg-[#0B0B0D]"],
+[class~="bg-[#070709]"] {
+  background-color: #EDF6F7;
+}
+
+[class~="bg-[#0B0B0D]/95"],
+[class~="bg-[#0B0B0D]/90"],
+[class~="bg-[#0B0B0D]/85"] {
+  background-color: rgba(255, 255, 255, 0.8);
+  backdrop-filter: blur(16px) saturate(150%);
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
+}
+
+@media (min-width: 768px) {
+  [class~="md:bg-[#0B0B0D]"] {
+    background-color: rgba(255, 255, 255, 0.8);
+    backdrop-filter: blur(16px) saturate(150%);
+    -webkit-backdrop-filter: blur(16px) saturate(150%);
+  }
+
+  [class*="md:border-white"] {
+    border-color: var(--syn-line);
+  }
+}
+
+@media (min-width: 640px) {
+  [class*="sm:border-white"] {
+    border-color: var(--syn-line);
+  }
+}
+
+/* Gradientes que "esmaecem" para o fundo da página */
+[class*="from-[#0B0B0D]"] {
+  --tw-gradient-from: rgb(237 246 247 / 0.92);
+}
+
+[class*="via-[#0B0B0D]"] {
+  --tw-gradient-via: rgb(237 246 247 / 0.5);
+}
+
+[class*="ring-[#0B0B0D]"] {
+  --tw-ring-color: var(--syn-bg);
+}
+
+[stroke="#0B0B0D"] {
+  stroke: var(--syn-bg);
+}
+
+/* --------------------------------------------------------------------------
+   CARDS / PAINÉIS / BOTÕES SECUNDÁRIOS — vidro fosco claro
+   bg-white/80 + backdrop-blur + borda #A2D3DC/60
+   -------------------------------------------------------------------------- */
+[class*="bg-[#131317]"],
+[class*="bg-[#121216]"],
+[class*="bg-[#16161B]"],
+[class*="bg-[#111115]"] {
+  background-color: rgba(255, 255, 255, 0.8);
+}
+
+[class~="bg-[#22222A]"] {
+  background-color: rgba(162, 211, 220, 0.35);
+}
+
+[class~="hover:bg-[#22222A]"]:hover {
+  background-color: rgba(162, 211, 220, 0.35);
+}
+
+/* blur só quando não há filho "fixed" (backdrop-filter cria um containing block) */
+[class~="bg-surface-1"]:not(:has([class~="fixed"])),
+[class*="bg-[#131317]"]:not(:has([class~="fixed"])),
+[class*="bg-[#121216]"]:not(:has([class~="fixed"])),
+[class*="bg-[#16161B]"]:not(:has([class~="fixed"])) {
+  backdrop-filter: blur(12px) saturate(140%);
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
+}
+
+/* borda de vidro quando o elemento não tem borda/sombra/anel próprios */
+[class~="bg-surface-1"]:not([class*="hairline"]):not([class*="border"]):not([class*="shadow"]):not([class*="ring"]),
+[class~="bg-surface-2"]:not([class*="hairline"]):not([class*="border"]):not([class*="shadow"]):not([class*="ring"]) {
+  box-shadow: inset 0 0 0 1px var(--syn-line);
+}
+
+/* --------------------------------------------------------------------------
+   TEXTO (text-white vira #132133 no claro e continua branco nas telas de mídia)
+   -------------------------------------------------------------------------- */
+[class~="text-white"],
+[class~="hover:text-white"]:hover {
+  color: var(--syn-ink);
+}
+
+[class~="text-white/90"] { color: rgb(var(--syn-ink-rgb) / 0.92); }
+[class~="text-white/85"] { color: rgb(var(--syn-ink-rgb) / 0.86); }
+[class~="text-white/80"] { color: rgb(var(--syn-ink-rgb) / 0.8); }
+[class~="text-white/75"] { color: rgb(var(--syn-ink-rgb) / 0.76); }
+[class~="text-white/70"] { color: rgb(var(--syn-ink-rgb) / 0.7); }
+[class~="text-white/60"] { color: rgb(var(--syn-ink-rgb) / 0.6); }
+
+[class*="text-amber-"] {
+  color: var(--syn-amber);
+}
+
+/* Preenchimentos translúcidos (bg-white/5, /10...) viram "tinta" petróleo */
+[class~="bg-white/5"] { background-color: rgb(var(--syn-tint-rgb) / 0.06); }
+[class~="bg-white/10"] { background-color: rgb(var(--syn-tint-rgb) / 0.1); }
+[class~="bg-white/15"] { background-color: rgb(var(--syn-tint-rgb) / 0.14); }
+[class~="bg-white/20"] { background-color: rgb(var(--syn-tint-rgb) / 0.18); }
+
+[class~="hover:bg-white/5"]:hover { background-color: rgb(var(--syn-tint-rgb) / 0.09); }
+[class~="hover:bg-white/10"]:hover { background-color: rgb(var(--syn-tint-rgb) / 0.12); }
+[class~="hover:bg-white/15"]:hover { background-color: rgb(var(--syn-tint-rgb) / 0.16); }
+[class~="hover:bg-white/20"]:hover { background-color: rgb(var(--syn-tint-rgb) / 0.2); }
+
+/* Bordas brancas translúcidas viram a borda de vidro #A2D3DC/60 */
+[class^="border-white"],
+[class*=" border-white"] {
+  border-color: var(--syn-line);
+}
+
+[class*="divide-white"] > * {
+  border-color: var(--syn-line);
+}
+
+[class*="hover:border-white"]:hover,
+[class*="focus:border-white"]:focus,
+[class*="focus-within:border-white"]:focus-within {
+  border-color: #2C647E;
+}
+
+/* --------------------------------------------------------------------------
+   BOTÕES PRIMÁRIOS E DESTAQUES — #2C647E, texto branco, hover #213D58
+   -------------------------------------------------------------------------- */
+[class~="hover:bg-white"]:hover:not(:disabled) {
+  background-color: #2C647E;
+}
+
+[class~="hover:text-black"]:hover {
+  color: #FFFFFF;
+}
+
+[class~="bg-white"][class~="text-black"],
+[class~="bg-up"] {
+  background-color: #2C647E;
+  color: #FFFFFF;
+}
+
+[class~="bg-white"][class~="text-black"]:hover:not(:disabled),
+[class~="bg-up"]:hover:not(:disabled),
+[class~="hover:bg-up"]:hover:not(:disabled) {
+  background-color: #213D58;
+  color: #FFFFFF;
+}
+
+/* --------------------------------------------------------------------------
+   UTILITÁRIOS DO PROJETO
+   -------------------------------------------------------------------------- */
+.safe-pb {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.hairline {
+  border: 1px solid var(--syn-line, rgba(162, 211, 220, 0.6));
+}
+
+.hairline-t {
+  border-top: 1px solid var(--syn-line, rgba(162, 211, 220, 0.6));
+}
+
+.hairline-b {
+  border-bottom: 1px solid var(--syn-line, rgba(162, 211, 220, 0.6));
+}
+
+.thin-scroll::-webkit-scrollbar {
+  width: 3px;
+  height: 3px;
+}
+
+.thin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.thin-scroll::-webkit-scrollbar-thumb {
+  background: rgba(44, 100, 126, 0.28);
+  border-radius: 9999px;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+::selection {
+  background: rgba(44, 100, 126, 0.25);
+  color: #132133;
+}
+
+@keyframes sheet-up {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes speaking-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(44, 100, 126, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 8px rgba(44, 100, 126, 0);
+  }
+}
+
+@keyframes eq-bounce {
+  0%, 100% {
+    transform: scaleY(0.32);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.animate-sheet-up {
+  animation: sheet-up 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-fade-in {
+  animation: fade-in 0.18s ease-out forwards;
+}
+
+.animate-speaking {
+  animation: speaking-pulse 1.5s ease-in-out infinite;
+}
+
+.animate-eq-1 {
+  animation: eq-bounce 0.75s ease-in-out infinite;
+  transform-origin: bottom;
+}
+
+.animate-eq-2 {
+  animation: eq-bounce 0.55s ease-in-out 0.15s infinite;
+  transform-origin: bottom;
+}
+
+.animate-eq-3 {
+  animation: eq-bounce 0.85s ease-in-out 0.3s infinite;
+  transform-origin: bottom;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-sheet-up,
+  .animate-fade-in,
+  .animate-speaking,
+  .animate-eq-1,
+  .animate-eq-2,
+  .animate-eq-3 {
+    animation: none !important;
+  }
+}
+
+/* Foco por teclado */
+:focus-visible {
+  outline: 2px solid #2C647E;
+  outline-offset: 2px;
+}
+
+/* --------------------------------------------------------------------------
+   LIQUID GLASS — versão clara (padrão)
+   -------------------------------------------------------------------------- */
+.liquid-glass {
+  background: linear-gradient(
+    155deg,
+    rgba(255, 255, 255, 0.92) 0%,
+    rgba(255, 255, 255, 0.74) 100%
+  );
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  border: 1px solid rgba(162, 211, 220, 0.6);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 10px 28px rgba(19, 33, 51, 0.1);
+}
+
+.liquid-glass-btn {
+  background: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.92) 0%,
+    rgba(255, 255, 255, 0.72) 100%
+  );
+  backdrop-filter: blur(16px) saturate(150%);
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
+  border: 1px solid rgba(162, 211, 220, 0.6);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 4px 14px rgba(19, 33, 51, 0.08);
+  color: #132133;
+  transition: transform 0.15s ease, background 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.liquid-glass-btn:hover:not(:disabled) {
+  background: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 1) 0%,
+    rgba(226, 241, 244, 0.9) 100%
+  );
+  border-color: rgba(44, 100, 126, 0.55);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 1),
+    0 6px 18px rgba(19, 33, 51, 0.12);
+}
+
+.liquid-glass-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.liquid-glass-light {
+  background: linear-gradient(
+    165deg,
+    rgba(255, 255, 255, 0.98) 0%,
+    rgba(226, 241, 244, 0.9) 100%
+  );
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(162, 211, 220, 0.6);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 1),
+    0 8px 22px rgba(19, 33, 51, 0.1);
+  color: #132133;
+  transition: transform 0.15s ease, filter 0.15s ease;
+}
+
+.liquid-glass-light:hover:not(:disabled) {
+  filter: brightness(1.02);
+}
+
+.liquid-glass-light:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+/* Destaque: azul petróleo sólido com texto branco */
+.liquid-glass-accent {
+  background: #2C647E;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 4px 16px rgba(44, 100, 126, 0.28);
+  color: #FFFFFF;
+  transition: transform 0.15s ease, background 0.18s ease;
+}
+
+.liquid-glass-accent:hover:not(:disabled) {
+  background: #213D58;
+}
+
+.liquid-glass-accent:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+/* --------------------------------------------------------------------------
+   LIQUID GLASS — versão escura, só dentro de telas de mídia (reels, câmera...)
+   -------------------------------------------------------------------------- */
+:is([class~="bg-black"], [class*="bg-black/"], [class*="from-black"], [class*="via-black"]) .liquid-glass {
+  background: linear-gradient(
+    155deg,
+    rgba(255, 255, 255, 0.11) 0%,
+    rgba(255, 255, 255, 0.035) 55%,
+    rgba(19, 19, 23, 0.84) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 10px 28px rgba(0, 0, 0, 0.36);
+}
+
+:is([class~="bg-black"], [class*="bg-black/"], [class*="from-black"], [class*="via-black"]) .liquid-glass-btn {
+  background: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.13) 0%,
+    rgba(255, 255, 255, 0.05) 60%,
+    rgba(26, 26, 32, 0.85) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 4px 14px rgba(0, 0, 0, 0.28);
+  color: #FFFFFF;
+}
+
+:is([class~="bg-black"], [class*="bg-black/"], [class*="from-black"], [class*="via-black"]) .liquid-glass-btn:hover:not(:disabled) {
+  background: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.19) 0%,
+    rgba(255, 255, 255, 0.08) 65%,
+    rgba(35, 35, 43, 0.9) 100%
+  );
+  border-color: rgba(255, 255, 255, 0.28);
+}

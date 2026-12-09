@@ -1,17 +1,18 @@
 <!doctype html>
-<html lang="pt-BR" class="dark">
+<html lang="pt-BR" class="light" data-theme="light" style="color-scheme: light">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>SYNQ — Social, Takes, Chat e Cripto</title>
-    <meta name="description" content="Super-app em modo escuro com takes, momentos, câmera ao vivo, música nas notas, mensagens em tempo real e mercado cripto." />
-    <meta name="theme-color" content="#0B0B0D" />
+    <meta name="description" content="Super-app em tema claro com takes, momentos, câmera ao vivo, música nas notas, mensagens em tempo real, cinema Watch Party e mercado cripto." />
+    <meta name="color-scheme" content="light" />
+    <meta name="theme-color" content="#EDF6F7" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="SYNQ" />
     <meta property="og:title" content="SYNQ — Social, Takes, Chat e Cripto" />
-    <meta property="og:description" content="Super-app em modo escuro com takes, momentos, câmera ao vivo, música nas notas, mensagens em tempo real e mercado cripto." />
+    <meta property="og:description" content="Super-app em tema claro com takes, momentos, câmera ao vivo, música nas notas, mensagens em tempo real, cinema Watch Party e mercado cripto." />
     <meta property="og:type" content="website" />
     <meta property="og:image" content="/pwa-512x512.png" />
     <meta name="twitter:card" content="summary_large_image" />
@@ -24,8 +25,34 @@
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
       rel="stylesheet"
     />
+    <style>
+      html,
+      body {
+        background: #edf6f7;
+        color: #132133;
+      }
+    </style>
+    <script>
+      /* Força o tema claro antes da primeira pintura (evita flash escuro) */
+      (function () {
+        try {
+          var d = document.documentElement;
+          d.classList.remove('dark');
+          d.classList.add('light');
+          d.setAttribute('data-theme', 'light');
+          d.style.colorScheme = 'light';
+          for (var i = localStorage.length - 1; i >= 0; i--) {
+            var k = localStorage.key(i);
+            if (k && k.indexOf('synq_v4_') !== 0 && /theme|dark.?mode|color.?scheme/i.test(k)) {
+              localStorage.setItem(k, 'light');
+            }
+          }
+          localStorage.setItem('theme', 'light');
+        } catch (e) {}
+      })();
+    </script>
   </head>
-  <body class="bg-[#0B0B0D] text-[#F5F5F7] antialiased selection:bg-white/20 selection:text-white">
+  <body class="bg-[#EDF6F7] text-[#132133] antialiased selection:bg-[#2C647E]/25 selection:text-[#132133]">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
