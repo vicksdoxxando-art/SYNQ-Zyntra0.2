@@ -9,7 +9,7 @@ import {
   MessageCircle,
   Send,
   Share2,
-  Sparkles,
+  ShieldCheck,
 } from 'lucide-react';
 import { Sheet } from '@/components/Sheet';
 import {
@@ -455,7 +455,7 @@ export function ShareModal({
                       : 'Baixar foto com marca d’água'}
                   </div>
                   <div className="flex items-center gap-1 text-[11px] text-text-3">
-                    <Sparkles size={10} className="text-up" />
+                    <ShieldCheck size={11} strokeWidth={1.5} className="text-up" />
                     <span>Inclui selo SYNQ · {cleanHandle}</span>
                   </div>
                 </div>

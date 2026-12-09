@@ -5,7 +5,7 @@ import {
   Heart,
   MessageCircle,
   MoreHorizontal,
-  Music2,
+  Music,
   Share2,
   Trash2,
   Volume2,
@@ -265,7 +265,7 @@ export function PhotoPostModal({
               className="absolute bottom-3 left-4 right-4 flex items-center justify-between gap-2 rounded-xl bg-black/75 px-3 py-2 backdrop-blur-md hairline"
             >
               <span className="flex min-w-0 items-center gap-2 text-xs font-medium text-white">
-                <Music2 size={13} className="shrink-0 text-up" />
+                <Music size={13} strokeWidth={1.5} className="shrink-0 text-up" />
                 <span className="truncate">
                   ♪ {post.music.title} — {post.music.artist}
                 </span>

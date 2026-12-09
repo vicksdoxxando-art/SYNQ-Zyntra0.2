@@ -1,7 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowLeftRight,
+  Ban,
   Bell,
+  BellOff,
   Check,
   Copy,
   Download,
@@ -12,8 +14,12 @@ import {
   Link2,
   Lock,
   LogOut,
+  MonitorSmartphone,
+  Music,
   Pencil,
+  Phone,
   QrCode,
+  RefreshCw,
   Shield,
   ShieldAlert,
   ShieldCheck,
@@ -31,6 +37,8 @@ import {
   deleteOwnAccountAsync,
   disableUserPin,
   getAccessibleOfficialAccounts,
+  getAccounts,
+  getChats,
   getOriginalCallerAccount,
   getReturnOwnerId,
   isFounderUser,
@@ -39,17 +47,22 @@ import {
   setUserPin,
   setupRecoveryCodes,
   switchToOfficialAccount,
+  toggleBlockedUser,
+  toggleMutedUser,
   updateUserSettings,
   verifyUserPin,
   type AuthUser,
+  type ChatThread,
   type LoginActivityEntry,
   type Post,
   type UserSettings,
 } from '@/store';
+import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { Sheet } from '@/components/Sheet';
 import { Avatar } from '@/components/Avatar';
 import { VerifiedBadge } from '@/components/VerifiedBadge';
 import { PWAInstallButton } from '@/components/PWAInstallButton';
+import { AnimatedIcon } from '@/components/AnimatedIcon';
 import { buildSafeUserExport, evaluateSecurityScore } from '@/utils/security';
 import { timeAgo } from '@/utils/format';
 import {
@@ -66,6 +79,8 @@ interface SettingsSheetProps {
   open: boolean;
   onClose: () => void;
   user: AuthUser;
+  accounts?: AuthUser[];
+  chats?: ChatThread[];
   posts: Post[];
   loginActivity: LoginActivityEntry[];
   connectedCount: number;
@@ -82,6 +97,8 @@ interface SettingsSheetProps {
   onLogout: () => void;
   onOpenLegal?: () => void;
 }
+
+type PrivacyAudience = 'everyone' | 'followers' | 'nobody';
 
 function ToggleRow({
   label,
@@ -119,10 +136,81 @@ function ToggleRow({
   );
 }
 
+function AudienceSelector({
+  label,
+  description,
+  value,
+  onChange,
+}: {
+  label: string;
+  description?: string;
+  value: PrivacyAudience;
+  onChange: (next: PrivacyAudience) => void;
+}) {
+  return (
+    <div className="space-y-2 py-2.5">
+      <div>
+        <div className="text-xs font-medium text-white">{label}</div>
+        {description && <div className="text-[11px] leading-snug text-text-3">{description}</div>}
+      </div>
+      <div className="grid grid-cols-3 gap-1.5">
+        {(
+          [
+            { id: 'everyone', label: 'Todos' },
+            { id: 'followers', label: 'Seguidores' },
+            { id: 'nobody', label: 'Ninguém' },
+          ] as const
+        ).map((opt) => (
+          <button
+            key={opt.id}
+            type="button"
+            onClick={() => onChange(opt.id)}
+            className={`rounded-xl py-1.5 text-[11px] font-semibold transition ${
+              value === opt.id
+                ? 'bg-white text-[#132133]'
+                : 'liquid-glass-btn text-[#526B7E] hover:text-white'
+            }`}
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function summarizeDeviceLabel(): string {
+  if (typeof navigator === 'undefined') return 'Navegador Web';
+  const ua = navigator.userAgent || '';
+  const os = /Android/i.test(ua)
+    ? 'Android'
+    : /iPhone|iPad|iPod/i.test(ua)
+      ? 'iOS'
+      : /Windows/i.test(ua)
+        ? 'Windows'
+        : /Mac OS/i.test(ua)
+          ? 'macOS'
+          : /Linux/i.test(ua)
+            ? 'Linux'
+            : 'Dispositivo';
+  const browser = /Edg\//i.test(ua)
+    ? 'Edge'
+    : /Chrome\//i.test(ua)
+      ? 'Chrome'
+      : /Firefox\//i.test(ua)
+        ? 'Firefox'
+        : /Safari\//i.test(ua)
+          ? 'Safari'
+          : 'WebView';
+  return `${os} · ${browser}`;
+}
+
 export function SettingsSheet({
   open,
   onClose,
   user,
+  accounts,
+  chats,
   posts,
   loginActivity,
   connectedCount,
@@ -139,12 +227,12 @@ export function SettingsSheet({
   onLogout,
   onOpenLegal,
 }: SettingsSheetProps) {
-  const [tab, setTab] = useState<'basic' | 'advanced'>('basic');
+  const [tab, setTab] = useState<'basic' | 'defense' | 'advanced'>('basic');
   const [devicePerm, setDevicePerm] = useState<DevicePermissionState>(() =>
     getDeviceNotificationPermission()
   );
 
-  // PIN states
+  // PIN states (supports 4 digits + optional 4-6 legacy)
   const [pinDraft, setPinDraft] = useState('');
   const [currentPinDraft, setCurrentPinDraft] = useState('');
   const [pinMsg, setPinMsg] = useState('');
@@ -158,6 +246,17 @@ export function SettingsSheet({
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
   const [copiedCodes, setCopiedCodes] = useState(false);
 
+  // Session manager states (Supabase)
+  const [sessionInfo, setSessionInfo] = useState<{
+    email: string;
+    provider: string;
+    lastSignInAt?: string;
+    active: boolean;
+  } | null>(null);
+  const [revokingOthers, setRevokingOthers] = useState(false);
+  const [sessionMsg, setSessionMsg] = useState('');
+  const [sessionError, setSessionError] = useState('');
+
   // Muted keywords input
   const [keywordDraft, setKeywordDraft] = useState('');
 
@@ -168,7 +267,10 @@ export function SettingsSheet({
   const [deleteBusy, setDeleteBusy] = useState(false);
 
   const settings: UserSettings = { ...DEFAULT_USER_SETTINGS, ...(user.settings ?? {}) };
-  const hasPin = Boolean(user.security?.pinHash && settings.appLockEnabled);
+  const hasPinHash = Boolean(user.security?.pinHash);
+  const hasPinActive = Boolean(
+    hasPinHash && (settings.appLockEnabled || settings.protectChatCryptoWithPin)
+  );
   const hasPasscode = Boolean(user.security?.passcodeHash);
   const remainingRecoveryCount = user.security?.recoveryCodesHashes?.length ?? 0;
 
@@ -181,16 +283,92 @@ export function SettingsSheet({
 
   const securityEval = evaluateSecurityScore(user);
 
+  const allAccounts = accounts ?? getAccounts();
+  const allChats = chats ?? getChats();
+
+  const blockedIds = Array.from(
+    new Set([
+      ...(settings.blockedUserIds ?? []),
+      ...allChats
+        .filter((c) => c.blocked && !c.isGroup && !c.isOfficial)
+        .map((c) => c.peerId),
+    ])
+  ).filter((id) => id && id !== user.id);
+
+  const mutedIds = Array.from(
+    new Set([
+      ...(settings.mutedUserIds ?? []),
+      ...allChats
+        .filter((c) => c.muted && !c.isGroup && !c.isOfficial)
+        .map((c) => c.peerId),
+    ])
+  ).filter((id) => id && id !== user.id);
+
+  useEffect(() => {
+    if (!open) return;
+    setSessionMsg('');
+    setSessionError('');
+    if (!supabase || !isSupabaseConfigured) {
+      setSessionInfo({
+        email: user.email || user.handle,
+        provider: 'Sessão Local',
+        active: true,
+      });
+      return;
+    }
+    let cancelled = false;
+    void supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        if (cancelled) return;
+        const sess = data.session;
+        if (sess?.user) {
+          const provider = String(
+            sess.user.app_metadata?.provider ||
+              sess.user.identities?.[0]?.provider ||
+              'email'
+          ).toUpperCase();
+          setSessionInfo({
+            email: sess.user.email || user.email || user.handle,
+            provider,
+            lastSignInAt: sess.user.last_sign_in_at,
+            active: true,
+          });
+        } else {
+          setSessionInfo({
+            email: user.email || user.handle,
+            provider: 'Local / Offline',
+            active: false,
+          });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSessionInfo({
+            email: user.email || user.handle,
+            provider: 'Local',
+            active: false,
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, user.id, user.email, user.handle]);
+
   const patchSetting = <K extends keyof UserSettings>(key: K, value: UserSettings[K]) => {
     updateUserSettings(user.id, { [key]: value });
     onSettingsUpdated();
   };
 
-  const handleSavePin = async (e: React.FormEvent) => {
+  const handleSavePin = async (
+    e: React.FormEvent,
+    defaultScope?: 'chat_crypto' | 'app_lock'
+  ) => {
     e.preventDefault();
     setPinError('');
     setPinMsg('');
-    if (hasPin) {
+    if (hasPinHash) {
       const check = await verifyUserPin(user.id, currentPinDraft);
       if (!check.ok) {
         setPinError(
@@ -201,21 +379,37 @@ export function SettingsSheet({
         return;
       }
     }
-    if (!/^\d{4,6}$/.test(pinDraft.trim())) {
-      setPinError('Digite um PIN numérico de 4 a 6 dígitos.');
+    if (!/^\d{4}$/.test(pinDraft.trim())) {
+      setPinError('Digite um PIN numérico exato de 4 dígitos.');
       return;
     }
-    await setUserPin(user.id, pinDraft);
+    const enableAppLock =
+      defaultScope === 'app_lock'
+        ? true
+        : defaultScope === 'chat_crypto'
+          ? settings.appLockEnabled
+          : true;
+    const protectChatCrypto =
+      defaultScope === 'chat_crypto'
+        ? true
+        : defaultScope === 'app_lock'
+          ? settings.protectChatCryptoWithPin
+          : true;
+
+    await setUserPin(user.id, pinDraft, {
+      enableAppLock,
+      protectChatCrypto,
+    });
     setPinDraft('');
     setCurrentPinDraft('');
-    setPinMsg('PIN de bloqueio salvo com SHA-256.');
+    setPinMsg('PIN de 4 dígitos salvo com hash SHA-256 (Web Crypto).');
     onSettingsUpdated();
   };
 
   const handleDisablePin = async () => {
     setPinError('');
     setPinMsg('');
-    if (hasPin) {
+    if (hasPinHash) {
       const check = await verifyUserPin(user.id, currentPinDraft);
       if (!check.ok) {
         setPinError(
@@ -231,6 +425,29 @@ export function SettingsSheet({
     setCurrentPinDraft('');
     setPinMsg('Bloqueio por PIN desativado.');
     onSettingsUpdated();
+  };
+
+  const handleRevokeOtherSessions = async () => {
+    if (revokingOthers) return;
+    setSessionMsg('');
+    setSessionError('');
+    if (!supabase || !isSupabaseConfigured) {
+      setSessionError('Sessões em nuvem indisponíveis no modo offline.');
+      return;
+    }
+    setRevokingOthers(true);
+    try {
+      const { error } = await supabase.auth.signOut({ scope: 'others' });
+      if (error) {
+        setSessionError(error.message || 'Não foi possível encerrar outras sessões.');
+      } else {
+        setSessionMsg('Todas as outras sessões conectadas foram encerradas com segurança.');
+      }
+    } catch {
+      setSessionError('Erro de conexão ao encerrar outras sessões.');
+    } finally {
+      setRevokingOthers(false);
+    }
   };
 
   const handleSavePasscode = async (e: React.FormEvent) => {
@@ -284,7 +501,7 @@ export function SettingsSheet({
   const handleDeleteOwnAccount = async () => {
     if (deleteBusy) return;
     setDeleteError('');
-    if (hasPin) {
+    if (hasPinHash) {
       const check = await verifyUserPin(user.id, deletePinCheck);
       if (!check.ok) {
         setDeleteError(
@@ -320,38 +537,86 @@ export function SettingsSheet({
         setPinError('');
         setPinMsg('');
         setPasscodeMsg('');
+        setSessionMsg('');
+        setSessionError('');
         onClose();
       }}
-      title="Configurações & Segurança"
+      title="Configurações & Defesa"
       maxHeight="90dvh"
     >
       <div className="space-y-4 p-4 pb-10">
-        {/* Main Mode Switcher: Básicos vs Avançados */}
-        <div className="grid grid-cols-2 gap-1 rounded-xl bg-surface-2 p-1 hairline">
+        {/* Main Mode Switcher: Geral | Privacidade & Defesa | Avançados */}
+        <div className="grid grid-cols-3 gap-1 rounded-xl bg-surface-2 p-1 hairline">
           <button
             type="button"
             onClick={() => setTab('basic')}
-            className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition ${
-              tab === 'basic' ? 'bg-white text-black' : 'text-text-2 hover:text-white'
+            className={`flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[11px] font-semibold transition ${
+              tab === 'basic' ? 'bg-white text-[#132133]' : 'text-[#526B7E] hover:text-white'
             }`}
           >
-            <Sliders size={13} />
-            Básicos
+            <AnimatedIcon
+              icon={Sliders}
+              size={13}
+              className={tab === 'basic' ? 'text-[#132133]' : 'text-[#526B7E]'}
+            />
+            Geral
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('defense')}
+            className={`flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[11px] font-semibold transition ${
+              tab === 'defense' ? 'bg-white text-[#132133]' : 'text-[#526B7E] hover:text-white'
+            }`}
+          >
+            <AnimatedIcon
+              icon={Shield}
+              size={13}
+              className={tab === 'defense' ? 'text-[#2C647E]' : 'text-[#526B7E]'}
+            />
+            Defesa
           </button>
           <button
             type="button"
             onClick={() => setTab('advanced')}
-            className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition ${
-              tab === 'advanced' ? 'bg-white text-black' : 'text-text-2 hover:text-white'
+            className={`flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[11px] font-semibold transition ${
+              tab === 'advanced' ? 'bg-white text-[#132133]' : 'text-[#526B7E] hover:text-white'
             }`}
           >
-            <ShieldCheck size={13} />
-            Avançados ({securityEval.score}%)
+            <AnimatedIcon
+              icon={ShieldCheck}
+              size={13}
+              className={tab === 'advanced' ? 'text-[#132133]' : 'text-[#526B7E]'}
+            />
+            Conta ({securityEval.score}%)
           </button>
         </div>
 
         {tab === 'basic' ? (
           <div className="space-y-4">
+            {/* Prominent Shortcut Card: Privacidade, Segurança e Defesa */}
+            <button
+              type="button"
+              onClick={() => setTab('defense')}
+              className="liquid-glass-accent flex w-full items-center justify-between gap-3 rounded-2xl px-4 py-3.5 text-left transition active:scale-[0.99]"
+            >
+              <div className="flex min-w-0 items-center gap-3">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/15 text-[#FFFFFF]">
+                  <AnimatedIcon icon={ShieldCheck} size={18} className="text-[#FFFFFF]" />
+                </span>
+                <div className="min-w-0">
+                  <div className="truncate text-xs font-bold text-[#FFFFFF]">
+                    Privacidade, Segurança e Defesa
+                  </div>
+                  <div className="truncate text-[11px] text-white/80">
+                    PIN Chat/Cripto · Status · Sessões · Anti-Phishing · Bloqueios
+                  </div>
+                </div>
+              </div>
+              <span className="shrink-0 rounded-full bg-white/20 px-2.5 py-1 text-[10px] font-bold text-[#FFFFFF]">
+                Abrir
+              </span>
+            </button>
+
             {/* Quick Account Actions */}
             <div className="divide-y divide-white/[0.06] overflow-hidden rounded-2xl bg-surface-2 hairline">
               {canModerate && (
@@ -364,7 +629,7 @@ export function SettingsSheet({
                   className="flex w-full items-center justify-between px-4 py-3.5 text-left text-sm font-semibold text-white hover:bg-white/5"
                 >
                   <span className="flex items-center gap-2.5">
-                    <Shield size={16} className="text-up" />
+                    <AnimatedIcon icon={Shield} size={16} className="text-up" />
                     {isFounder ? 'Painel do Fundador & Moderação' : 'Painel de Moderação'}
                   </span>
                   <span className="text-xs text-up">{isFounder ? 'Fundador' : 'Moderador'}</span>
@@ -381,7 +646,7 @@ export function SettingsSheet({
                   className="flex w-full items-center justify-between px-4 py-3.5 text-left text-sm font-semibold text-up hover:bg-white/5"
                 >
                   <span className="flex items-center gap-2.5">
-                    <ArrowLeftRight size={16} />
+                    <AnimatedIcon icon={ArrowLeftRight} size={16} />
                     Voltar para {returnOwner?.handle || 'Conta Pessoal'}
                   </span>
                 </button>
@@ -397,7 +662,7 @@ export function SettingsSheet({
                   className="flex w-full items-center justify-between px-4 py-3.5 text-left text-sm font-medium text-white hover:bg-white/5"
                 >
                   <span className="flex items-center gap-2.5">
-                    <ArrowLeftRight size={16} className="text-up" />
+                    <AnimatedIcon icon={ArrowLeftRight} size={16} className="text-up" />
                     Trocar de Perfil / Contas
                   </span>
                   <span className="text-xs text-text-3">{user.handle}</span>
@@ -412,7 +677,7 @@ export function SettingsSheet({
                 }}
                 className="flex w-full items-center gap-2.5 px-4 py-3.5 text-left text-sm font-medium text-white hover:bg-white/5"
               >
-                <Pencil size={16} className="text-text-2" />
+                <AnimatedIcon icon={Pencil} size={16} className="text-[#526B7E]" />
                 Editar Perfil
               </button>
 
@@ -425,7 +690,7 @@ export function SettingsSheet({
                 className="flex w-full items-center justify-between px-4 py-3.5 text-left text-sm font-medium text-white hover:bg-white/5"
               >
                 <span className="flex items-center gap-2.5">
-                  <Link2 size={16} className="text-up" />
+                  <AnimatedIcon icon={Link2} size={16} className="text-up" />
                   Conexões (Spotify, Games)
                 </span>
                 <span className="text-xs text-text-3">{connectedCount} conectadas</span>
@@ -440,7 +705,7 @@ export function SettingsSheet({
                 className="flex w-full items-center justify-between px-4 py-3.5 text-left text-sm font-medium text-white hover:bg-white/5"
               >
                 <span className="flex items-center gap-2.5">
-                  <QrCode size={16} className="text-text-2" />
+                  <AnimatedIcon icon={QrCode} size={16} className="text-[#526B7E]" />
                   Compartilhar Perfil &amp; QR Code
                 </span>
                 <span className="text-xs text-text-3">{user.handle}</span>
@@ -449,7 +714,7 @@ export function SettingsSheet({
               <PWAInstallButton />
             </div>
 
-            {/* Official SYNQ Accounts Switcher (Founder or Explicitly Permitted Users Only) */}
+            {/* Official SYNQ Accounts Switcher */}
             {accessibleOfficials.length > 0 && (
               <div className="space-y-2.5 rounded-2xl bg-surface-2 p-4 hairline">
                 <div className="flex items-center justify-between">
@@ -508,7 +773,7 @@ export function SettingsSheet({
               </div>
             )}
 
-            {/* Quick Privacy Toggle in Basic Tab */}
+            {/* Quick Privacy Toggle */}
             <div className="rounded-2xl bg-surface-2 px-4 py-2 hairline">
               <ToggleRow
                 label="Perfil Privado"
@@ -521,7 +786,7 @@ export function SettingsSheet({
             {/* Basic Preferences: Notifications */}
             <div className="rounded-2xl bg-surface-2 px-4 py-3 hairline">
               <div className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-white">
-                <Bell size={13} className="text-up" />
+                <AnimatedIcon icon={Bell} variant="ring" size={13} className="text-up" />
                 Notificações
               </div>
               <div className="divide-y divide-white/[0.06]">
@@ -599,7 +864,7 @@ export function SettingsSheet({
             {/* Basic Preferences: Media & Playback */}
             <div className="rounded-2xl bg-surface-2 px-4 py-3 hairline">
               <div className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-white">
-                <Volume2 size={13} className="text-up" />
+                <AnimatedIcon icon={Volume2} size={13} className="text-up" />
                 Mídia &amp; Reprodução
               </div>
               <div className="divide-y divide-white/[0.06]">
@@ -646,7 +911,7 @@ export function SettingsSheet({
                   className="flex w-full items-center justify-between gap-2.5 px-4 py-3.5 text-left text-sm font-medium text-white hover:bg-white/5"
                 >
                   <span className="flex items-center gap-2.5">
-                    <ShieldCheck size={16} className="text-up" />
+                    <AnimatedIcon icon={ShieldCheck} size={16} className="text-up" />
                     Privacidade, Termos &amp; Cookies
                   </span>
                   <span className="text-[10px] font-semibold text-text-3">GESTOR OF · M2 DIGITAN</span>
@@ -667,7 +932,7 @@ export function SettingsSheet({
                 }}
                 className="flex w-full items-center gap-2.5 px-4 py-3.5 text-left text-sm font-medium text-white hover:bg-white/5"
               >
-                <Flag size={16} className="text-text-2" />
+                <AnimatedIcon icon={Flag} size={16} className="text-[#526B7E]" />
                 Denunciar Problema
               </button>
 
@@ -679,9 +944,312 @@ export function SettingsSheet({
                 }}
                 className="flex w-full items-center gap-2.5 px-4 py-3.5 text-left text-sm font-medium text-down hover:bg-white/5"
               >
-                <LogOut size={16} />
+                <AnimatedIcon icon={LogOut} size={16} />
                 Sair da Conta
               </button>
+            </div>
+          </div>
+        ) : tab === 'defense' ? (
+          <div className="space-y-4">
+            {/* 1. PRIVACIDADE GRANULAR (Telegram / VK) */}
+            <div className="space-y-1 rounded-2xl bg-surface-2 px-4 py-3.5 hairline">
+              <div className="mb-1 flex items-center justify-between">
+                <span className="flex items-center gap-1.5 text-xs font-bold text-white">
+                  <AnimatedIcon icon={UserCheck} size={14} className="text-[#2C647E]" />
+                  Privacidade Granular
+                </span>
+                <span className="text-[10px] font-medium text-[#526B7E]">Telegram · VK</span>
+              </div>
+
+              <div className="divide-y divide-white/[0.06]">
+                <AudienceSelector
+                  label="Quem vê meu status online / visto por último"
+                  description="Controla exibição ao vivo no Chat e perfil"
+                  value={settings.onlineStatusVisibility}
+                  onChange={(val) => {
+                    updateUserSettings(user.id, {
+                      onlineStatusVisibility: val,
+                      showActivityStatus: val !== 'nobody',
+                    });
+                    onSettingsUpdated();
+                  }}
+                />
+
+                <AudienceSelector
+                  label="Quem pode me enviar DMs ou iniciar ligações"
+                  description="Aplica bloqueio preventivo em novas conversas e chamadas"
+                  value={settings.allowDmsFrom}
+                  onChange={(val) => patchSetting('allowDmsFrom', val)}
+                />
+
+                <AudienceSelector
+                  label="Quem vê meu widget musical no perfil"
+                  description="Controla música da bio e Spotify ao vivo para visitantes"
+                  value={settings.musicVisibility}
+                  onChange={(val) => patchSetting('musicVisibility', val)}
+                />
+
+                <ToggleRow
+                  label="Remover metadados (EXIF / GPS) automaticamente"
+                  description="Redesenha fotos no envio do Feed e Chat para apagar localização e modelo do celular"
+                  checked={settings.stripExifOnUpload}
+                  onChange={(v) => patchSetting('stripExifOnUpload', v)}
+                />
+              </div>
+            </div>
+
+            {/* 2. SEGURANÇA DA CONTA (Signal / Proton) */}
+            <div className="space-y-3 rounded-2xl bg-surface-2 p-4 hairline">
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-1.5 text-xs font-bold text-white">
+                  <AnimatedIcon icon={Lock} size={14} className="text-[#2C647E]" />
+                  Segurança da Conta &amp; PIN
+                </span>
+                <span className={`text-[11px] font-semibold ${hasPinActive ? 'text-up' : 'text-text-3'}`}>
+                  {hasPinActive ? 'PIN 4 dígitos ativo' : 'Desativado'}
+                </span>
+              </div>
+
+              <form onSubmit={(e) => void handleSavePin(e, 'chat_crypto')} className="space-y-2">
+                {hasPinHash && (
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={currentPinDraft}
+                    onChange={(e) => setCurrentPinDraft(e.target.value)}
+                    placeholder="PIN atual (para alterar ou desativar)"
+                    className="w-full rounded-xl bg-surface-3 px-3 py-2 text-xs text-white outline-none placeholder:text-text-3"
+                  />
+                )}
+                <div className="flex gap-2">
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={4}
+                    value={pinDraft}
+                    onChange={(e) => setPinDraft(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                    placeholder={hasPinHash ? 'Novo PIN (4 dígitos)' : 'Criar PIN de 4 dígitos'}
+                    className="flex-1 rounded-xl bg-surface-3 px-3 py-2 text-xs tracking-widest text-white outline-none placeholder:tracking-normal placeholder:text-text-3"
+                  />
+                  <button
+                    type="submit"
+                    className="liquid-glass-accent shrink-0 rounded-xl px-3.5 py-2 text-xs font-semibold text-[#FFFFFF]"
+                  >
+                    {hasPinHash ? 'Alterar PIN' : 'Ativar PIN'}
+                  </button>
+                </div>
+              </form>
+
+              {hasPinHash && (
+                <div className="divide-y divide-white/[0.06] pt-1">
+                  <ToggleRow
+                    label="Proteger abas Chat e Cripto com PIN"
+                    description="Exige o PIN de 4 dígitos ao abrir mensagens ou carteira cripto"
+                    checked={settings.protectChatCryptoWithPin}
+                    onChange={(v) => patchSetting('protectChatCryptoWithPin', v)}
+                  />
+                  <ToggleRow
+                    label="Bloqueio completo ao abrir o SYNQ"
+                    description="Solicita o PIN antes de exibir qualquer tela do app"
+                    checked={settings.appLockEnabled}
+                    onChange={(v) => patchSetting('appLockEnabled', v)}
+                  />
+                </div>
+              )}
+
+              {hasPinHash && (
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onLockNow();
+                    }}
+                    className="liquid-glass-btn flex-1 rounded-xl py-2 text-xs font-semibold text-[#FFFFFF]"
+                  >
+                    Bloquear App Agora
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDisablePin()}
+                    className="rounded-xl bg-down/15 px-3 py-2 text-xs font-semibold text-down hover:bg-down/25"
+                  >
+                    Desativar PIN
+                  </button>
+                </div>
+              )}
+
+              {pinError && <p className="text-[11px] text-down">{pinError}</p>}
+              {pinMsg && <p className="text-[11px] text-up">{pinMsg}</p>}
+
+              {/* Gerenciador de Sessões */}
+              <div className="space-y-2.5 border-t border-white/[0.06] pt-3">
+                <div className="flex items-center justify-between">
+                  <span className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                    <AnimatedIcon icon={MonitorSmartphone} size={14} className="text-[#2C647E]" />
+                    Gerenciador de Sessões
+                  </span>
+                  <span className="rounded-full bg-up/15 px-2 py-0.5 text-[10px] font-semibold text-up">
+                    Sessão Atual Ativa
+                  </span>
+                </div>
+
+                <div className="rounded-xl bg-[#0B0B0D] p-3 text-[11px] hairline">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate font-semibold text-white">
+                      {summarizeDeviceLabel()}
+                    </span>
+                    <span className="shrink-0 text-[10px] text-up">
+                      {sessionInfo?.provider || 'AUTENTICADO'}
+                    </span>
+                  </div>
+                  <div className="mt-1 truncate text-text-3">
+                    Conta: {sessionInfo?.email || user.email || user.handle}
+                  </div>
+                  {sessionInfo?.lastSignInAt && (
+                    <div className="mt-0.5 text-[10px] text-text-3">
+                      Último acesso: {new Date(sessionInfo.lastSignInAt).toLocaleString('pt-BR')}
+                    </div>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={revokingOthers}
+                  onClick={() => void handleRevokeOtherSessions()}
+                  className="liquid-glass-btn flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold text-[#FFFFFF] disabled:opacity-50"
+                >
+                  <AnimatedIcon
+                    icon={RefreshCw}
+                    variant="spin"
+                    size={13}
+                    className={revokingOthers ? 'animate-spin text-[#FFFFFF]' : 'text-[#FFFFFF]'}
+                  />
+                  {revokingOthers ? 'Encerrando outras sessões…' : 'Encerrar outras sessões'}
+                </button>
+
+                {sessionMsg && <p className="text-[11px] text-up">{sessionMsg}</p>}
+                {sessionError && <p className="text-[11px] text-down">{sessionError}</p>}
+              </div>
+            </div>
+
+            {/* 3. DEFESA ATIVA E PROTEÇÃO DO USUÁRIO */}
+            <div className="space-y-3 rounded-2xl bg-surface-2 p-4 hairline">
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-1.5 text-xs font-bold text-white">
+                  <AnimatedIcon icon={ShieldAlert} size={14} className="text-[#2C647E]" />
+                  Defesa Ativa &amp; Contas Bloqueadas
+                </span>
+                <span className="text-[10px] font-medium text-up">Escudo Ativo</span>
+              </div>
+
+              <div className="divide-y divide-white/[0.06]">
+                <ToggleRow
+                  label="Escudo Anti-Phishing e Links Externos"
+                  description="Detecta links encurtados ou suspeitos no Chat e exige confirmação antes de abrir"
+                  checked={settings.confirmExternalLinks}
+                  onChange={(v) => patchSetting('confirmExternalLinks', v)}
+                />
+              </div>
+
+              {/* Usuários Bloqueados */}
+              <div className="space-y-2 border-t border-white/[0.06] pt-2.5">
+                <div className="flex items-center justify-between text-xs font-medium text-white">
+                  <span className="flex items-center gap-1.5">
+                    <AnimatedIcon icon={Ban} size={13} className="text-down" />
+                    Usuários Bloqueados ({blockedIds.length})
+                  </span>
+                </div>
+                {blockedIds.length === 0 ? (
+                  <p className="text-[11px] text-text-3">Nenhum usuário bloqueado no momento.</p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {blockedIds.map((uid) => {
+                      const acct = allAccounts.find((a) => a.id === uid);
+                      const chat = allChats.find((c) => c.peerId === uid);
+                      const label = acct?.name || chat?.peerName || 'Usuário';
+                      const handle = acct?.handle || chat?.peerHandle || uid;
+                      return (
+                        <div
+                          key={uid}
+                          className="flex items-center justify-between gap-2 rounded-xl bg-[#0B0B0D] px-3 py-2 hairline"
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <Avatar name={label} src={acct?.avatar || chat?.peerAvatar} size={28} />
+                            <div className="min-w-0">
+                              <div className="truncate text-xs font-semibold text-white">{label}</div>
+                              <div className="truncate text-[10px] text-text-3">{handle}</div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              toggleBlockedUser(user.id, uid);
+                              onSettingsUpdated();
+                            }}
+                            className="liquid-glass-btn shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-[#FFFFFF]"
+                          >
+                            Desbloquear
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Usuários Silenciados */}
+              <div className="space-y-2 border-t border-white/[0.06] pt-2.5">
+                <div className="flex items-center justify-between text-xs font-medium text-white">
+                  <span className="flex items-center gap-1.5">
+                    <AnimatedIcon icon={BellOff} size={13} className="text-[#526B7E]" />
+                    Conversas &amp; Usuários Silenciados ({mutedIds.length})
+                  </span>
+                </div>
+                {mutedIds.length === 0 ? (
+                  <p className="text-[11px] text-text-3">Nenhum contato silenciado no momento.</p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {mutedIds.map((uid) => {
+                      const acct = allAccounts.find((a) => a.id === uid);
+                      const chat = allChats.find((c) => c.peerId === uid);
+                      const label = acct?.name || chat?.peerName || 'Usuário';
+                      const handle = acct?.handle || chat?.peerHandle || uid;
+                      return (
+                        <div
+                          key={uid}
+                          className="flex items-center justify-between gap-2 rounded-xl bg-[#0B0B0D] px-3 py-2 hairline"
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <Avatar name={label} src={acct?.avatar || chat?.peerAvatar} size={28} />
+                            <div className="min-w-0">
+                              <div className="truncate text-xs font-semibold text-white">{label}</div>
+                              <div className="truncate text-[10px] text-text-3">{handle}</div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              toggleMutedUser(user.id, uid);
+                              onSettingsUpdated();
+                            }}
+                            className="liquid-glass-btn shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-[#FFFFFF]"
+                          >
+                            Reativar som
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Note highlighting Music & Call defense compatibility */}
+              <div className="flex items-center gap-2 rounded-xl bg-[#0B0B0D] px-3 py-2 text-[11px] text-text-3 hairline">
+                <AnimatedIcon icon={Phone} size={12} className="text-[#2C647E]" />
+                <span>Ligações e widget musical respeitam automaticamente suas regras acima.</span>
+              </div>
             </div>
           </div>
         ) : (
@@ -690,7 +1258,7 @@ export function SettingsSheet({
             <div className="space-y-3 rounded-2xl bg-surface-2 p-4 hairline">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <ShieldCheck size={16} className="text-up" />
+                  <AnimatedIcon icon={ShieldCheck} size={16} className="text-up" />
                   <span className="text-xs font-bold text-white">Nível de Segurança</span>
                 </div>
                 <span
@@ -723,6 +1291,7 @@ export function SettingsSheet({
                   >
                     <Check
                       size={12}
+                      strokeWidth={1.5}
                       className={c.passed ? 'shrink-0 text-up' : 'shrink-0 text-text-3/40'}
                     />
                     <span className="truncate">{c.label}</span>
@@ -735,16 +1304,16 @@ export function SettingsSheet({
             <div className="space-y-3 rounded-2xl bg-surface-2 p-4 hairline">
               <div className="flex items-center justify-between">
                 <span className="flex items-center gap-1.5 text-xs font-semibold text-white">
-                  <Lock size={14} className="text-up" />
-                  Bloqueio do App por PIN (SHA-256)
+                  <AnimatedIcon icon={Lock} size={14} className="text-up" />
+                  Bloqueio por PIN (SHA-256)
                 </span>
-                <span className={`text-[11px] font-medium ${hasPin ? 'text-up' : 'text-text-3'}`}>
-                  {hasPin ? 'Ativo' : 'Desativado'}
+                <span className={`text-[11px] font-medium ${hasPinActive ? 'text-up' : 'text-text-3'}`}>
+                  {hasPinActive ? 'Ativo' : 'Desativado'}
                 </span>
               </div>
 
-              <form onSubmit={handleSavePin} className="space-y-2">
-                {hasPin && (
+              <form onSubmit={(e) => void handleSavePin(e, 'app_lock')} className="space-y-2">
+                {hasPinHash && (
                   <input
                     type="password"
                     inputMode="numeric"
@@ -759,22 +1328,22 @@ export function SettingsSheet({
                   <input
                     type="password"
                     inputMode="numeric"
-                    maxLength={6}
+                    maxLength={4}
                     value={pinDraft}
-                    onChange={(e) => setPinDraft(e.target.value)}
-                    placeholder={hasPin ? 'Novo PIN (4–6 dígitos)' : 'Definir PIN (4–6 dígitos)'}
+                    onChange={(e) => setPinDraft(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                    placeholder={hasPinHash ? 'Novo PIN (4 dígitos)' : 'Definir PIN (4 dígitos)'}
                     className="flex-1 rounded-xl bg-surface-3 px-3 py-2 text-xs text-white outline-none placeholder:text-text-3"
                   />
                   <button
                     type="submit"
                     className="rounded-xl bg-white px-3.5 py-2 text-xs font-semibold text-black shrink-0"
                   >
-                    {hasPin ? 'Alterar PIN' : 'Ativar PIN'}
+                    {hasPinHash ? 'Alterar PIN' : 'Ativar PIN'}
                   </button>
                 </div>
               </form>
 
-              {hasPin && (
+              {hasPinHash && (
                 <div className="space-y-2 pt-1">
                   <div className="flex items-center justify-between text-[11px] text-text-2">
                     <span>Bloqueio automático</span>
@@ -815,7 +1384,7 @@ export function SettingsSheet({
                     </button>
                     <button
                       type="button"
-                      onClick={handleDisablePin}
+                      onClick={() => void handleDisablePin()}
                       className="rounded-xl bg-down/15 px-3 py-2 text-xs font-semibold text-down hover:bg-down/25"
                     >
                       Desativar
@@ -832,7 +1401,7 @@ export function SettingsSheet({
             <div className="space-y-3 rounded-2xl bg-surface-2 p-4 hairline">
               <div className="flex items-center justify-between">
                 <span className="flex items-center gap-1.5 text-xs font-semibold text-white">
-                  <KeyRound size={14} className="text-up" />
+                  <AnimatedIcon icon={KeyRound} size={14} className="text-up" />
                   Senha de Login &amp; 2FA
                 </span>
                 <span
@@ -901,7 +1470,7 @@ export function SettingsSheet({
                         }}
                         className="flex items-center gap-1 text-white hover:text-up"
                       >
-                        {copiedCodes ? <Check size={12} /> : <Copy size={12} />}
+                        {copiedCodes ? <Check size={12} strokeWidth={1.5} /> : <Copy size={12} strokeWidth={1.5} />}
                         {copiedCodes ? 'Copiado' : 'Copiar'}
                       </button>
                     </div>
@@ -917,72 +1486,11 @@ export function SettingsSheet({
               </div>
             </div>
 
-            {/* Advanced Privacy Controls */}
-            <div className="space-y-2 rounded-2xl bg-surface-2 px-4 py-3 hairline">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
-                <UserCheck size={13} className="text-up" />
-                Privacidade &amp; Controle Social
-              </div>
-              <div className="divide-y divide-white/[0.06]">
-                <ToggleRow
-                  label="Conta Privada"
-                  description="Apenas seguidores veem suas publicações no Explore e perfil"
-                  checked={settings.privateAccount}
-                  onChange={(v) => patchSetting('privateAccount', v)}
-                />
-                <ToggleRow
-                  label="Mostrar atividade ao vivo"
-                  description="Exibir Spotify e jogos atuais no Chat e Perfil"
-                  checked={settings.showActivityStatus}
-                  onChange={(v) => patchSetting('showActivityStatus', v)}
-                />
-                <ToggleRow
-                  label="Confirmação de leitura"
-                  checked={settings.readReceipts}
-                  onChange={(v) => patchSetting('readReceipts', v)}
-                />
-                <ToggleRow
-                  label="Confirmar links externos"
-                  description="Exibir aviso de domínio antes de abrir links da bio"
-                  checked={settings.confirmExternalLinks}
-                  onChange={(v) => patchSetting('confirmExternalLinks', v)}
-                />
-              </div>
-
-              <div className="pt-2 hairline-t">
-                <div className="mb-1.5 text-xs font-medium text-white">
-                  Quem pode enviar mensagens (DMs)
-                </div>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {(
-                    [
-                      { id: 'everyone', label: 'Todos' },
-                      { id: 'followers', label: 'Seguidores' },
-                      { id: 'nobody', label: 'Ninguém' },
-                    ] as const
-                  ).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => patchSetting('allowDmsFrom', opt.id)}
-                      className={`rounded-xl py-1.5 text-xs font-semibold transition ${
-                        settings.allowDmsFrom === opt.id
-                          ? 'bg-white text-black'
-                          : 'bg-surface-3 text-text-2 hover:text-white'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-
             {/* Anti-OSINT & Content Filtering */}
             <div className="space-y-3 rounded-2xl bg-surface-2 px-4 py-3 hairline">
               <div className="flex items-center justify-between">
                 <span className="flex items-center gap-1.5 text-xs font-semibold text-white">
-                  <EyeOff size={13} className="text-up" />
+                  <AnimatedIcon icon={EyeOff} size={13} className="text-up" />
                   Anti-OSINT &amp; Filtros de Segurança
                 </span>
                 <span className="text-[10px] font-medium text-up">
@@ -992,10 +1500,9 @@ export function SettingsSheet({
 
               <div className="divide-y divide-white/[0.06]">
                 <ToggleRow
-                  label="Remover metadados EXIF / GPS"
-                  description="Redesenha fotos no envio para apagar localização e modelo do aparelho"
-                  checked={settings.stripExifOnUpload}
-                  onChange={(v) => patchSetting('stripExifOnUpload', v)}
+                  label="Confirmação de leitura"
+                  checked={settings.readReceipts}
+                  onChange={(v) => patchSetting('readReceipts', v)}
                 />
                 <ToggleRow
                   label="Desfocar mídias desconhecidas"
@@ -1042,7 +1549,7 @@ export function SettingsSheet({
                           aria-label={`Remover ${kw}`}
                           className="text-text-3 hover:text-down"
                         >
-                          <X size={11} />
+                          <X size={11} strokeWidth={1.5} />
                         </button>
                       </span>
                     ))}
@@ -1055,14 +1562,14 @@ export function SettingsSheet({
             <div className="space-y-3 rounded-2xl bg-surface-2 p-4 hairline">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-white">
-                  Sessões, Logs &amp; Backup
+                  Logs &amp; Backup Local
                 </span>
                 <button
                   type="button"
                   onClick={handleExportJson}
                   className="flex items-center gap-1 rounded-lg bg-surface-3 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-white/10"
                 >
-                  <Download size={11} />
+                  <AnimatedIcon icon={Download} size={11} />
                   Exportar JSON
                 </button>
               </div>
@@ -1106,7 +1613,7 @@ export function SettingsSheet({
             {/* Danger Zone: Delete Account */}
             <div className="space-y-2.5 rounded-2xl bg-surface-2 p-4 hairline">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
-                <ShieldAlert size={14} className="text-down" />
+                <AnimatedIcon icon={ShieldAlert} size={14} className="text-down" />
                 Zona de Perigo
               </div>
               {canSelfDelete ? (
@@ -1116,7 +1623,7 @@ export function SettingsSheet({
                     onClick={() => setConfirmDeleteOpen(true)}
                     className="flex w-full items-center justify-center gap-2 rounded-xl bg-down/15 py-2.5 text-xs font-semibold text-down transition hover:bg-down/25"
                   >
-                    <Trash2 size={14} />
+                    <AnimatedIcon icon={Trash2} size={14} />
                     Apagar Minha Conta
                   </button>
                 ) : (
@@ -1125,7 +1632,7 @@ export function SettingsSheet({
                       Tem certeza? Isso apagará permanentemente sua conta ({user.handle}), posts,
                       momentos e destaques.
                     </p>
-                    {hasPin && (
+                    {hasPinHash && (
                       <input
                         type="password"
                         inputMode="numeric"
@@ -1163,7 +1670,7 @@ export function SettingsSheet({
                 )
               ) : (
                 <p className="flex items-center gap-1.5 text-[11px] text-up">
-                  <ExternalLink size={12} className="shrink-0" />
+                  <ExternalLink size={12} strokeWidth={1.5} className="shrink-0" />
                   Proteção Indestrutível Fundador / Oficial ativa — conta protegida contra exclusão.
                 </p>
               )}

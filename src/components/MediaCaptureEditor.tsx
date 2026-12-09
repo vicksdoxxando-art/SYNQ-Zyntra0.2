@@ -18,7 +18,7 @@ import {
   Image as ImageIcon,
   Infinity as InfinityIcon,
   Layers,
-  Music2,
+  Music,
   Pause,
   Play,
   Radio,
@@ -27,7 +27,6 @@ import {
   Settings,
   ShieldCheck,
   SlidersHorizontal,
-  Sparkles,
   Square,
   Timer,
   Trash2,
@@ -127,8 +126,8 @@ export const MEDIA_FILTERS: MediaFilterPreset[] = [
     swatchAccent: '#fed7aa',
   },
   {
-    id: 'cinema',
-    label: 'Cinema',
+    id: 'dramatico',
+    label: 'Dramático',
     css: 'contrast(1.26) saturate(0.84) brightness(0.95)',
     swatchBg: 'linear-gradient(135deg, #0f172a, #020617)',
     swatchAccent: '#2dd4bf',
@@ -1130,7 +1129,7 @@ export function MediaCaptureEditor({
               onClick={() => setMusicPickerOpen(true)}
               className="flex h-11 items-center gap-1.5 rounded-full bg-white/10 px-3.5 text-xs font-semibold text-up hover:bg-white/20"
             >
-              <Music2 size={15} />
+              <Music size={15} strokeWidth={1.5} />
               {music ? 'Trocar' : 'Música'}
             </button>
           </div>
@@ -1212,7 +1211,7 @@ export function MediaCaptureEditor({
             {music && (
               <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between gap-2 rounded-full bg-black/75 px-3.5 py-2 backdrop-blur-md hairline">
                 <div className="flex min-w-0 items-center gap-2 text-xs font-medium text-white">
-                  <Music2 size={14} className="shrink-0 text-up" />
+                  <Music size={14} strokeWidth={1.5} className="shrink-0 text-up" />
                   <span className="truncate">
                     {music.title} — {music.artist} ({music.durationSec}s)
                   </span>
@@ -1240,7 +1239,7 @@ export function MediaCaptureEditor({
                     editorTool === 'filters' ? 'bg-white text-black' : 'text-text-2'
                   }`}
                 >
-                  <Sparkles size={12} /> Filtros
+                  <SlidersHorizontal size={12} strokeWidth={1.5} /> Filtros
                 </button>
                 <button
                   type="button"
@@ -1510,7 +1509,7 @@ export function MediaCaptureEditor({
                 aria-label="Adicionar música"
                 className="flex h-11 w-11 items-center justify-center rounded-full bg-black/35 text-white backdrop-blur-md"
               >
-                <Music2 size={18} />
+                <Music size={18} strokeWidth={1.5} />
               </button>
             </div>
 
@@ -1708,7 +1707,7 @@ export function MediaCaptureEditor({
                 aria-label="Fechar câmera"
                 className="flex h-11 w-11 items-center justify-center rounded-full text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.8)] hover:bg-black/35"
               >
-                <X size={26} strokeWidth={2} />
+                <X size={26} strokeWidth={1.4} />
               </button>
 
               {recording ? (
@@ -1773,7 +1772,7 @@ export function MediaCaptureEditor({
               )}
               {music && (
                 <div className="pointer-events-auto flex items-center gap-1.5 rounded-full bg-black/75 px-3 py-1 text-[11px] font-medium text-white backdrop-blur-md">
-                  <Music2 size={12} className="text-up" />
+                  <Music size={12} strokeWidth={1.5} className="text-up" />
                   <span className="max-w-[200px] truncate">{music.title}</span>
                   <button
                     type="button"
@@ -1851,10 +1850,7 @@ export function MediaCaptureEditor({
                         isFilterSelected ? 'bg-white text-black' : 'text-white hover:bg-black/30'
                       }`}
                     >
-                      <div className="relative flex items-center justify-center">
-                        <Brush size={20} />
-                        <Sparkles size={11} className="absolute -right-2 -top-1.5" />
-                      </div>
+                      <Brush size={20} strokeWidth={1.5} />
                     </button>
 
                     {showToolsExpanded && (
@@ -1918,7 +1914,7 @@ export function MediaCaptureEditor({
                             music ? 'bg-up text-black' : 'bg-black/40 text-white'
                           }`}
                         >
-                          <Music2 size={17} />
+                          <Music size={17} strokeWidth={1.5} />
                           <span>Música</span>
                         </button>
                       </>
@@ -2004,7 +2000,7 @@ export function MediaCaptureEditor({
                         music ? 'bg-up text-black' : 'bg-black/45 text-white'
                       }`}
                     >
-                      <Music2 size={18} />
+                      <Music size={18} strokeWidth={1.5} />
                       <span>Áudio</span>
                     </button>
 
@@ -2208,7 +2204,7 @@ export function MediaCaptureEditor({
                         <Square size={24} className="text-red-500" fill="currentColor" />
                       ) : studioTab === 'live' ? (
                         <span className="flex h-[60px] w-[60px] items-center justify-center rounded-full bg-white text-black">
-                          <Radio size={28} strokeWidth={2.2} />
+                          <Radio size={28} strokeWidth={1.4} />
                         </span>
                       ) : studioTab === 'story' && boomerangMode ? (
                         <span className="flex h-[60px] w-[60px] items-center justify-center rounded-full bg-white text-black">
@@ -2247,7 +2243,7 @@ export function MediaCaptureEditor({
                               {preset.badgeText}
                             </span>
                           ) : preset.id === 'normal' ? (
-                            <Sparkles size={16} className="text-white/80" />
+                            <SlidersHorizontal size={16} strokeWidth={1.5} className="text-white/80" />
                           ) : (
                             <span
                               className="h-4 w-4 rounded-full"

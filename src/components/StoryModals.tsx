@@ -7,7 +7,7 @@ import {
   Heart,
   Image as ImageIcon,
   MoreHorizontal,
-  Music2,
+  Music,
   Pause,
   Play,
   Plus,
@@ -379,7 +379,7 @@ export function StoryViewerModal({
           {/* Attached Music Pill inside Momento */}
           {current.music && (
             <div className="mt-2.5 inline-flex max-w-full items-center gap-2 rounded-full bg-black/55 px-3 py-1 backdrop-blur-md hairline">
-              <Music2 size={12} className="shrink-0 text-up" />
+              <Music size={12} strokeWidth={1.5} className="shrink-0 text-up" />
               <span className="truncate text-[11px] font-medium text-white">
                 {sanitizeRenderText(current.music.title)} — {sanitizeRenderText(current.music.artist)} ({current.music.durationSec}s)
               </span>
@@ -646,7 +646,7 @@ export function StoryComposerSheet({ open, onClose, user, onCreated }: StoryComp
                   onClick={() => setMusicPickerOpen(true)}
                   className="flex w-full items-center justify-center gap-2 rounded-xl bg-surface-2 py-2.5 text-xs font-semibold text-white hairline hover:bg-surface-3"
                 >
-                  <Music2 size={14} className="text-up" />
+                  <Music size={14} strokeWidth={1.5} className="text-up" />
                   Adicionar Música (Pesquisar músicas)
                 </button>
               )}
@@ -884,7 +884,7 @@ export function HighlightComposerSheet({ open, onClose, user, onCreated }: Highl
               onClick={() => setMusicPickerOpen(true)}
               className="flex w-full items-center justify-center gap-2 rounded-xl bg-surface-2 py-2.5 text-xs font-semibold text-white hairline hover:bg-surface-3"
             >
-              <Music2 size={14} className="text-up" />
+              <Music size={14} strokeWidth={1.5} className="text-up" />
               Adicionar Música ao Destaque
             </button>
           )}

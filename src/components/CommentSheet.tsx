@@ -6,7 +6,7 @@ import { VerifiedBadge } from '@/components/VerifiedBadge';
 import {
   addComment,
   buildNewUser,
-  canModerateCinema,
+  canModerateUsers,
   deleteComment,
   OFFICIAL_AVATAR,
   resolveBadgeTier,
@@ -47,7 +47,7 @@ export function CommentSheet({
 
   const accountById = new Map(accounts.map((a) => [a.id, a]));
   const accountByHandle = new Map(accounts.map((a) => [a.handle.toLowerCase(), a]));
-  const isModerator = canModerateCinema(user);
+  const isModerator = canModerateUsers(user) || Boolean(user.isOfficial);
 
   const submit = () => {
     const cleanText = sanitizeTextInput(text, 1000);

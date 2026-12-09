@@ -78,7 +78,7 @@ export function AppIntroOverlay({ reducedMotion = false, onFinish }: AppIntroOve
             phase === 'enter' ? 'translate-y-1.5 opacity-0' : 'translate-y-0 opacity-100'
           }`}
         >
-          Social · Mensagens · Cinema · Cripto
+          Social · Takes · Mensagens · Cripto
         </p>
 
         {/* Subtle progress bar */}

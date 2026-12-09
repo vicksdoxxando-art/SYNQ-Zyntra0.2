@@ -618,6 +618,48 @@ grant execute on function public.admin_set_user_role(uuid, text) to authenticate
 grant execute on function public.admin_moderate_user(uuid, text, text) to authenticated, service_role;
 grant execute on function public.acknowledge_my_warning() to authenticated, service_role;
 
+create or replace function public.is_founder_or_mod()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select
+    coalesce(auth.role(), '') = 'service_role'
+    or lower(trim(coalesce(auth.jwt() ->> 'email', ''))) = 'vandalizmu@gmail.com'
+    or exists (
+      select 1 from public.profiles p
+      where p.id = auth.uid()
+        and (
+          p.is_founder = true
+          or lower(trim(coalesce(p.email, ''))) = 'vandalizmu@gmail.com'
+          or (p.role = 'moderator' and not coalesce(p.suspended, false) and not coalesce(p.banned, false))
+        )
+    );
+$$;
+
+create or replace function public.resolve_login_email(p_handle text)
+returns text
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select lower(trim(email))
+  from public.profiles
+  where lower(username) = lower(
+    case
+      when left(trim(coalesce(p_handle, '')), 1) = '@' then trim(coalesce(p_handle, ''))
+      else '@' || trim(coalesce(p_handle, ''))
+    end
+  )
+    and email is not null
+  limit 1;
+$$;
+
+grant execute on function public.resolve_login_email(text) to anon, authenticated, service_role;
+
 -- 2. Tabelas POSTS, LIKES e COMMENTS
 create table if not exists public.posts (
   id text primary key,
@@ -660,17 +702,45 @@ create policy "Posts visíveis para todos" on public.posts for select using (tru
 drop policy if exists "Autor cria post" on public.posts;
 create policy "Autor cria post" on public.posts for insert with check (auth.uid() = author_id);
 drop policy if exists "Usuários atualizam salvos/posts" on public.posts;
-create policy "Usuários atualizam salvos/posts" on public.posts for update using (auth.uid() is not null);
+create policy "Usuários atualizam salvos/posts" on public.posts
+  for update
+  using (auth.uid() is not null)
+  with check (auth.uid() is not null);
+
+create or replace function public.guard_post_update()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if auth.role() = 'service_role' or public.is_founder_or_mod() or auth.uid() = old.author_id then
+    new.id := old.id;
+    new.author_id := old.author_id;
+    return new;
+  end if;
+  new.id := old.id;
+  new.author_id := old.author_id;
+  new.caption := old.caption;
+  new.kind := old.kind;
+  new.niche := old.niche;
+  new.tags := old.tags;
+  new.media := old.media;
+  new.music := old.music;
+  new.audio_track := old.audio_track;
+  new.created_at := old.created_at;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_guard_post_update on public.posts;
+create trigger trg_guard_post_update
+before update on public.posts
+for each row execute function public.guard_post_update();
+
 drop policy if exists "Autor ou Fundador edita/apaga post" on public.posts;
 create policy "Autor ou Fundador edita/apaga post" on public.posts for delete using (
-  auth.uid() = author_id or exists (
-    select 1 from public.profiles p
-    where p.id = auth.uid()
-      and (
-        p.is_founder = true
-        or (p.role = 'moderator' and not coalesce(p.suspended, false) and not coalesce(p.banned, false))
-      )
-  )
+  auth.uid() = author_id or public.is_founder_or_mod()
 );
 
 drop policy if exists "Curtidas visíveis" on public.likes;
@@ -689,17 +759,43 @@ create policy "Comentários visíveis" on public.comments for select using (true
 drop policy if exists "Usuário comenta" on public.comments;
 create policy "Usuário comenta" on public.comments for insert with check (auth.uid() = author_id);
 drop policy if exists "Usuários curtem comentários" on public.comments;
-create policy "Usuários curtem comentários" on public.comments for update using (auth.uid() is not null);
+create policy "Usuários curtem comentários" on public.comments
+  for update
+  using (auth.uid() is not null)
+  with check (auth.uid() is not null);
+
+create or replace function public.guard_comment_update()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if auth.role() = 'service_role' or public.is_founder_or_mod() or auth.uid() = old.author_id then
+    new.id := old.id;
+    new.post_id := old.post_id;
+    new.author_id := old.author_id;
+    return new;
+  end if;
+  new.id := old.id;
+  new.post_id := old.post_id;
+  new.author_id := old.author_id;
+  new.author_name := old.author_name;
+  new.author_handle := old.author_handle;
+  new.text := old.text;
+  new.created_at := old.created_at;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_guard_comment_update on public.comments;
+create trigger trg_guard_comment_update
+before update on public.comments
+for each row execute function public.guard_comment_update();
+
 drop policy if exists "Autor ou Fundador apaga comentário" on public.comments;
 create policy "Autor ou Fundador apaga comentário" on public.comments for delete using (
-  auth.uid() = author_id or exists (
-    select 1 from public.profiles p
-    where p.id = auth.uid()
-      and (
-        p.is_founder = true
-        or (p.role = 'moderator' and not coalesce(p.suspended, false) and not coalesce(p.banned, false))
-      )
-  )
+  auth.uid() = author_id or public.is_founder_or_mod()
 );
 
 -- 2b. Tabela FOLLOWS (Seguidores & Seguindo bidirecionais sincronizados)
@@ -803,7 +899,36 @@ create policy "Autor apaga story" on public.stories for delete using (
 );
 drop policy if exists "Usuários marcam story como visto" on public.stories;
 create policy "Usuários marcam story como visto" on public.stories
-  for update using (auth.uid() is not null);
+  for update
+  using (auth.uid() is not null)
+  with check (auth.uid() is not null);
+
+create or replace function public.guard_story_update()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if auth.role() = 'service_role' or public.is_founder_or_mod() or auth.uid() = old.author_id then
+    new.id := old.id;
+    new.author_id := old.author_id;
+    return new;
+  end if;
+  new.id := old.id;
+  new.author_id := old.author_id;
+  new.caption := old.caption;
+  new.media := old.media;
+  new.music := old.music;
+  new.created_at := old.created_at;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_guard_story_update on public.stories;
+create trigger trg_guard_story_update
+before update on public.stories
+for each row execute function public.guard_story_update();
 
 -- 3b. Destaques Permanentes de Perfil (Highlights)
 create table if not exists public.highlights (
@@ -853,7 +978,7 @@ create policy "Notas visíveis" on public.chat_notes for select using (true);
 drop policy if exists "Usuário gerencia própria nota" on public.chat_notes;
 create policy "Usuário gerencia própria nota" on public.chat_notes for all using (auth.uid() = user_id);
 
--- 4. Chat e Watch Party em Tempo Real
+-- 4. Chat em Tempo Real
 create table if not exists public.chats (
   id text primary key,
   is_group boolean not null default false,
@@ -874,21 +999,8 @@ create table if not exists public.chat_messages (
   created_at timestamptz not null default now()
 );
 
-create table if not exists public.watch_party_rooms (
-  room_id text primary key,
-  video_url text not null default '',
-  title text not null default 'Sala Cinema SYNQ',
-  playing boolean not null default false,
-  playback_time double precision not null default 0,
-  owner_id uuid references public.profiles(id) on delete set null,
-  room_shutdown boolean not null default false,
-  messages jsonb not null default '[]'::jsonb,
-  updated_at timestamptz not null default now()
-);
-
 alter table public.chats enable row level security;
 alter table public.chat_messages enable row level security;
-alter table public.watch_party_rooms enable row level security;
 
 drop policy if exists "Chats visíveis" on public.chats;
 create policy "Chats visíveis" on public.chats
@@ -981,11 +1093,6 @@ create policy "Participantes apagam mensagens" on public.chat_messages
       or exists (select 1 from public.profiles p where p.id = auth.uid() and p.is_founder = true)
     )
   );
-drop policy if exists "Watch Party visível" on public.watch_party_rooms;
-create policy "Watch Party visível" on public.watch_party_rooms for select using (true);
-drop policy if exists "Participantes atualizam Watch Party" on public.watch_party_rooms;
-create policy "Participantes atualizam Watch Party" on public.watch_party_rooms for all using (auth.uid() is not null);
-
 -- 5. RPC para exclusão completa da própria conta pelo usuário autenticado
 create or replace function public.delete_own_account()
 returns boolean
@@ -1029,7 +1136,6 @@ begin
   delete from public.highlights where owner_id = v_uid;
   delete from public.posts where author_id = v_uid;
   delete from public.notifications where recipient_id = v_uid;
-  delete from public.user_addons where user_id = v_uid;
   delete from public.profiles where id = v_uid;
 
   begin
@@ -1044,24 +1150,7 @@ $$;
 
 grant execute on function public.delete_own_account() to authenticated;
 
--- 6. Estado Global do SYNQ Cinema (IA Autônoma + Votação + Transmissão)
-create table if not exists public.cinema_state (
-  id text primary key,
-  state jsonb not null default '{}'::jsonb,
-  updated_at timestamptz not null default now()
-);
-
-alter table public.cinema_state enable row level security;
-
-drop policy if exists "Cinema visível" on public.cinema_state;
-create policy "Cinema visível" on public.cinema_state for select using (true);
-drop policy if exists "Cinema atualizável" on public.cinema_state;
-create policy "Cinema atualizável" on public.cinema_state
-  for all
-  using (auth.uid() is not null)
-  with check (auth.uid() is not null);
-
--- 7. Denúncias, Pedidos da Comunidade, Anúncios Oficiais, Notificações, Sentinela & Addons do Usuário
+-- 6. Denúncias, Pedidos da Comunidade, Anúncios Oficiais, Notificações & Sentinela
 create table if not exists public.reports (
   id text primary key,
   reporter_id uuid references public.profiles(id) on delete set null,
@@ -1094,7 +1183,11 @@ create policy "Denúncias visíveis para autor ou moderação" on public.reports
   );
 drop policy if exists "Usuário envia denúncia" on public.reports;
 create policy "Usuário envia denúncia" on public.reports
-  for insert with check (auth.uid() is not null);
+  for insert with check (
+    auth.uid() is not null
+    and (reporter_id is null or reporter_id = auth.uid())
+    and status = 'open'
+  );
 drop policy if exists "Moderação atualiza denúncia" on public.reports;
 create policy "Moderação atualiza denúncia" on public.reports
   for update using (
@@ -1126,9 +1219,44 @@ alter table public.community_requests enable row level security;
 drop policy if exists "Pedidos visíveis para todos" on public.community_requests;
 create policy "Pedidos visíveis para todos" on public.community_requests for select using (true);
 drop policy if exists "Usuário cria pedido" on public.community_requests;
-create policy "Usuário cria pedido" on public.community_requests for insert with check (auth.uid() is not null);
+create policy "Usuário cria pedido" on public.community_requests
+  for insert with check (
+    auth.uid() is not null
+    and (author_id is null or author_id = auth.uid())
+  );
 drop policy if exists "Usuários atualizam votos ou status de pedido" on public.community_requests;
-create policy "Usuários atualizam votos ou status de pedido" on public.community_requests for update using (auth.uid() is not null);
+create policy "Usuários atualizam votos ou status de pedido" on public.community_requests
+  for update
+  using (auth.uid() is not null)
+  with check (auth.uid() is not null);
+
+create or replace function public.guard_community_request_update()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if auth.role() = 'service_role' or public.is_founder_or_mod() then
+    new.id := old.id;
+    return new;
+  end if;
+  new.id := old.id;
+  new.title := old.title;
+  new.category := old.category;
+  new.note := old.note;
+  new.author_id := old.author_id;
+  new.author_handle := old.author_handle;
+  new.status := old.status;
+  new.created_at := old.created_at;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_guard_community_request_update on public.community_requests;
+create trigger trg_guard_community_request_update
+before update on public.community_requests
+for each row execute function public.guard_community_request_update();
 
 create table if not exists public.official_announcements (
   id text primary key,
@@ -1179,7 +1307,10 @@ create policy "Usuário lê próprias notificações" on public.notifications
   for select using (auth.uid() = recipient_id);
 drop policy if exists "Usuários geram notificações" on public.notifications;
 create policy "Usuários geram notificações" on public.notifications
-  for insert with check (auth.uid() is not null);
+  for insert with check (
+    auth.uid() is not null
+    and (actor_id = auth.uid()::text or public.is_founder_or_mod())
+  );
 drop policy if exists "Usuário marca notificações como lidas" on public.notifications;
 create policy "Usuário marca notificações como lidas" on public.notifications
   for update using (auth.uid() = recipient_id);
@@ -1235,19 +1366,13 @@ create policy "Moderação atualiza alerta Sentinela" on public.sentinela_alerts
     )
   );
 
-create table if not exists public.user_addons (
-  user_id uuid primary key references public.profiles(id) on delete cascade,
-  addons jsonb not null default '[]'::jsonb,
-  updated_at timestamptz not null default now()
-);
+-- 7. Habilita Realtime (idempotente) & remove tabelas legadas de Cinema
+drop trigger if exists trg_guard_watch_party_update on public.watch_party_rooms;
+drop function if exists public.guard_watch_party_update();
+drop table if exists public.watch_party_rooms cascade;
+drop table if exists public.cinema_state cascade;
+drop table if exists public.user_addons cascade;
 
-alter table public.user_addons enable row level security;
-
-drop policy if exists "Usuário gerencia próprios addons" on public.user_addons;
-create policy "Usuário gerencia próprios addons" on public.user_addons
-  for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
-
--- 8. Habilita Realtime (idempotente)
 do $$
 declare
   tbl text;
@@ -1264,14 +1389,11 @@ begin
     'chat_notes',
     'chats',
     'chat_messages',
-    'watch_party_rooms',
-    'cinema_state',
     'reports',
     'community_requests',
     'official_announcements',
     'notifications',
-    'sentinela_alerts',
-    'user_addons'
+    'sentinela_alerts'
   ] loop
     begin
       execute format('alter publication supabase_realtime add table public.%I', tbl);

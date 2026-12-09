@@ -55,8 +55,8 @@ export function evaluateSecurityScore(user: AuthUser): {
     },
     {
       id: 'pin',
-      label: 'Bloqueio por PIN (App Lock)',
-      passed: Boolean(s?.appLockEnabled && sec?.pinHash),
+      label: 'Bloqueio por PIN (App / Chat & Cripto)',
+      passed: Boolean((s?.appLockEnabled || s?.protectChatCryptoWithPin) && sec?.pinHash),
       points: 25,
     },
     {

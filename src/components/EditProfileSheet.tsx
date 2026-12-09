@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Camera, Check, Link2, Lock, Music2, Plus, Smile, Trash2, X } from 'lucide-react';
+import { Camera, Check, Link2, Lock, Music, Plus, Smile, Trash2, X } from 'lucide-react';
 import {
   DEFAULT_USER_SETTINGS,
   prepareFile,
@@ -304,7 +304,7 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
           <div className="rounded-xl bg-surface-2 p-3 hairline">
             <div className="mb-2 flex items-center justify-between">
               <span className="flex items-center gap-1.5 text-xs font-medium text-text-2">
-                <Music2 size={14} />
+                <Music size={14} strokeWidth={1.5} />
                 Música da Bio
               </span>
               {bioSong && (
@@ -348,7 +348,7 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
                 onClick={() => setMusicPickerOpen(true)}
                 className="flex w-full items-center justify-center gap-2 rounded-xl bg-surface-3 py-3 text-xs font-semibold text-white hover:bg-white/10"
               >
-                <Music2 size={14} />
+                <Music size={14} strokeWidth={1.5} />
                 Pesquisar músicas (15s–30s)
               </button>
             )}

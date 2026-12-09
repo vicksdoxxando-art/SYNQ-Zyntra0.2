@@ -30,7 +30,6 @@ import {
   type UserConnection,
   type UserSettings,
   type VerificationTier,
-  type WatchPartyState,
 } from '@/store';
 import {
   decryptMessageText,
@@ -87,7 +86,6 @@ export type CloudDeltaEvent =
     };
 const syncListeners = new Set<(scope: string) => void>();
 const deltaListeners = new Set<(delta: CloudDeltaEvent) => void>();
-const watchPartyListeners = new Map<string, Set<(state: WatchPartyState) => void>>();
 
 let activeBootstrapPromise: Promise<CloudBootstrapPayload | null> | null = null;
 let bootstrapNeedsRerun = false;
@@ -323,9 +321,6 @@ export function onAccountDeletedByAdmin(cb: (reason?: string) => void): () => vo
   };
 }
 
-const WATCH_PARTY_CLIENT_ID = `wp-client-${Math.random().toString(36).slice(2, 10)}`;
-const activeWatchPartyChannels = new Map<string, ReturnType<NonNullable<typeof supabase>['channel']>>();
-const pendingWatchPartyBroadcasts = new Map<string, WatchPartyState>();
 let activeChatLiveChannel: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
 let activeGlobalSyncChannel: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
 const peerPublicKeyMemoryCache = new Map<string, string>();
@@ -921,6 +916,18 @@ function translateSupabaseAuthError(message: string): { text: string; code?: str
   if (lower.includes('unable to validate email address') || lower.includes('invalid email')) {
     return { text: 'Informe um endereço de e-mail válido.', code: 'INVALID_EMAIL' };
   }
+  if (lower.includes('provider is not enabled') || lower.includes('unsupported provider')) {
+    return {
+      text: 'O login com este provedor ainda não está ativado no painel do Supabase (Authentication > Providers). Ative o Google lá ou entre com e-mail e senha abaixo.',
+      code: 'OAUTH_PROVIDER_DISABLED',
+    };
+  }
+  if (lower.includes('access_denied') || lower.includes('cancelled') || lower.includes('canceled')) {
+    return {
+      text: 'Login externo cancelado. Você pode entrar normalmente com e-mail e senha.',
+      code: 'OAUTH_CANCELLED',
+    };
+  }
   return { text: message };
 }
 
@@ -1031,8 +1038,26 @@ function mapSupabaseProfileToUser(
         ? ({ ...base.settings, ...row.settings } as UserSettings)
         : base.settings
       : ({
-          ...base.settings,
+          ...(base.settings ?? {}),
           privateAccount: Boolean((row.settings as Record<string, unknown> | null)?.privateAccount),
+          allowDmsFrom:
+            ((row.settings as Record<string, unknown> | null)?.allowDmsFrom as UserSettings['allowDmsFrom']) ||
+            base.settings?.allowDmsFrom ||
+            'everyone',
+          showActivityStatus:
+            typeof (row.settings as Record<string, unknown> | null)?.showActivityStatus === 'boolean'
+              ? Boolean((row.settings as Record<string, unknown> | null)?.showActivityStatus)
+              : (base.settings?.showActivityStatus ?? true),
+          onlineStatusVisibility:
+            ((row.settings as Record<string, unknown> | null)
+              ?.onlineStatusVisibility as UserSettings['onlineStatusVisibility']) ||
+            base.settings?.onlineStatusVisibility ||
+            'everyone',
+          musicVisibility:
+            ((row.settings as Record<string, unknown> | null)
+              ?.musicVisibility as UserSettings['musicVisibility']) ||
+            base.settings?.musicVisibility ||
+            'everyone',
         } as UserSettings),
     role: isFounder
       ? 'owner'
@@ -1798,6 +1823,7 @@ async function runBootstrapFromCloud(): Promise<CloudBootstrapPayload | null> {
             customNickname: localMatch?.customNickname,
             muted: localMatch?.muted,
             blocked: localMatch?.blocked,
+            disappearingMode: localMatch?.disappearingMode,
             statusText: isGroup ? 'Sala em Grupo' : 'Mensagem Direta',
             unread: localMatch?.unread || 0,
             messages,
@@ -1924,7 +1950,7 @@ async function runBootstrapFromCloud(): Promise<CloudBootstrapPayload | null> {
           : (requestsRes.data || []).map((reqRow: Record<string, unknown>) => ({
               id: String(reqRow.id),
               title: String(reqRow.title || ''),
-              category: (reqRow.category as CommunityRequest['category']) || 'Movie',
+              category: (reqRow.category as CommunityRequest['category']) || 'Recurso',
               note: String(reqRow.note || ''),
               authorId: String(reqRow.author_id || ''),
               authorHandle: String(reqRow.author_handle || ''),
@@ -1939,8 +1965,10 @@ async function runBootstrapFromCloud(): Promise<CloudBootstrapPayload | null> {
               id: String(ann.id),
               title: String(ann.title || ''),
               body: String(ann.body || ''),
-              tag: (ann.tag as OfficialAnnouncement['tag']) || 'Announcement',
-              videoUrl: ann.video_url ? String(ann.video_url) : undefined,
+              tag:
+                ann.tag === 'Update' || ann.tag === 'Security' || ann.tag === 'Announcement'
+                  ? ann.tag
+                  : 'Announcement',
               createdAt: new Date(String(ann.created_at || Date.now())).getTime(),
             }));
 
@@ -2250,6 +2278,7 @@ export async function syncChatsFromCloud(): Promise<boolean> {
               customNickname: localMatch?.customNickname,
               muted: localMatch?.muted,
               blocked: localMatch?.blocked,
+              disappearingMode: localMatch?.disappearingMode,
               statusText: isGroup ? 'Sala em Grupo' : 'Mensagem Direta',
               unread: localMatch?.unread || 0,
               messages,
@@ -2549,7 +2578,7 @@ export async function cloudSignInWithOAuth(provider: 'google' | 'apple'): Promis
     );
   }
   await snapshotCurrentSupabaseSessionToVault();
-  const { error } = await supabase.auth.signInWithOAuth({
+  const { data, error } = await supabase.auth.signInWithOAuth({
     provider,
     options: {
       redirectTo: typeof window !== 'undefined' ? window.location.origin : undefined,
@@ -2559,6 +2588,12 @@ export async function cloudSignInWithOAuth(provider: 'google' | 'apple'): Promis
   if (error) {
     const translated = translateSupabaseAuthError(error.message);
     throw new CloudAuthError(translated.text, translated.code);
+  }
+  if (!data?.url) {
+    throw new CloudAuthError(
+      `Não foi possível iniciar o redirecionamento com ${provider === 'google' ? 'Google' : 'Apple'}.`,
+      'OAUTH_NO_URL'
+    );
   }
 }
 
@@ -3977,114 +4012,11 @@ export async function cloudDeleteNote(): Promise<void> {
   }
 }
 
-function normalizeWatchPartyMessages(
-  raw: unknown
-): WatchPartyState['messages'] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'))
-    .map((m) => ({
-      id: String(m.id || `wpm-${Date.now()}`),
-      sender: String(m.sender || m.senderName || 'Usuário'),
-      text: String(m.text || ''),
-      createdAt: Number(m.createdAt) || Date.now(),
-    }));
-}
-
-export async function cloudFetchWatchParty(roomId: string): Promise<WatchPartyState | null> {
-  if ((await isSupabaseSchemaReady()) && supabase) {
-    try {
-      const { data, error } = await supabase
-        .from('watch_party_rooms')
-        .select('*')
-        .eq('room_id', roomId)
-        .maybeSingle();
-      if (!error) {
-        if (!data) return null;
-        return {
-          roomId: String(data.room_id),
-          videoUrl: String(data.video_url || ''),
-          title: String(data.title || 'Sala Cinema SYNQ'),
-          playing: Boolean(data.playing),
-          currentTime: Number(data.playback_time || 0),
-          updatedAt: new Date(String(data.updated_at || Date.now())).getTime(),
-          roomShutdown: Boolean(data.room_shutdown),
-          messages: normalizeWatchPartyMessages(data.messages),
-        };
-      }
-    } catch {
-      return null;
-    }
-    return null;
-  }
-  try {
-    const res = await apiFetch<{ state: WatchPartyState }>(`/api/watch-party/${encodeURIComponent(roomId)}`);
-    return res.state;
-  } catch {
-    return null;
-  }
-}
-
-export async function cloudSaveWatchParty(state: WatchPartyState): Promise<void> {
-  if (state.videoUrl.startsWith('blob:')) return;
-  const safeOwnerId = state.ownerId && UUID_RE.test(state.ownerId) ? state.ownerId : null;
-
-  if (isSupabaseConfigured && supabase) {
-    try {
-      const liveChan = activeWatchPartyChannels.get(state.roomId);
-      if (liveChan && liveChan.state === 'joined') {
-        pendingWatchPartyBroadcasts.delete(state.roomId);
-        void liveChan.send({
-          type: 'broadcast',
-          event: 'wp_state',
-          payload: { senderClientId: WATCH_PARTY_CLIENT_ID, state },
-        });
-      } else {
-        pendingWatchPartyBroadcasts.set(state.roomId, state);
-      }
-    } catch {
-      // ignore broadcast send error
-    }
-  }
-
-  if ((await isSupabaseSchemaReady()) && supabase) {
-    try {
-      const { error } = await supabase.from('watch_party_rooms').upsert(
-        {
-          room_id: state.roomId,
-          video_url: state.videoUrl,
-          title: state.title,
-          playing: state.playing,
-          playback_time: state.currentTime,
-          owner_id: safeOwnerId,
-          room_shutdown: Boolean(state.roomShutdown),
-          messages: state.messages,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: 'room_id' }
-      );
-      if (!error) return;
-    } catch {
-      // fall through only if upsert throws
-    }
-    return;
-  }
-
-  try {
-    await apiFetch(`/api/watch-party/${encodeURIComponent(state.roomId)}`, {
-      method: 'PUT',
-      body: JSON.stringify(state),
-    });
-  } catch {
-    // ignore
-  }
-}
-
 export async function cloudCreateRequest(
   input: {
     id?: string;
     title: string;
-    category: 'Movie' | 'Series' | 'Anime';
+    category: 'Recurso' | 'Comunidade' | 'Design';
     note: string;
     authorId?: string;
     authorHandle?: string;
@@ -4167,7 +4099,6 @@ export async function cloudPublishAnnouncement(input: {
   title: string;
   body: string;
   tag: string;
-  videoUrl?: string;
 }): Promise<void> {
   if ((await isSupabaseSchemaReady()) && supabase) {
     try {
@@ -4176,7 +4107,6 @@ export async function cloudPublishAnnouncement(input: {
         title: input.title,
         body: input.body,
         tag: input.tag || 'Announcement',
-        video_url: input.videoUrl || null,
       });
     } catch {
       // ignore
@@ -4255,44 +4185,6 @@ export async function cloudSentinelaShutdown(input: Record<string, unknown>): Pr
     await apiFetch('/api/sentinela/shutdown', { method: 'POST', body: JSON.stringify(input) });
   } catch {
     // ignore
-  }
-}
-
-export async function cloudLoadUserAddons(): Promise<unknown[] | null> {
-  if ((await isSupabaseSchemaReady()) && supabase) {
-    try {
-      const { data: authData } = await supabase.auth.getUser();
-      const uid = authData.user?.id;
-      if (!uid) return null;
-      const { data, error } = await supabase
-        .from('user_addons')
-        .select('addons')
-        .eq('user_id', uid)
-        .maybeSingle();
-      if (!error && Array.isArray(data?.addons)) {
-        return data.addons as unknown[];
-      }
-    } catch {
-      // ignore
-    }
-  }
-  return null;
-}
-
-export async function cloudSyncUserAddons(addons: unknown[]): Promise<void> {
-  if ((await isSupabaseSchemaReady()) && supabase) {
-    try {
-      const { data: authData } = await supabase.auth.getUser();
-      const uid = authData.user?.id;
-      if (!uid) return;
-      await supabase.from('user_addons').upsert({
-        user_id: uid,
-        addons,
-        updated_at: new Date().toISOString(),
-      });
-    } catch {
-      // ignore
-    }
   }
 }
 
@@ -4809,8 +4701,6 @@ function ensureWebSocketConnected(): void {
           const msg = JSON.parse(String(event.data)) as {
             type?: string;
             scope?: string;
-            roomId?: string;
-            state?: WatchPartyState;
             chatId?: string;
             message?: ChatMessage;
             threadMeta?: CloudDeltaEvent extends { type: 'chat_message_delta' }
@@ -4836,9 +4726,6 @@ function ensureWebSocketConnected(): void {
               badgeTier: msg.badgeTier,
             };
             deltaListeners.forEach((cb) => cb(delta));
-          } else if (msg.type === 'watch_party_update' && msg.roomId && msg.state) {
-            const handlers = watchPartyListeners.get(msg.roomId);
-            handlers?.forEach((cb) => cb(msg.state!));
           }
         } catch {
           // ignore malformed WS frames
@@ -4846,7 +4733,7 @@ function ensureWebSocketConnected(): void {
       };
       ws.onclose = () => {
         socketInstance = null;
-        if (syncListeners.size > 0 || deltaListeners.size > 0 || watchPartyListeners.size > 0) {
+        if (syncListeners.size > 0 || deltaListeners.size > 0) {
           if (reconnectTimer) window.clearTimeout(reconnectTimer);
           reconnectTimer = window.setTimeout(() => ensureWebSocketConnected(), 2500);
         }
@@ -5084,159 +4971,6 @@ export function connectCloudSocket(
     }
     if (sbChannel) {
       if (activeGlobalSyncChannel === sbChannel) activeGlobalSyncChannel = null;
-      void safeRemoveCloudChannel(sbChannel);
-    }
-  };
-}
-
-export function subscribeWatchParty(
-  roomId: string,
-  onUpdate: (state: WatchPartyState) => void
-): () => void {
-  let set = watchPartyListeners.get(roomId);
-  if (!set) {
-    set = new Set();
-    watchPartyListeners.set(roomId, set);
-  }
-  set.add(onUpdate);
-  ensureWebSocketConnected();
-
-  let cancelled = false;
-  let sbChannel: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
-  let broadcastChan: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
-  let subscribingBroadcast = false;
-  let subscribingPg = false;
-
-  const subscribeBroadcast = async () => {
-    if (cancelled || subscribingBroadcast || !isSupabaseConfigured || !supabase) return;
-    subscribingBroadcast = true;
-    try {
-      if (broadcastChan) {
-        const old = broadcastChan;
-        broadcastChan = null;
-        if (activeWatchPartyChannels.get(roomId) === old) {
-          activeWatchPartyChannels.delete(roomId);
-        }
-        await safeRemoveCloudChannel(old);
-      }
-      if (cancelled || !supabase) return;
-      const chan = supabase
-        .channel(`watch-party-live-${roomId}`, {
-          config: { broadcast: { self: false } },
-        })
-        .on('broadcast', { event: 'wp_state' }, (msg) => {
-          const payload = msg.payload as { senderClientId?: string; state?: WatchPartyState } | undefined;
-          if (!payload?.state || payload.senderClientId === WATCH_PARTY_CLIENT_ID) return;
-          onUpdate({
-            ...payload.state,
-            messages: normalizeWatchPartyMessages(payload.state.messages),
-          });
-        })
-        .subscribe((status) => {
-          if (status === 'SUBSCRIBED') {
-            const queued = pendingWatchPartyBroadcasts.get(roomId);
-            if (queued) {
-              pendingWatchPartyBroadcasts.delete(roomId);
-              void chan.send({
-                type: 'broadcast',
-                event: 'wp_state',
-                payload: { senderClientId: WATCH_PARTY_CLIENT_ID, state: queued },
-              });
-            }
-          }
-        });
-      broadcastChan = chan;
-      activeWatchPartyChannels.set(roomId, chan);
-    } finally {
-      subscribingBroadcast = false;
-    }
-  };
-
-  const subscribePg = () => {
-    if (cancelled || subscribingPg) return;
-    subscribingPg = true;
-    void isSupabaseSchemaReady()
-      .then(async (ready) => {
-        if (cancelled || !ready || !supabase) return;
-        if (sbChannel) {
-          const old = sbChannel;
-          sbChannel = null;
-          await safeRemoveCloudChannel(old);
-        }
-        if (cancelled || !supabase) return;
-        sbChannel = supabase
-          .channel(`watch-party-${roomId}`)
-          .on(
-            'postgres_changes',
-            {
-              event: '*',
-              schema: 'public',
-              table: 'watch_party_rooms',
-              filter: `room_id=eq.${roomId}`,
-            },
-            (payload) => {
-              const row = payload.new as Record<string, unknown> | undefined;
-              if (!row) return;
-              onUpdate({
-                roomId: String(row.room_id || roomId),
-                videoUrl: String(row.video_url || ''),
-                title: String(row.title || 'Sala Cinema SYNQ'),
-                playing: Boolean(row.playing),
-                currentTime: Number(row.playback_time || 0),
-                updatedAt: new Date(String(row.updated_at || Date.now())).getTime(),
-                roomShutdown: Boolean(row.room_shutdown),
-                messages: normalizeWatchPartyMessages(row.messages),
-              });
-            }
-          )
-          .subscribe();
-      })
-      .finally(() => {
-        subscribingPg = false;
-      });
-  };
-
-  void subscribeBroadcast();
-  subscribePg();
-
-  const handleWake = () => {
-    if (cancelled || !isSupabaseConfigured || !supabase) return;
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-    if (!subscribingBroadcast && (!broadcastChan || (broadcastChan.state !== 'joined' && broadcastChan.state !== 'joining'))) {
-      void subscribeBroadcast();
-    }
-    if (!subscribingPg && (!sbChannel || (sbChannel.state !== 'joined' && sbChannel.state !== 'joining'))) {
-      subscribePg();
-    }
-    void cloudFetchWatchParty(roomId).then((remote) => {
-      if (!cancelled && remote) onUpdate(remote);
-    });
-  };
-
-  if (typeof window !== 'undefined') {
-    document.addEventListener('visibilitychange', handleWake);
-    window.addEventListener('online', handleWake);
-  }
-
-  return () => {
-    cancelled = true;
-    pendingWatchPartyBroadcasts.delete(roomId);
-    if (typeof window !== 'undefined') {
-      document.removeEventListener('visibilitychange', handleWake);
-      window.removeEventListener('online', handleWake);
-    }
-    const existing = watchPartyListeners.get(roomId);
-    existing?.delete(onUpdate);
-    if (existing && existing.size === 0) {
-      watchPartyListeners.delete(roomId);
-    }
-    if (broadcastChan) {
-      if (activeWatchPartyChannels.get(roomId) === broadcastChan) {
-        activeWatchPartyChannels.delete(roomId);
-      }
-      void safeRemoveCloudChannel(broadcastChan);
-    }
-    if (sbChannel) {
       void safeRemoveCloudChannel(sbChannel);
     }
   };

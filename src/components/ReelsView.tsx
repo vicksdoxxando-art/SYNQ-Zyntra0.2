@@ -4,8 +4,10 @@ import {
   Film,
   Flag,
   Heart,
+  Maximize2,
   MessageCircle,
-  Music2,
+  Minimize2,
+  Music,
   Pause,
   Play,
   Plus,
@@ -28,6 +30,7 @@ import { formatCount } from '@/utils/format';
 import { ambientPlayer } from '@/utils/audio';
 import type { ReportTarget } from '@/components/ReportModal';
 import { ShareModal } from '@/components/ShareModal';
+import { AnimatedIcon } from '@/components/AnimatedIcon';
 import { sanitizeRenderText } from '@/utils/sanitize';
 
 interface ReelsViewProps {
@@ -79,10 +82,12 @@ function ReelCard({
   onInspectAuthor,
 }: ReelCardProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const ambientVideoRef = useRef<HTMLVideoElement>(null);
   const musicAudioRef = useRef<HTMLAudioElement | null>(null);
   const [paused, setPaused] = useState(() => user.settings?.autoPlayReels === false);
   const [vaultVideoUrl, setVaultVideoUrl] = useState<string | null>(null);
   const [isLandscape, setIsLandscape] = useState(false);
+  const [fillLandscape, setFillLandscape] = useState(false);
 
   const media = reel.media;
   const resolvedVideoSrc =
@@ -112,6 +117,7 @@ function ReelCard({
 
   useEffect(() => {
     const vid = videoRef.current;
+    const amb = ambientVideoRef.current;
     if (!vid || !resolvedVideoSrc) return;
     if (isActive && !paused) {
       const playPromise = vid.play();
@@ -121,10 +127,17 @@ function ReelCard({
           void vid.play().catch(() => {});
         });
       }
+      if (amb) {
+        if (Math.abs(amb.currentTime - vid.currentTime) > 0.35) {
+          amb.currentTime = vid.currentTime;
+        }
+        void amb.play().catch(() => {});
+      }
     } else {
       vid.pause();
+      amb?.pause();
     }
-  }, [isActive, paused, resolvedVideoSrc]);
+  }, [isActive, paused, resolvedVideoSrc, isLandscape, fillLandscape]);
 
   // Play attached music track when reel is active, unmuted, and playing
   useEffect(() => {
@@ -163,23 +176,58 @@ function ReelCard({
     <div className="relative flex h-full w-full snap-start items-center justify-center overflow-hidden bg-black">
       {media?.kind === 'video' ? (
         resolvedVideoSrc ? (
-          <video
-            ref={videoRef}
-            src={resolvedVideoSrc}
-            poster={media.posterUrl}
-            autoPlay={isActive}
-            loop
-            muted={muted || Boolean(reel.music)}
-            playsInline
-            preload="auto"
-            onLoadedMetadata={(e) => {
-              const v = e.currentTarget;
-              setIsLandscape(v.videoWidth > v.videoHeight);
-            }}
-            onClick={togglePlay}
-            data-landscape={isLandscape ? '1' : '0'}
-            className="h-full w-full cursor-pointer bg-black object-contain"
-          />
+          <>
+            {isLandscape && !fillLandscape && (
+              <video
+                ref={ambientVideoRef}
+                src={resolvedVideoSrc}
+                poster={media.posterUrl}
+                autoPlay={isActive && !paused}
+                loop
+                muted
+                playsInline
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover opacity-50 blur-2xl brightness-75"
+              />
+            )}
+            <video
+              ref={videoRef}
+              src={resolvedVideoSrc}
+              poster={media.posterUrl}
+              autoPlay={isActive}
+              loop
+              muted={muted || Boolean(reel.music)}
+              playsInline
+              preload="auto"
+              onLoadedMetadata={(e) => {
+                const v = e.currentTarget;
+                setIsLandscape(v.videoWidth > v.videoHeight);
+              }}
+              onClick={togglePlay}
+              data-landscape={isLandscape ? '1' : '0'}
+              className={`relative z-[1] h-full w-full cursor-pointer ${
+                isLandscape
+                  ? fillLandscape
+                    ? 'bg-black object-cover'
+                    : 'bg-transparent object-contain'
+                  : 'bg-black object-cover'
+              }`}
+            />
+            {isLandscape && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setFillLandscape((prev) => !prev);
+                }}
+                aria-label={fillLandscape ? 'Ajustar vídeo na tela' : 'Preencher tela com vídeo'}
+                className="absolute right-3 top-14 z-20 flex items-center gap-1 rounded-full bg-black/55 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-md hairline transition hover:bg-black/80"
+              >
+                {fillLandscape ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+                <span>{fillLandscape ? 'Ajustar' : 'Preencher'}</span>
+              </button>
+            )}
+          </>
         ) : media.posterUrl ? (
           <img
             src={media.posterUrl}
@@ -241,7 +289,7 @@ function ReelCard({
           aria-label={muted ? 'Ativar áudio' : 'Silenciar áudio'}
           className="absolute right-4 top-16 z-20 flex h-10 w-10 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-md transition hover:bg-black/70"
         >
-          {muted ? <VolumeX size={18} /> : <Volume2 size={18} />}
+          <AnimatedIcon icon={muted ? VolumeX : Volume2} size={18} />
         </button>
       )}
 
@@ -314,7 +362,7 @@ function ReelCard({
           )}
 
           <div className="flex items-center gap-2 text-xs text-white/80">
-            <Music2 size={13} className="shrink-0 text-up" />
+            <Music size={13} strokeWidth={1.5} className="shrink-0 text-up" />
             <span className="truncate">
               {reel.music
                 ? `${sanitizeRenderText(reel.music.title)} — ${sanitizeRenderText(reel.music.artist)}`
@@ -329,7 +377,10 @@ function ReelCard({
             className="flex flex-col items-center gap-1 text-white transition active:scale-90"
           >
             <span className="flex h-11 w-11 items-center justify-center rounded-full bg-black/45 backdrop-blur-sm">
-              <Heart
+              <AnimatedIcon
+                icon={Heart}
+                variant="pulse"
+                active={isLiked}
                 size={21}
                 className={isLiked ? 'text-down' : 'text-white'}
                 fill={isLiked ? 'currentColor' : 'none'}
@@ -343,7 +394,7 @@ function ReelCard({
             className="flex flex-col items-center gap-1 text-white transition active:scale-90"
           >
             <span className="flex h-11 w-11 items-center justify-center rounded-full bg-black/45 backdrop-blur-sm">
-              <MessageCircle size={21} />
+              <AnimatedIcon icon={MessageCircle} size={21} />
             </span>
             <span className="text-[11px] font-medium tabular-nums">{formatCount(reel.comments.length)}</span>
           </button>
@@ -354,7 +405,13 @@ function ReelCard({
             className="flex flex-col items-center gap-1 text-white transition active:scale-90"
           >
             <span className="flex h-11 w-11 items-center justify-center rounded-full bg-black/45 backdrop-blur-sm">
-              <Bookmark size={20} fill={isSaved ? 'currentColor' : 'none'} />
+              <AnimatedIcon
+                icon={Bookmark}
+                variant="pulse"
+                active={isSaved}
+                size={20}
+                fill={isSaved ? 'currentColor' : 'none'}
+              />
             </span>
             <span className="text-[11px] font-medium">Salvar</span>
           </button>
@@ -365,7 +422,11 @@ function ReelCard({
               aria-label={paused ? 'Reproduzir take' : 'Pausar take'}
               className="flex h-11 w-11 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm"
             >
-              {paused ? <Play size={18} fill="currentColor" /> : <Pause size={18} />}
+              <AnimatedIcon
+                icon={paused ? Play : Pause}
+                size={18}
+                fill={paused ? 'currentColor' : 'none'}
+              />
             </button>
           )}
 
@@ -375,7 +436,7 @@ function ReelCard({
             title="Denunciar"
             className="flex h-10 w-10 items-center justify-center rounded-full bg-black/45 text-white/85 backdrop-blur-sm hover:text-down"
           >
-            <Flag size={16} />
+            <AnimatedIcon icon={Flag} size={16} />
           </button>
 
           {canDelete && (
@@ -384,7 +445,7 @@ function ReelCard({
               aria-label="Excluir take"
               className="flex h-10 w-10 items-center justify-center rounded-full bg-black/45 text-down backdrop-blur-sm"
             >
-              <Trash2 size={16} />
+              <AnimatedIcon icon={Trash2} size={16} />
             </button>
           )}
 
@@ -393,7 +454,7 @@ function ReelCard({
             aria-label="Compartilhar take"
             className="flex h-10 w-10 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm"
           >
-            <Share2 size={17} />
+            <AnimatedIcon icon={Share2} variant="send" size={17} />
           </button>
         </div>
       </div>
@@ -447,7 +508,7 @@ export function ReelsView({
           onClick={onOpenComposer}
           className="pointer-events-auto flex h-9 items-center gap-1.5 rounded-full bg-surface-2 px-3 text-xs font-medium text-white backdrop-blur-md hairline hover:bg-surface-3"
         >
-          <Plus size={14} />
+          <AnimatedIcon icon={Plus} size={14} />
           Criar
         </button>
       </div>

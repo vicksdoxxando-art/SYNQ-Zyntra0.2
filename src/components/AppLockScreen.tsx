@@ -63,7 +63,7 @@ export function AppLockScreen({ user, onUnlocked, onLogout }: AppLockScreenProps
           <div className="relative">
             <Avatar name={user.name} src={user.avatar} size={64} ring />
             <span className="absolute -bottom-1 -right-1 flex h-7 w-7 items-center justify-center rounded-full bg-up text-black ring-2 ring-[#0B0B0D]">
-              <Lock size={13} strokeWidth={2.5} />
+              <Lock size={13} strokeWidth={1.5} />
             </span>
           </div>
           <div>

@@ -7,11 +7,11 @@ import {
   CheckCircle2,
   Clock,
   Download,
-  Film,
   Flag,
   Plus,
   Shield,
   ShieldAlert,
+  SquarePen,
   Trash2,
   UserCheck,
   UserPlus,
@@ -370,7 +370,7 @@ export function OwnerPanelSheet({
                 tab === 'requests' ? 'bg-white text-black' : 'text-text-2 hover:text-white'
               }`}
             >
-              <Film size={12} />
+              <SquarePen size={12} strokeWidth={1.5} />
               Pedidos ({requests.length})
             </button>
           )}
@@ -980,7 +980,7 @@ export function OwnerPanelSheet({
 
             {sentinelaAlerts.length === 0 ? (
               <div className="py-10 text-center text-xs text-text-3">
-                Zero alertas críticos registrados. Todas as salas Watch Party estão seguras.
+                Zero alertas críticos registrados pela IA Sentinela.
               </div>
             ) : (
               sentinelaAlerts.map((alert) => (

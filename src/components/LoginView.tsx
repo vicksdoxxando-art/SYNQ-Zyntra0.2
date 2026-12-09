@@ -85,6 +85,64 @@ export function LoginView({
     return () => window.removeEventListener('synq:back', handleBack);
   }, [onCancelReturn]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const searchParams = new URLSearchParams(window.location.search);
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const rawErr =
+      searchParams.get('error_description') ||
+      hashParams.get('error_description') ||
+      searchParams.get('error') ||
+      hashParams.get('error') ||
+      '';
+    if (rawErr) {
+      const lower = rawErr.toLowerCase();
+      if (lower.includes('provider is not enabled') || lower.includes('unsupported provider')) {
+        setError(
+          'O login com Google ainda não está ativado no painel do Supabase (Authentication > Providers). Ative o provedor lá ou entre com e-mail e senha abaixo.'
+        );
+      } else if (lower.includes('access_denied')) {
+        setError('Login externo cancelado. Você pode entrar normalmente com e-mail e senha.');
+      } else {
+        setError(sanitizeSingleLineInput(rawErr, 220));
+      }
+      setOauthBusy(null);
+      setLoading(false);
+      try {
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.searchParams.delete('error');
+        cleanUrl.searchParams.delete('error_code');
+        cleanUrl.searchParams.delete('error_description');
+        const cleanHash =
+          hashParams.has('error') || hashParams.has('error_description') ? '' : window.location.hash;
+        window.history.replaceState({}, document.title, `${cleanUrl.pathname}${cleanUrl.search}${cleanHash}`);
+      } catch {
+        // ignore URL cleanup failure
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!oauthBusy || typeof window === 'undefined') return;
+    const clearBusy = () => {
+      if (document.visibilityState !== 'hidden') {
+        setOauthBusy(null);
+      }
+    };
+    const fallbackTimer = window.setTimeout(() => {
+      setOauthBusy(null);
+    }, 4500);
+    window.addEventListener('pageshow', clearBusy);
+    window.addEventListener('focus', clearBusy);
+    document.addEventListener('visibilitychange', clearBusy);
+    return () => {
+      window.clearTimeout(fallbackTimer);
+      window.removeEventListener('pageshow', clearBusy);
+      window.removeEventListener('focus', clearBusy);
+      document.removeEventListener('visibilitychange', clearBusy);
+    };
+  }, [oauthBusy]);
+
   const handleOAuthLogin = async (provider: 'google' | 'apple') => {
     if (oauthBusy || loading) return;
     setError('');
@@ -575,7 +633,7 @@ export function LoginView({
 
           <button
             type="submit"
-            disabled={loading || oauthBusy !== null}
+            disabled={loading}
             className="liquid-glass-light mt-2 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-full py-3 text-sm font-semibold text-black transition active:scale-[0.99] disabled:opacity-50"
           >
             {loading ? (

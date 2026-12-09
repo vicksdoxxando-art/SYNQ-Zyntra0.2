@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bookmark, Check, Music2, Pause, Play, RefreshCw, Search, X } from 'lucide-react';
+import { Bookmark, Check, Music, Pause, Play, RefreshCw, Search, X } from 'lucide-react';
 import {
   getSavedTracks,
   toggleSavedTrack,
@@ -245,20 +245,20 @@ export function MusicPickerSheet({
             <p className="py-10 text-center text-xs text-text-2">Buscando faixas reais…</p>
           ) : fetchError ? (
             <div className="flex flex-col items-center justify-center gap-2.5 py-12 text-center">
-              <Music2 size={22} className="text-text-3" />
+              <Music size={22} strokeWidth={1.4} className="text-[#526B7E]" />
               <p className="text-xs text-text-3">Não foi possível carregar o catálogo agora.</p>
               <button
                 type="button"
                 onClick={() => setReloadNonce((n) => n + 1)}
                 className="inline-flex items-center gap-1.5 rounded-full bg-surface-2 px-3.5 py-1.5 text-xs font-medium text-white hairline hover:bg-surface-3"
               >
-                <RefreshCw size={12} />
+                <RefreshCw size={12} strokeWidth={1.5} />
                 Tentar novamente
               </button>
             </div>
           ) : listToDisplay.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 py-12 text-center">
-              <Music2 size={22} className="text-text-3" />
+              <Music size={22} strokeWidth={1.4} className="text-[#526B7E]" />
               <p className="text-xs text-text-3">
                 {tab === 'saved' && !query.trim()
                   ? 'Nenhuma música salva ainda. Toque no ícone de salvar em qualquer faixa.'
@@ -298,7 +298,7 @@ export function MusicPickerSheet({
                           />
                         ) : (
                           <div className="flex h-full w-full items-center justify-center text-text-3">
-                            <Music2 size={18} />
+                            <Music size={18} strokeWidth={1.5} />
                           </div>
                         )}
                         <span className="absolute inset-0 flex items-center justify-center bg-black/35 text-white">

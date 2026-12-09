@@ -91,15 +91,7 @@ const NICHE_GRAPH: NicheEntry[] = [
       'anime', 'edit', 'edits', 'amv', 'manga', 'otaku', 'cosplay',
       'cyberpunk', 'jujutsu', 'naruto', 'one piece', 'gojo', 'demon slayer',
     ],
-    related: ['phonk', 'cinema', 'games', 'musica', 'arte'],
-  },
-  {
-    niche: 'Cinema',
-    direct: [
-      'cinema', 'filme', 'filmes', 'serie', 'series', 'trailer', 'watch party',
-      'cena', 'terror', 'acao', 'ficcao', 'movie', 'trailers',
-    ],
-    related: ['anime', 'edit', 'musica', 'drama'],
+    related: ['phonk', 'games', 'musica', 'arte'],
   },
   {
     niche: 'Lifestyle',
@@ -107,7 +99,7 @@ const NICHE_GRAPH: NicheEntry[] = [
       'lifestyle', 'vlog', 'rotina', 'viagem', 'travel', 'treino', 'academia',
       'fit', 'fitness', 'moda', 'look', 'outfit', 'dia', 'cafe',
     ],
-    related: ['musica', 'humor', 'cinema'],
+    related: ['musica', 'humor'],
   },
   {
     niche: 'Humor / Memes',

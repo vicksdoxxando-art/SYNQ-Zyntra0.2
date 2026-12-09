@@ -1,18 +1,16 @@
-# Security Summary
+# Security & Architecture Summary
 
-- **Input & Render XSS Hardening:** Added unified HTML/script sanitization (`DOMPurify` + control-character stripping via `src/utils/sanitize.ts` and server-side `sanitizePlainText` in `server.ts`) across authentication inputs, profile fields, post captions, overlays, comments, chat messages, highlights, moments, and search/report surfaces.
-- **Session & Route Authorization:** Configured authentication cookies with `HttpOnly`, `SameSite=Strict`, and conditional `Secure` on HTTPS connections; verified unauthenticated calls to privileged endpoints (such as `POST /api/admin/action`) return `401 Unauthorized`.
-- **Neutral Cinema Player & Strict HTTPS Universal Local Addons:** Removed all hardcoded third-party streaming mirror URLs and server-side stream probing (`/api/cinema/probe-streams`). Default playback uses public metadata and official YouTube/open embeds. User-configured local addons (`Stremio manifest.json`/`stremio://` with IMDb/TMDB/Kitsu/AniList/catalog search, `.m3u`/`.m3u8` HLS via `hls.js`, and `.json` lists) are persisted exclusively in browser `localStorage`, gated behind an explicit legal disclaimer, executed purely client-side, and strictly validated to allow only public `https://` URLs while blocking `javascript:`, `data:`, `file:`, `vbscript:`, `http://`, and loopback/private hosts.
-- **Brand, Intellectual Property & Financial Compliance:** Replaced Meta trademarked labels (`Reels`/`Story`) with `Takes`/`Momentos`, fixed `Vicks.Offcial` to `Vicks.Official`, reframed quantitative crypto analytics strictly as descriptive statistical indicators, and added fixed non-recommendation financial compliance notices.
+- **Reviewed Files & Architecture Scope:** Audited Supabase SQL/RLS definitions (`supabase/schema.sql`), serverless and Express API handlers (`server/api-handler.ts`, `server.ts`, `api/index.mjs`), frontend authentication/sync (`src/components/LoginView.tsx`, `src/services/cloudSync.ts`, `src/services/callSignaling.ts`), media views (`src/components/ReelsView.tsx`, `src/utils/sanitize.ts`), and build manifests (`package.json`, `vercel.json`, `vite.config.ts`).
+- **Supabase Row-Level Security (RLS) & Field-Guard Triggers:** Added `public.is_founder_or_mod()`, `public.resolve_login_email(text)`, and `BEFORE UPDATE` field-guard triggers across `posts`, `comments`, `stories`, and `community_requests` so non-author users can only toggle reaction/bookmark/view/vote arrays without altering post content, author IDs, or request statuses. Enforced `reporter_id` and `status = 'open'` on `reports` inserts and `actor_id = auth.uid()::text` (or Founder/Mod) on `notifications` inserts. Dropped legacy Cinema/Watch Party tables (`watch_party_rooms`, `cinema_state`, `user_addons`).
+- **Server-Side AI Quota & Rate Limiting:** Hardened `POST /api/crypto/ai-analyze` in both `server/api-handler.ts` and `server.ts` with a strict `10 req/min` per-IP and per-user rate limit, payload capping (max 20 sanitized assets), and 5-minute (`300s`) shared response caching.
+- **Auth Resilience & Dependency Hygiene:** Updated `LoginView.tsx` and `cloudSync.ts` to translate `"provider is not enabled"` OAuth responses, read URL OAuth error callbacks, and always clear OAuth busy state on redirect errors, page focus/back navigation, or timeout so email/password buttons never freeze. Upgraded `esbuild` in `package.json` to `^0.28.0` to resolve the Vite 8 / `tsx` peer dependency conflict during Vercel `npm install`.
 
-## PoC Verification
+## Verification
 
-1. **TypeScript & Production Bundle Verification:**
-   - Executed `tsc --noEmit` (`lint_applet`) and Vite production build (`compile_applet` + `npm run build` generating `dist/` and `api/index.mjs`): passed with exit code `0` and zero TypeScript/build errors.
-2. **Removed Stream Proxy & Mirror Domain Check:**
-   - `GET /api/cinema/probe-streams` against live port `3000`: returned HTTP `404`.
-   - `GET /api/cinema/catalog?category=Filme&page=1`: returned `46` catalog items with `leaks: false` (zero third-party mirror URLs).
-3. **Access Control, Session Cookie & XSS Sanitization Live Checks:**
-   - `POST /api/admin/action` without credentials: returned HTTP `401`.
-   - `POST /api/auth/register` with `<b>Sec</b><script>alert(1)</script>`: returned `Set-Cookie: synq_sid=...; Path=/; HttpOnly; Max-Age=2592000; SameSite=Strict` and stripped HTML/script payload to `"Sec"`.
-   - `POST /api/posts` with `Oi <script>alert(1)</script><img src=x onerror=alert(2)> teste`: stored and returned sanitized caption `"Oi  teste"`.
+1. **Vercel `npm install`, TypeScript & Production Bundle Verification:**
+   - Verified `npm install --dry-run --no-audit --no-fund` exits with code `0` and zero peer dependency conflicts.
+   - Verified `tsc --noEmit` (`lint_applet`) and Vite + esbuild production build (`compile_applet`, rebuilding `dist/` and `api/index.mjs`) pass cleanly.
+2. **Crypto Gemini AI Quota & Rate-Limit Protection:**
+   - `POST /api/crypto/ai-analyze` enforces rate limiting (`429`) before Gemini invocation and caches responses (`300s`).
+3. **Standalone PWA/TWA Compliance & Removal of Legacy Cinema Module:**
+   - Removed all Cinema, Watch Party, Stremio, and WebTorrent modules, API endpoints, database tables, and UI navigation, keeping Feed, Takes, Chat (E2EE + Supabase Realtime), Calls (WebRTC), Crypto, Official Channel, and Profile intact.

@@ -31,7 +31,6 @@ import {
   cloudMarkNotificationsRead,
   cloudPatchChat,
   cloudPublishAnnouncement,
-  cloudSaveWatchParty,
   cloudSendMessage,
   cloudSentinelaShutdown,
   cloudSubmitReport,
@@ -137,6 +136,8 @@ export interface UserSettings {
   // Avançados - Privacidade
   privateAccount: boolean;
   allowDmsFrom: 'everyone' | 'followers' | 'nobody';
+  onlineStatusVisibility: 'everyone' | 'followers' | 'nobody';
+  musicVisibility: 'everyone' | 'followers' | 'nobody';
   showActivityStatus: boolean;
   readReceipts: boolean;
   confirmExternalLinks: boolean;
@@ -145,9 +146,11 @@ export interface UserSettings {
   blurSensitiveMedia: boolean;
   twoFactorEnabled: boolean;
   appLockEnabled: boolean;
+  protectChatCryptoWithPin: boolean;
   appLockTimeoutSec: 0 | 60 | 300;
   mutedKeywords: string[];
-  savedCinemaItems?: Array<Record<string, unknown>>;
+  blockedUserIds: string[];
+  mutedUserIds: string[];
 }
 
 export interface UserSecurity {
@@ -293,6 +296,7 @@ export interface ChatThread {
   customNickname?: string;
   muted?: boolean;
   blocked?: boolean;
+  disappearingMode?: 'off' | '24h' | '7d';
   statusText: string;
   unread: number;
   messages: ChatMessage[];
@@ -364,7 +368,7 @@ export interface ReportEntry {
 export interface CommunityRequest {
   id: string;
   title: string;
-  category: 'Movie' | 'Series' | 'Anime';
+  category: 'Recurso' | 'Comunidade' | 'Design';
   note: string;
   authorId: string;
   authorHandle: string;
@@ -377,9 +381,7 @@ export interface OfficialAnnouncement {
   id: string;
   title: string;
   body: string;
-  tag: 'Announcement' | 'Trailer' | 'Cinema';
-  videoUrl?: string;
-  posterUrl?: string;
+  tag: 'Announcement' | 'Update' | 'Security';
   createdAt: number;
 }
 
@@ -404,24 +406,6 @@ export interface LoginActivityEntry {
   device: string;
   sessionIp: string;
   createdAt: number;
-}
-
-export interface WatchPartyState {
-  roomId: string;
-  videoUrl: string;
-  title: string;
-  playing: boolean;
-  currentTime: number;
-  updatedAt: number;
-  ownerId?: string;
-  ownerName?: string;
-  ownerHandle?: string;
-  uploaderId?: string;
-  uploaderName?: string;
-  uploaderHandle?: string;
-  roomShutdown?: boolean;
-  shutdownAlertId?: string;
-  messages: { id: string; sender: string; text: string; createdAt: number }[];
 }
 
 export interface SentinelaParticipant {
@@ -464,7 +448,6 @@ const STORAGE_KEYS = {
   OFFICIAL_ANNOUNCEMENTS: 'synq_v4_official_announcements',
   NOTIFICATIONS: 'synq_v4_notifications',
   LOGIN_ACTIVITY: 'synq_v4_login_activity',
-  WATCH_PARTY: 'synq_v4_watch_party',
   SAVED_TRACKS: 'synq_v4_saved_tracks',
   SENTINELA_ALERTS: 'synq_v4_sentinela_alerts',
   DEVICE_ACCOUNT_IDS: 'synq_v4_device_accounts',
@@ -500,12 +483,6 @@ export const OFFICIAL_PRESETS: Array<{
     bio: 'Canal oficial principal e anúncios da plataforma SYNQ.',
   },
   {
-    id: 'synq-cinema',
-    name: 'SYNQ Cinema',
-    handle: '@synq.cinema',
-    bio: 'Estreias Watch Party, trailers e transmissões ao vivo SYNQ.',
-  },
-  {
     id: 'synq-suporte',
     name: 'SYNQ Suporte',
     handle: '@synq.suporte',
@@ -525,7 +502,6 @@ export const VIDEO_NICHES = [
   'Eletrônica',
   'Games',
   'Anime / Edit',
-  'Cinema',
   'Lifestyle',
   'Humor / Memes',
   'Música',
@@ -546,6 +522,8 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   reducedMotion: false,
   privateAccount: false,
   allowDmsFrom: 'everyone',
+  onlineStatusVisibility: 'everyone',
+  musicVisibility: 'everyone',
   showActivityStatus: true,
   readReceipts: true,
   confirmExternalLinks: true,
@@ -553,8 +531,11 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   blurSensitiveMedia: false,
   twoFactorEnabled: false,
   appLockEnabled: false,
+  protectChatCryptoWithPin: false,
   appLockTimeoutSec: 0,
   mutedKeywords: [],
+  blockedUserIds: [],
+  mutedUserIds: [],
 };
 
 export const DEFAULT_CONNECTIONS: UserConnection[] = [
@@ -1085,7 +1066,12 @@ export function hydrateFromCloudPayload(payload: {
 
     // Preserva contas oficiais (@synq.*) e contas locais válidas que não vêm da tabela Supabase profiles
     const preservedLocals = cleanExisting
-      .filter((a) => !remoteIds.has(a.id) && (a.isOfficial || isOfficialAccountId(a.id) || a.id.startsWith('usr-')))
+      .filter(
+        (a) =>
+          a.id !== 'synq-cinema' &&
+          !remoteIds.has(a.id) &&
+          (a.isOfficial || isOfficialAccountId(a.id) || a.id.startsWith('usr-'))
+      )
       .map(enforceRoleInvariant);
 
     const combined = [...mergedRemote, ...preservedLocals];
@@ -1148,10 +1134,8 @@ export function hydrateFromCloudPayload(payload: {
         ...c,
         participantIds: (c.participantIds || []).filter((id) => !purgedGhostIds.has(id)),
       }));
-    const dedupedChats = dedupeChatThreads(
-      cleanChats,
-      getCurrentUserId() ?? undefined,
-      effectiveAccounts
+    const dedupedChats = pruneDisappearingMessages(
+      dedupeChatThreads(cleanChats, getCurrentUserId() ?? undefined, effectiveAccounts)
     );
     writeJson(STORAGE_KEYS.CHATS, dedupedChats);
   }
@@ -1301,22 +1285,6 @@ export function canModerateTarget(
     return target.role === 'user';
   }
   return false;
-}
-
-export function canModerateCinema(user: AuthUser | null | undefined): boolean {
-  if (!user) return false;
-  if (isFounderUser(user) || user.role === 'owner' || user.role === 'moderator' || Boolean(user.isOfficial)) {
-    return true;
-  }
-  return canAccessFounderDashboard(user);
-}
-
-export function canAccessCinemaTab(user: AuthUser | null | undefined): boolean {
-  if (!user || user.suspended || user.banned) return false;
-  if (isFounderUser(user) || user.role === 'owner' || user.role === 'moderator' || Boolean(user.isOfficial)) {
-    return true;
-  }
-  return canAccessFounderDashboard(user);
 }
 
 export function resolveBadgeTier(user: Pick<AuthUser, 'badgeTier' | 'verified' | 'email' | 'isOfficial' | 'isFounder' | 'id'>): VerificationTier {
@@ -1536,7 +1504,10 @@ export function getAccounts(): AuthUser[] {
   const raw = readJson<AuthUser[]>(STORAGE_KEYS.ACCOUNTS, []);
   let changed = false;
   const ghostIds = raw.filter(isLegacyGhostRecord).map((a) => a.id);
-  const next = raw.filter((a) => !isLegacyGhostRecord(a));
+  const next = raw.filter((a) => a.id !== 'synq-cinema' && !isLegacyGhostRecord(a));
+  if (raw.some((a) => a.id === 'synq-cinema')) {
+    changed = true;
+  }
   if (ghostIds.length > 0) {
     changed = true;
     const currentId = getCurrentUserId();
@@ -2166,7 +2137,11 @@ export function updateUserSettings(
   return updateUser(userId, { settings: mergedSettings });
 }
 
-export async function setUserPin(userId: string, newPin: string): Promise<AuthUser | null> {
+export async function setUserPin(
+  userId: string,
+  newPin: string,
+  options?: { enableAppLock?: boolean; protectChatCrypto?: boolean }
+): Promise<AuthUser | null> {
   const clean = newPin.trim();
   if (!/^\d{4,6}$/.test(clean)) return null;
   const accounts = getAccounts();
@@ -2174,11 +2149,22 @@ export async function setUserPin(userId: string, newPin: string): Promise<AuthUs
   if (!target) return null;
   const salt = target.security?.salt || generateSalt();
   const pinHash = await hashSecret(clean, salt);
+  const nextAppLock =
+    options?.enableAppLock !== undefined
+      ? options.enableAppLock
+      : options?.protectChatCrypto !== undefined
+        ? Boolean(target.settings?.appLockEnabled)
+        : true;
+  const nextProtectChatCrypto =
+    options?.protectChatCrypto !== undefined
+      ? options.protectChatCrypto
+      : Boolean(target.settings?.protectChatCryptoWithPin);
   return updateUser(userId, {
     settings: {
       ...DEFAULT_USER_SETTINGS,
       ...(target.settings ?? {}),
-      appLockEnabled: true,
+      appLockEnabled: nextAppLock,
+      protectChatCryptoWithPin: nextProtectChatCrypto,
     },
     security: {
       ...(target.security ?? { failedAttempts: 0 }),
@@ -2200,6 +2186,7 @@ export function disableUserPin(userId: string): AuthUser | null {
       ...DEFAULT_USER_SETTINGS,
       ...(target.settings ?? {}),
       appLockEnabled: false,
+      protectChatCryptoWithPin: false,
     },
     security: {
       ...(target.security ?? { salt: generateSalt(), failedAttempts: 0 }),
@@ -2382,6 +2369,18 @@ export function canSendDirectMessage(
   sender: AuthUser,
   recipient: AuthUser
 ): { allowed: boolean; reason?: string } {
+  if (sender.settings?.blockedUserIds?.includes(recipient.id)) {
+    return {
+      allowed: false,
+      reason: `Você bloqueou ${recipient.handle}. Desbloqueie para enviar mensagens.`,
+    };
+  }
+  if (recipient.settings?.blockedUserIds?.includes(sender.id)) {
+    return {
+      allowed: false,
+      reason: `${recipient.handle} restringiu interações com sua conta.`,
+    };
+  }
   if (isFounderUser(sender) || recipient.isOfficial) return { allowed: true };
   const rule = recipient.settings?.allowDmsFrom ?? 'everyone';
   if (rule === 'nobody') {
@@ -2402,6 +2401,149 @@ export function canSendDirectMessage(
     }
   }
   return { allowed: true };
+}
+
+export function canInitiateCall(
+  caller: AuthUser,
+  recipient?: AuthUser | null
+): { allowed: boolean; reason?: string } {
+  if (!recipient) return { allowed: true };
+  if (caller.settings?.blockedUserIds?.includes(recipient.id)) {
+    return {
+      allowed: false,
+      reason: `Você bloqueou ${recipient.handle}. Desbloqueie para ligar.`,
+    };
+  }
+  if (recipient.settings?.blockedUserIds?.includes(caller.id)) {
+    return {
+      allowed: false,
+      reason: `${recipient.handle} restringiu chamadas e mensagens.`,
+    };
+  }
+  if (isFounderUser(caller) || recipient.isOfficial) return { allowed: true };
+  const rule = recipient.settings?.allowDmsFrom ?? 'everyone';
+  if (rule === 'nobody') {
+    return {
+      allowed: false,
+      reason: `${recipient.handle} desativou DMs e chamadas.`,
+    };
+  }
+  if (rule === 'followers') {
+    const allowed =
+      recipient.followingList.includes(caller.id) ||
+      recipient.followersList.includes(caller.id);
+    if (!allowed) {
+      return {
+        allowed: false,
+        reason: `${recipient.handle} aceita chamadas apenas de seguidores.`,
+      };
+    }
+  }
+  return { allowed: true };
+}
+
+function checkThreeLevelPrivacy(
+  viewer: AuthUser | null | undefined,
+  target: AuthUser | null | undefined,
+  rule: 'everyone' | 'followers' | 'nobody' | undefined
+): boolean {
+  if (!target) return false;
+  if (viewer && viewer.id === target.id) return true;
+  const effective = rule ?? 'everyone';
+  if (effective === 'nobody') return false;
+  if (effective === 'followers') {
+    if (!viewer) return false;
+    return (
+      target.followersList.includes(viewer.id) ||
+      target.followingList.includes(viewer.id)
+    );
+  }
+  return true;
+}
+
+export function canViewOnlineStatus(
+  viewer: AuthUser | null | undefined,
+  target: AuthUser | null | undefined
+): boolean {
+  if (!target) return false;
+  if (target.settings?.showActivityStatus === false) return false;
+  return checkThreeLevelPrivacy(viewer, target, target.settings?.onlineStatusVisibility);
+}
+
+export function canViewMusicWidget(
+  viewer: AuthUser | null | undefined,
+  target: AuthUser | null | undefined
+): boolean {
+  if (!target) return false;
+  return checkThreeLevelPrivacy(viewer, target, target.settings?.musicVisibility);
+}
+
+export function toggleBlockedUser(currentUserId: string, targetUserId: string): boolean {
+  if (!currentUserId || !targetUserId || currentUserId === targetUserId) return false;
+  const accounts = getAccounts();
+  const current = accounts.find((a) => a.id === currentUserId);
+  if (!current) return false;
+  const existing = current.settings?.blockedUserIds ?? [];
+  const nextBlocked = !existing.includes(targetUserId);
+  const nextIds = nextBlocked
+    ? Array.from(new Set([...existing, targetUserId]))
+    : existing.filter((id) => id !== targetUserId);
+  updateUserSettings(currentUserId, { blockedUserIds: nextIds });
+  const dmId = makeDmChatId(currentUserId, targetUserId);
+  const chats = getChats();
+  let chatChanged = false;
+  const updatedChats = chats.map((c) => {
+    if (
+      !c.isGroup &&
+      !c.isOfficial &&
+      (c.id === dmId || c.peerId === targetUserId || c.participantIds?.includes(targetUserId))
+    ) {
+      if (Boolean(c.blocked) !== nextBlocked) {
+        chatChanged = true;
+        void cloudPatchChat(c.id, { blocked: nextBlocked });
+        return { ...c, blocked: nextBlocked };
+      }
+    }
+    return c;
+  });
+  if (chatChanged) {
+    writeJson(STORAGE_KEYS.CHATS, updatedChats);
+  }
+  return nextBlocked;
+}
+
+export function toggleMutedUser(currentUserId: string, targetUserId: string): boolean {
+  if (!currentUserId || !targetUserId || currentUserId === targetUserId) return false;
+  const accounts = getAccounts();
+  const current = accounts.find((a) => a.id === currentUserId);
+  if (!current) return false;
+  const existing = current.settings?.mutedUserIds ?? [];
+  const nextMuted = !existing.includes(targetUserId);
+  const nextIds = nextMuted
+    ? Array.from(new Set([...existing, targetUserId]))
+    : existing.filter((id) => id !== targetUserId);
+  updateUserSettings(currentUserId, { mutedUserIds: nextIds });
+  const dmId = makeDmChatId(currentUserId, targetUserId);
+  const chats = getChats();
+  let chatChanged = false;
+  const updatedChats = chats.map((c) => {
+    if (
+      !c.isGroup &&
+      !c.isOfficial &&
+      (c.id === dmId || c.peerId === targetUserId || c.participantIds?.includes(targetUserId))
+    ) {
+      if (Boolean(c.muted) !== nextMuted) {
+        chatChanged = true;
+        void cloudPatchChat(c.id, { muted: nextMuted });
+        return { ...c, muted: nextMuted };
+      }
+    }
+    return c;
+  });
+  if (chatChanged) {
+    writeJson(STORAGE_KEYS.CHATS, updatedChats);
+  }
+  return nextMuted;
 }
 
 export interface ModerationCallOptions {
@@ -2916,7 +3058,7 @@ export function toggleCommentLike(postId: string, commentId: string, userId: str
 
 export function deleteComment(postId: string, commentId: string, actorId: string): Post[] {
   const actor = getAccounts().find((a) => a.id === actorId);
-  const canModerate = canModerateCinema(actor);
+  const canModerate = canModerateUsers(actor) || Boolean(actor?.isOfficial);
   const posts = getPosts().map((p) => {
     if (p.id !== postId) return p;
     const target = (p.comments || []).find((c) => c.id === commentId);
@@ -3275,6 +3417,17 @@ export function dedupeChatThreads(
   return [...specialOrGroups, ...dedupedDms];
 }
 
+export function pruneDisappearingMessages(chats: ChatThread[]): ChatThread[] {
+  const now = Date.now();
+  return chats.map((c) => {
+    if (!c.disappearingMode || c.disappearingMode === 'off') return c;
+    const ttlMs = c.disappearingMode === '24h' ? EPHEMERAL_TTL_24H_MS : 7 * EPHEMERAL_TTL_24H_MS;
+    const filtered = c.messages.filter((m) => now - (m.createdAt || 0) <= ttlMs);
+    if (filtered.length === c.messages.length) return c;
+    return { ...c, messages: filtered };
+  });
+}
+
 // Chats & Chat Notes
 export function getChats(): ChatThread[] {
   const brand = getBrandName();
@@ -3307,8 +3460,11 @@ export function getChats(): ChatThread[] {
     : officialSeed;
   const rest = list.filter((c) => c.id !== 'thread-official');
   const combined = [official, ...rest];
-  const deduped = dedupeChatThreads(combined, getCurrentUserId() ?? undefined);
-  if (deduped.length !== list.length) {
+  const deduped = pruneDisappearingMessages(dedupeChatThreads(combined, getCurrentUserId() ?? undefined));
+  if (
+    deduped.length !== list.length ||
+    deduped.some((c, idx) => c.messages.length !== list[idx]?.messages?.length)
+  ) {
     writeJson(STORAGE_KEYS.CHATS, deduped);
   }
   return deduped;
@@ -3394,7 +3550,7 @@ export function createGroupThread(input: {
   memberIds: string[];
 }): ChatThread {
   const chats = getChats();
-  const title = sanitizeSingleLineInput(input.title, 60) || 'Grupo Watch Party';
+  const title = sanitizeSingleLineInput(input.title, 60) || 'Grupo SYNQ';
   const groupId = `grp-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
   const participants = Array.from(new Set([input.currentUserId, ...input.memberIds]));
   const created: ChatThread = {
@@ -3588,7 +3744,7 @@ export function applyIncomingChatMessageDelta(input: {
           : [message.senderId],
     peerId: threadMeta?.isGroup ? chatId : peerAcc?.id || otherId,
     peerName: threadMeta?.isGroup
-      ? threadMeta?.title || 'Grupo Watch Party'
+      ? threadMeta?.title || 'Grupo SYNQ'
       : peerAcc?.name || message.senderName || 'Usuário SYNQ',
     peerHandle: threadMeta?.isGroup
       ? `${Math.max(1, participants.length)} membros`
@@ -3605,10 +3761,37 @@ export function applyIncomingChatMessageDelta(input: {
 
 export function updateChatDetails(
   chatId: string,
-  patch: Partial<Pick<ChatThread, 'muted' | 'blocked' | 'customNickname'>>
+  patch: Partial<Pick<ChatThread, 'muted' | 'blocked' | 'customNickname' | 'disappearingMode'>>
 ): ChatThread[] {
-  const chats = getChats().map((c) => (c.id === chatId ? { ...c, ...patch } : c));
+  const current = getChats();
+  const targetThread = current.find((c) => c.id === chatId);
+  const chats = pruneDisappearingMessages(
+    current.map((c) => (c.id === chatId ? { ...c, ...patch } : c))
+  );
   writeJson(STORAGE_KEYS.CHATS, chats);
+
+  const currentUserId = getCurrentUserId();
+  if (currentUserId && targetThread && !targetThread.isGroup && !targetThread.isOfficial) {
+    const peerId = targetThread.peerId;
+    const owner = getAccounts().find((a) => a.id === currentUserId);
+    if (owner && peerId) {
+      if (typeof patch.blocked === 'boolean') {
+        const prev = owner.settings?.blockedUserIds ?? [];
+        const nextIds = patch.blocked
+          ? Array.from(new Set([...prev, peerId]))
+          : prev.filter((id) => id !== peerId);
+        updateUserSettings(currentUserId, { blockedUserIds: nextIds });
+      }
+      if (typeof patch.muted === 'boolean') {
+        const prev = owner.settings?.mutedUserIds ?? [];
+        const nextIds = patch.muted
+          ? Array.from(new Set([...prev, peerId]))
+          : prev.filter((id) => id !== peerId);
+        updateUserSettings(currentUserId, { mutedUserIds: nextIds });
+      }
+    }
+  }
+
   void cloudPatchChat(chatId, patch);
   return chats;
 }
@@ -3770,8 +3953,7 @@ export function getOfficialAnnouncements(): OfficialAnnouncement[] {
 export function publishOfficialAnnouncement(input: {
   title: string;
   body: string;
-  tag: 'Announcement' | 'Trailer' | 'Cinema';
-  videoUrl?: string;
+  tag: 'Announcement' | 'Update' | 'Security';
 }): OfficialAnnouncement[] {
   const list = getOfficialAnnouncements();
   const created: OfficialAnnouncement = {
@@ -3779,7 +3961,6 @@ export function publishOfficialAnnouncement(input: {
     title: sanitizeSingleLineInput(input.title, 120),
     body: sanitizeTextInput(input.body, 2000),
     tag: input.tag,
-    videoUrl: input.videoUrl?.trim() || undefined,
     createdAt: Date.now(),
   };
   const next = [created, ...list];
@@ -3789,7 +3970,6 @@ export function publishOfficialAnnouncement(input: {
     title: created.title,
     body: created.body,
     tag: created.tag,
-    videoUrl: created.videoUrl,
   });
   return next;
 }
@@ -3800,7 +3980,7 @@ export function getCommunityRequests(): CommunityRequest[] {
 
 export function createCommunityRequest(input: {
   title: string;
-  category: 'Movie' | 'Series' | 'Anime';
+  category: 'Recurso' | 'Comunidade' | 'Design';
   note: string;
   user: AuthUser;
 }): CommunityRequest[] {
@@ -3932,59 +4112,6 @@ export function clearLoginActivity(): LoginActivityEntry[] {
   return [];
 }
 
-// Watch Party Synced Room + IA Sentinela Forensic Protection
-export function getWatchParty(roomId: string): WatchPartyState {
-  const key = `${STORAGE_KEYS.WATCH_PARTY}_${roomId}`;
-  return readJson<WatchPartyState>(key, {
-    roomId,
-    videoUrl: '',
-    title: `Sala Cinema ${getBrandName()}`,
-    playing: false,
-    currentTime: 0,
-    updatedAt: 0,
-    messages: [],
-  });
-}
-
-export function saveWatchParty(state: WatchPartyState): void {
-  const key = `${STORAGE_KEYS.WATCH_PARTY}_${state.roomId}`;
-  writeJson(key, state);
-  if (!state.videoUrl.startsWith('blob:')) {
-    void cloudSaveWatchParty(state);
-  }
-}
-
-const CRITICAL_CSAM_PATTERNS: RegExp[] = [
-  /\bcsam\b/i,
-  /\bcritical_csam\b/i,
-  /child[\s._-]*(porn|exploitation|abuse|sex)/i,
-  /underage[\s._-]*(leak|sex|nude|exploit)/i,
-  /minor[\s._-]*(exploit|abuse|porn|nude)/i,
-  /\bcp[\s._-]*(leak|pack|mega|folder|video)\b/i,
-  /\bpedo(philia|file)?\b/i,
-];
-
-export function scanWatchPartyContent(text: string): {
-  safe: boolean;
-  code?: 'CRITICAL_CSAM';
-  reason?: string;
-} {
-  const normalized = text.trim();
-  if (!normalized) return { safe: true };
-
-  // Mature cinema (e.g. 50 Shades of Grey / R-rated films) is allowed freely
-  for (const rx of CRITICAL_CSAM_PATTERNS) {
-    if (rx.test(normalized)) {
-      return {
-        safe: false,
-        code: 'CRITICAL_CSAM',
-        reason: 'Severe illegal exploitation signature detected by IA Sentinela.',
-      };
-    }
-  }
-  return { safe: true };
-}
-
 export function getSentinelaAlerts(): SentinelaAlert[] {
   return readJson<SentinelaAlert[]>(STORAGE_KEYS.SENTINELA_ALERTS, []);
 }
@@ -4017,18 +4144,6 @@ export function triggerSentinelaShutdown(input: {
     status: 'active_freeze',
   };
   writeJson(STORAGE_KEYS.SENTINELA_ALERTS, [alert, ...alerts]);
-
-  // Shut down room and kill offending link immediately
-  const existingRoom = getWatchParty(input.roomId);
-  saveWatchParty({
-    ...existingRoom,
-    videoUrl: '',
-    playing: false,
-    currentTime: 0,
-    roomShutdown: true,
-    shutdownAlertId: alert.id,
-    updatedAt: Date.now(),
-  });
 
   // Freeze offending uploader account immediately (never founder)
   const uploaderAcct = getAccounts().find((a) => a.id === input.uploader.uid);

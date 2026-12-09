@@ -6,17 +6,18 @@ import {
   BellOff,
   Check,
   Clock,
-  Film,
+  ExternalLink,
   Image as ImageIcon,
   Info,
   Lock,
-  Music2,
+  Music,
   Pause,
   Phone,
   Play,
   Plus,
   Search,
   Send,
+  ShieldAlert,
   Smile,
   Sticker,
   Trash2,
@@ -26,8 +27,10 @@ import {
 } from 'lucide-react';
 import {
   buildNewUser,
+  canInitiateCall,
   canModerateUsers,
   canSendDirectMessage,
+  canViewOnlineStatus,
   createChatThread,
   createGroupThread,
   deleteChatNote,
@@ -49,6 +52,7 @@ import { OfficialChannelView } from '@/components/OfficialChannelView';
 import { ChatDetailsSheet } from '@/components/ChatDetailsSheet';
 import { MusicPickerSheet } from '@/components/MusicPickerSheet';
 import { PLATFORM_META, PlatformIcon } from '@/components/BrandIcons';
+import { AnimatedIcon } from '@/components/AnimatedIcon';
 import type { ConnectionPlatform } from '@/store';
 import type { ActiveCallSession } from '@/components/CallOverlay';
 import type { ReportTarget } from '@/components/ReportModal';
@@ -61,6 +65,7 @@ import {
   type DevicePermissionState,
 } from '@/utils/deviceNotifications';
 import { formatDuration, timeAgo } from '@/utils/format';
+import { parseMessageWithAntiPhishing, type ParsedLinkSegment } from '@/utils/phishing';
 import { sanitizeRenderText, sanitizeSingleLineInput, sanitizeTextInput } from '@/utils/sanitize';
 import stickerOk from '@/assets/images/synq_sticker_ok_1796321639441.jpg';
 import stickerLaugh from '@/assets/images/synq_sticker_laugh_1796321640093.jpg';
@@ -79,12 +84,6 @@ interface ChatViewProps {
   onDeleteMessage?: (chatId: string, msgId: string) => void;
   onMarkRead: (chatId: string) => void;
   onStartCall: (call: ActiveCallSession) => void;
-  onOpenWatchParty: (
-    roomId: string,
-    title: string,
-    initialVideoUrl?: string,
-    isPublicRoom?: boolean
-  ) => void;
   onChatsChanged: () => void;
   onRequestsChanged: () => void;
   onReport: (target: ReportTarget) => void;
@@ -109,12 +108,16 @@ const CHAT_STICKERS: Array<{ id: string; label: string; dataUrl: string }> = [
   { id: 'synq-sleepy', label: 'Soninho', dataUrl: stickerSleepy },
 ];
 
-function getPeerLiveActivity(peer: AuthUser | undefined, nowMs: number): {
+function getPeerLiveActivity(
+  viewer: AuthUser,
+  peer: AuthUser | undefined,
+  nowMs: number
+): {
   kind: 'spotify' | 'game';
   platform: ConnectionPlatform;
   label: string;
 } | null {
-  if (!peer || peer.settings?.showActivityStatus === false) return null;
+  if (!peer || !canViewOnlineStatus(viewer, peer)) return null;
   const spotifyConn = peer.connections?.find((c) => c.platform === 'spotify');
   if (spotifyConn?.connected && peer.spotifyActivity?.active && peer.spotifyActivity?.title) {
     return {
@@ -150,7 +153,6 @@ export function ChatView({
   onDeleteMessage,
   onMarkRead,
   onStartCall,
-  onOpenWatchParty,
   onChatsChanged,
   onRequestsChanged,
   onReport,
@@ -169,6 +171,8 @@ export function ChatView({
   const [groupTitle, setGroupTitle] = useState('');
   const [groupMembers, setGroupMembers] = useState<string[]>([]);
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [callNotice, setCallNotice] = useState('');
+  const [pendingPhishingLink, setPendingPhishingLink] = useState<ParsedLinkSegment | null>(null);
 
   // Chat Note states
   const myNote = chatNotes.find((n) => n.userId === user.id) || null;
@@ -465,7 +469,7 @@ export function ChatView({
     activeThread && !activeThread.isGroup
       ? accounts.find((a) => a.id === activeThread.peerId)
       : undefined;
-  const activePeerLive = getPeerLiveActivity(activePeer, nowMs);
+  const activePeerLive = getPeerLiveActivity(user, activePeer, nowMs);
 
   const otherNotes = chatNotes.filter((n) => n.userId !== user.id);
 
@@ -489,9 +493,9 @@ export function ChatView({
             <button
               type="button"
               onClick={() => setNewChatOpen(true)}
-              className="flex min-h-[36px] items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-black whitespace-nowrap shrink-0"
+              className="flex min-h-[36px] items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-[#132133] whitespace-nowrap shrink-0"
             >
-              <Plus size={14} />
+              <AnimatedIcon icon={Plus} size={14} className="text-[#132133]" />
               Novo Chat
             </button>
           </div>
@@ -546,7 +550,7 @@ export function ChatView({
                 className="flex flex-col items-center"
               >
                 <div className="mb-1 flex min-h-[26px] max-w-[74px] items-center gap-1 rounded-xl bg-surface-2 px-2 py-1 text-[10px] leading-tight text-text-2 hairline">
-                  {myNote?.music && <Music2 size={10} className="shrink-0 text-up" />}
+                  {myNote?.music && <Music size={10} strokeWidth={1.5} className="shrink-0 text-up" />}
                   <span className="truncate">
                     {myNote ? myNote.text || myNote.music?.title : 'Nota…'}
                   </span>
@@ -557,9 +561,9 @@ export function ChatView({
                 type="button"
                 aria-label="Editar sua nota"
                 onClick={() => openNoteComposer()}
-                className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-white text-black ring-2 ring-[#0B0B0D]"
+                className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-white text-[#132133] ring-2 ring-[#0B0B0D]"
               >
-                <Plus size={12} strokeWidth={2.6} />
+                <Plus size={12} strokeWidth={1.5} />
               </button>
             </div>
             <span className="max-w-full truncate text-[11px] text-text-2">Sua nota</span>
@@ -574,7 +578,7 @@ export function ChatView({
             >
               <div className="flex flex-col items-center">
                 <div className="mb-1 flex min-h-[26px] max-w-[74px] items-center gap-1 rounded-xl bg-surface-2 px-2 py-1 text-[10px] leading-tight text-white hairline">
-                  {note.music && <Music2 size={10} className="shrink-0 text-up" />}
+                  {note.music && <Music size={10} strokeWidth={1.5} className="shrink-0 text-up" />}
                   <span className="truncate">{note.text || note.music?.title}</span>
                 </div>
                 <Avatar name={note.name} src={note.avatar} size={48} ring />
@@ -591,7 +595,7 @@ export function ChatView({
             const peerAcct = !chat.isGroup
               ? accounts.find((a) => a.id === chat.peerId)
               : undefined;
-            const peerLive = getPeerLiveActivity(peerAcct, nowMs);
+            const peerLive = getPeerLiveActivity(user, peerAcct, nowMs);
             const isSelected = selectedId === chat.id;
 
             return (
@@ -675,18 +679,6 @@ export function ChatView({
                     </div>
                   </div>
                 </div>
-
-                {!chat.isOfficial && (
-                  <button
-                    type="button"
-                    onClick={() => onOpenWatchParty(chat.id, displayName, undefined, false)}
-                    aria-label={`Assistir juntos com ${displayName}`}
-                    title="Assistir Juntos"
-                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-surface-2 text-up hover:bg-surface-3"
-                  >
-                    <Film size={16} />
-                  </button>
-                )}
               </div>
             );
           })}
@@ -707,9 +699,6 @@ export function ChatView({
             user={user}
             requests={requests}
             onBack={() => setSelectedId(null)}
-            onLaunchWatchParty={(videoUrl, title) =>
-              onOpenWatchParty('cinema', title || `Cinema Oficial ${getBrandName()}`, videoUrl, true)
-            }
             onRequestsChanged={onRequestsChanged}
           />
         </div>
@@ -720,9 +709,9 @@ export function ChatView({
               <button
                 onClick={() => setSelectedId(null)}
                 aria-label="Voltar às mensagens"
-                className="flex h-9 w-9 items-center justify-center rounded-full text-text-2 hover:bg-white/5 hover:text-text md:hidden"
+                className="flex h-9 w-9 items-center justify-center rounded-full text-[#526B7E] hover:bg-white/5 hover:text-white md:hidden"
               >
-                <ArrowLeft size={19} />
+                <AnimatedIcon icon={ArrowLeft} size={19} />
               </button>
               <div
                 role={!activeThread.isGroup || activeThread.isOfficial ? 'button' : undefined}
@@ -783,44 +772,48 @@ export function ChatView({
                         title="Criptografia de ponta a ponta (ECDH + AES-GCM) ativa"
                         className="inline-flex items-center text-up/90"
                       >
-                        <Lock size={11} />
+                        <Lock size={11} strokeWidth={1.5} />
                       </span>
                     )}
-                    {activeThread.muted && <BellOff size={12} className="shrink-0 text-text-3" />}
+                    {activeThread.disappearingMode && activeThread.disappearingMode !== 'off' && (
+                      <span
+                        title={`Mensagens temporárias (${activeThread.disappearingMode})`}
+                        className="inline-flex items-center gap-0.5 rounded bg-surface-2 px-1 py-0.5 text-[9px] font-semibold text-[#2C647E] hairline"
+                      >
+                        <Clock size={9} strokeWidth={1.5} />
+                        {activeThread.disappearingMode}
+                      </span>
+                    )}
+                    {activeThread.muted && <BellOff size={12} strokeWidth={1.5} className="shrink-0 text-text-3" />}
                   </div>
                   <div className="truncate text-[11px] text-text-3">
                     {activeThread.blocked
                       ? 'Bloqueado'
                       : activePeerLive
                         ? activePeerLive.label
-                        : activeThread.statusText}
+                        : !activeThread.isGroup && activePeer && !canViewOnlineStatus(user, activePeer)
+                          ? 'Status oculto pela privacidade'
+                          : activeThread.statusText}
                   </div>
                 </div>
               </div>
             </div>
 
             <div className="flex items-center gap-0.5">
-              {/* Watch Together Cinema Room icon */}
-              <button
-                type="button"
-                onClick={() =>
-                  onOpenWatchParty(
-                    activeThread.id,
-                    activeThread.customNickname || activeThread.peerName,
-                    undefined,
-                    Boolean(activeThread.isOfficial)
-                  )
-                }
-                aria-label="Sala de Cinema Watch Party"
-                title="Assistir Juntos"
-                className="flex h-9 w-9 items-center justify-center rounded-full text-up hover:bg-white/5"
-              >
-                <Film size={18} />
-              </button>
-
               <button
                 type="button"
                 onClick={() => {
+                  if (activeThread.blocked) {
+                    setCallNotice('Desbloqueie o contato para iniciar uma chamada.');
+                    window.setTimeout(() => setCallNotice(''), 3200);
+                    return;
+                  }
+                  const callCheck = activeThread.isGroup ? { allowed: true } : canInitiateCall(user, activePeer);
+                  if (!callCheck.allowed) {
+                    setCallNotice(callCheck.reason || 'Chamadas restritas por este usuário.');
+                    window.setTimeout(() => setCallNotice(''), 3200);
+                    return;
+                  }
                   unlockCallAudioInGesture();
                   const targets = activeThread.participantIds.filter((id) => id !== user.id);
                   const primaryPeerId = activePeer?.id || targets[0] || activeThread.peerId;
@@ -839,14 +832,25 @@ export function ChatView({
                   });
                 }}
                 aria-label="Iniciar chamada de voz"
-                className="flex h-9 w-9 items-center justify-center rounded-full text-text-2 hover:bg-white/5 hover:text-white"
+                className="flex h-9 w-9 items-center justify-center rounded-full text-[#526B7E] hover:bg-white/5 hover:text-white"
               >
-                <Phone size={17} />
+                <AnimatedIcon icon={Phone} size={17} />
               </button>
 
               <button
                 type="button"
                 onClick={() => {
+                  if (activeThread.blocked) {
+                    setCallNotice('Desbloqueie o contato para iniciar uma chamada.');
+                    window.setTimeout(() => setCallNotice(''), 3200);
+                    return;
+                  }
+                  const callCheck = activeThread.isGroup ? { allowed: true } : canInitiateCall(user, activePeer);
+                  if (!callCheck.allowed) {
+                    setCallNotice(callCheck.reason || 'Chamadas restritas por este usuário.');
+                    window.setTimeout(() => setCallNotice(''), 3200);
+                    return;
+                  }
                   unlockCallAudioInGesture();
                   const targets = activeThread.participantIds.filter((id) => id !== user.id);
                   const primaryPeerId = activePeer?.id || targets[0] || activeThread.peerId;
@@ -865,23 +869,29 @@ export function ChatView({
                   });
                 }}
                 aria-label="Iniciar chamada de vídeo"
-                className="flex h-9 w-9 items-center justify-center rounded-full text-text-2 hover:bg-white/5 hover:text-white"
+                className="flex h-9 w-9 items-center justify-center rounded-full text-[#526B7E] hover:bg-white/5 hover:text-white"
               >
-                <Video size={18} />
+                <AnimatedIcon icon={Video} size={18} />
               </button>
 
               <button
                 type="button"
                 onClick={() => setDetailsOpen(true)}
                 aria-label="Detalhes do chat"
-                className="flex h-9 w-9 items-center justify-center rounded-full text-text-2 hover:bg-white/5 hover:text-white"
+                className="flex h-9 w-9 items-center justify-center rounded-full text-[#526B7E] hover:bg-white/5 hover:text-white"
               >
-                <Info size={17} />
+                <AnimatedIcon icon={Info} size={17} />
               </button>
             </div>
           </header>
 
-          {/* Live Discord Activity Banner inside DM if active */}
+          {callNotice && (
+            <div className="bg-down/15 px-4 py-2 text-center text-[11px] font-medium text-down hairline-b">
+              {callNotice}
+            </div>
+          )}
+
+          {/* Live Activity Banner inside DM if visible */}
           {activePeerLive && !activeThread.blocked && (
             <div className="flex items-center gap-2 bg-surface-1 px-4 py-2 text-xs text-up hairline-b">
               <PlatformIcon platform={activePeerLive.platform} size={14} className="shrink-0" />
@@ -893,7 +903,7 @@ export function ChatView({
           <div className="flex-1 space-y-2.5 overflow-y-auto px-3.5 py-3">
             {activeThread.messages.length === 0 && (
               <p className="py-10 text-center text-xs text-text-3">
-                Diga olá ou toque no ícone de cinema acima para iniciar uma Watch Party.
+                Nenhuma mensagem ainda. Diga olá para iniciar a conversa!
               </p>
             )}
             {activeThread.messages.map((msg) => {
@@ -929,7 +939,51 @@ export function ChatView({
                           )}
                         </div>
                       )}
-                      {msg.text && <p className="break-words">{sanitizeRenderText(msg.text)}</p>}
+                      {msg.text && (() => {
+                        const cleanText = sanitizeRenderText(msg.text);
+                        const segments = parseMessageWithAntiPhishing(cleanText);
+                        return (
+                          <div className="break-words">
+                            <p className="whitespace-pre-wrap">
+                              {segments.map((seg, sIdx) =>
+                                seg.type === 'link' ? (
+                                  <button
+                                    key={`${msg.id}-lnk-${sIdx}`}
+                                    type="button"
+                                    onClick={() => {
+                                      setPendingPhishingLink(seg);
+                                    }}
+                                    className={`inline-flex items-center gap-1 rounded px-1 py-0.5 text-left underline decoration-1 underline-offset-2 transition ${
+                                      seg.riskLevel === 'high'
+                                        ? 'bg-down/15 font-semibold text-down'
+                                        : seg.riskLevel === 'caution'
+                                          ? 'bg-amber-500/15 font-medium text-amber-500'
+                                          : mine
+                                            ? 'font-medium text-[#2C647E] hover:opacity-80'
+                                            : 'font-medium text-up hover:opacity-80'
+                                    }`}
+                                  >
+                                    {seg.riskLevel !== 'safe' && (
+                                      <ShieldAlert size={11} strokeWidth={1.5} className="shrink-0" />
+                                    )}
+                                    <span className="break-all">{seg.value}</span>
+                                  </button>
+                                ) : (
+                                  <span key={`${msg.id}-txt-${sIdx}`}>{seg.value}</span>
+                                )
+                              )}
+                            </p>
+                            {segments.some((s) => s.type === 'link' && s.riskLevel !== 'safe') && (
+                              <div className="mt-1.5 flex items-center gap-1.5 rounded-lg bg-amber-500/15 px-2 py-1 text-[10px] font-medium text-amber-400">
+                                <ShieldAlert size={11} strokeWidth={1.5} className="shrink-0" />
+                                <span>
+                                  Escudo Anti-Phishing: {segments.some((s) => s.isShortener) ? 'link encurtado ou suspeito detectado' : 'link externo não verificado'}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   )}
                   <div className="mt-0.5 flex items-center gap-1.5 px-1">
@@ -1093,19 +1147,19 @@ export function ChatView({
                   type="button"
                   onClick={() => fileRef.current?.click()}
                   aria-label="Anexar foto ou vídeo"
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-surface-2 text-text-2 hover:text-text"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-surface-2 text-[#526B7E] hover:text-white"
                 >
-                  <ImageIcon size={16} />
+                  <AnimatedIcon icon={ImageIcon} size={16} />
                 </button>
                 <button
                   type="button"
                   onClick={() => setPickerOpen((p) => !p)}
                   aria-label="Emojis e figurinhas"
                   className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition ${
-                    pickerOpen ? 'bg-white text-black' : 'bg-surface-2 text-text-2 hover:text-text'
+                    pickerOpen ? 'bg-white text-[#132133]' : 'bg-surface-2 text-[#526B7E] hover:text-white'
                   }`}
                 >
-                  <Smile size={16} />
+                  <AnimatedIcon icon={Smile} size={16} />
                 </button>
                 <input ref={fileRef} type="file" accept="image/*,video/*" className="hidden" onChange={onAttachFile} />
                 <input
@@ -1120,9 +1174,9 @@ export function ChatView({
                   onClick={submitText}
                   disabled={!draft.trim()}
                   aria-label="Enviar mensagem"
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white text-black disabled:opacity-30"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white text-[#132133] disabled:opacity-30"
                 >
-                  <Send size={15} />
+                  <AnimatedIcon icon={Send} variant="send" size={15} className="text-[#132133]" />
                 </button>
               </div>
             </div>
@@ -1146,12 +1200,12 @@ export function ChatView({
           <div className="space-y-2 rounded-2xl bg-surface-2 p-3.5 hairline">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
               <Users size={14} />
-              Criar Grupo Watch Party
+              Criar Grupo SYNQ
             </div>
             <input
               value={groupTitle}
               onChange={(e) => setGroupTitle(e.target.value)}
-              placeholder="Nome do grupo (ex: Cinema de Sexta)"
+              placeholder="Nome do grupo (ex: Galera da Noite)"
               className="w-full rounded-xl bg-surface-3 px-3 py-2 text-xs text-white outline-none placeholder:text-text-3"
             />
             {otherAccounts.length > 0 && (
@@ -1182,7 +1236,7 @@ export function ChatView({
               onClick={() => {
                 const group = createGroupThread({
                   currentUserId: user.id,
-                  title: sanitizeSingleLineInput(groupTitle, 60) || 'Sala de Cinema',
+                  title: sanitizeSingleLineInput(groupTitle, 60) || 'Grupo SYNQ',
                   memberIds: groupMembers,
                 });
                 setGroupTitle('');
@@ -1332,7 +1386,7 @@ export function ChatView({
                 onClick={() => setNoteMusicPickerOpen(true)}
                 className="flex w-full items-center justify-center gap-2 rounded-xl bg-surface-2 py-3 text-xs font-medium text-white hairline hover:bg-surface-3"
               >
-                <Music2 size={14} className="text-up" />
+                <Music size={14} strokeWidth={1.5} className="text-up" />
                 Pesquisar músicas
               </button>
             )}
@@ -1474,6 +1528,8 @@ export function ChatView({
         open={detailsOpen}
         onClose={() => setDetailsOpen(false)}
         chat={activeThread}
+        currentUserId={user.id}
+        peerPublicKey={activePeer?.e2eePublicKey}
         onChanged={onChatsChanged}
         onDeleted={() => {
           setSelectedId(null);
@@ -1481,6 +1537,81 @@ export function ChatView({
         }}
         onReport={onReport}
       />
+
+      {/* Escudo Anti-Phishing Modal before opening external links */}
+      {pendingPhishingLink?.url && (
+        <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/80 px-5 backdrop-blur-md">
+          <div className="w-full max-w-sm space-y-3 rounded-3xl bg-[#131317] p-5 shadow-2xl hairline">
+            <div className="flex items-center gap-2 text-xs font-bold text-white">
+              <span
+                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
+                  pendingPhishingLink.riskLevel === 'high'
+                    ? 'bg-down/20 text-down'
+                    : pendingPhishingLink.riskLevel === 'caution'
+                      ? 'bg-amber-500/20 text-amber-400'
+                      : 'bg-up/20 text-up'
+                }`}
+              >
+                <ShieldAlert size={16} strokeWidth={1.5} />
+              </span>
+              <div>
+                <div>Escudo Anti-Phishing SYNQ</div>
+                <div className="text-[10px] font-medium text-text-3">
+                  {pendingPhishingLink.riskLevel === 'high'
+                    ? 'Link de alto risco ou mascarado'
+                    : pendingPhishingLink.riskLevel === 'caution'
+                      ? 'Atenção: link encurtado ou incomum'
+                      : 'Confirmação antes de sair do aplicativo'}
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-surface-2 px-3 py-2.5 hairline">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-text-3">
+                Domínio de destino
+              </div>
+              <div className="mt-0.5 truncate font-mono text-xs font-bold text-white">
+                {pendingPhishingLink.domain || pendingPhishingLink.url}
+              </div>
+              <div className="mt-1 break-all font-mono text-[10px] text-text-3">
+                {pendingPhishingLink.url}
+              </div>
+            </div>
+
+            {pendingPhishingLink.reasons && pendingPhishingLink.reasons.length > 0 && (
+              <ul className="space-y-1 rounded-xl bg-amber-500/10 px-3 py-2 text-[11px] text-amber-300">
+                {pendingPhishingLink.reasons.map((r) => (
+                  <li key={r}>• {r}</li>
+                ))}
+              </ul>
+            )}
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPendingPhishingLink(null)}
+                className="liquid-glass-btn min-h-[42px] flex-1 rounded-full text-xs font-semibold text-[#FFFFFF]"
+              >
+                Cancelar
+              </button>
+              <a
+                href={pendingPhishingLink.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => setPendingPhishingLink(null)}
+                className={`flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-full text-xs font-semibold ${
+                  pendingPhishingLink.riskLevel === 'high'
+                    ? 'bg-down text-white'
+                    : 'bg-white text-[#132133]'
+                }`}
+              >
+                <ExternalLink size={13} strokeWidth={1.5} />
+                Abrir Link
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

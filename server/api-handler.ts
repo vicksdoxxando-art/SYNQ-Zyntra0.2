@@ -1,21 +1,6 @@
 import crypto from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
-import {
-  advanceCinemaRoundInState,
-  applyVoteToCinemaState,
-  buildEmptyCinemaState,
-  buildWatchPartySyncFromScreening,
-  fetchCinemaCatalog,
-  healCinemaStateIfNeeded,
-  nominateCandidateToCinemaState,
-  resolveCinemaTrailerLive,
-  runAutonomousCinemaCuration,
-  tickCinemaStateSync,
-  type CinemaCandidate,
-  type CinemaCategory,
-  type CinemaState,
-} from './cinema-engine.ts';
 
 const FOUNDER_EMAIL = 'vandalizmu@gmail.com';
 const OFFICIAL_HANDLE = '@synq.official';
@@ -1228,6 +1213,32 @@ function buildQuantProbFallback(target: CryptoAssetPayload, quant: QuantMetrics)
   };
 }
 
+function sanitizeCryptoAssetInput(raw: CryptoAssetPayload): CryptoAssetPayload {
+  return {
+    id: String(raw.id || '').slice(0, 80),
+    symbol: String(raw.symbol || '').slice(0, 24),
+    name: String(raw.name || '').slice(0, 80),
+    price: Number(raw.price) || 0,
+    change24h: Number(raw.change24h) || 0,
+    change1h: Number.isFinite(Number(raw.change1h)) ? Number(raw.change1h) : undefined,
+    change5m: Number.isFinite(Number(raw.change5m)) ? Number(raw.change5m) : undefined,
+    marketCap: String(raw.marketCap || '').slice(0, 32),
+    volume24h: String(raw.volume24h || '').slice(0, 32),
+    volume24hUsd: Number.isFinite(Number(raw.volume24hUsd)) ? Number(raw.volume24hUsd) : undefined,
+    marketCapUsd: Number.isFinite(Number(raw.marketCapUsd)) ? Number(raw.marketCapUsd) : undefined,
+    high24h: Number(raw.high24h) || 0,
+    low24h: Number(raw.low24h) || 0,
+    sparkline: Array.isArray(raw.sparkline) ? raw.sparkline.slice(-24).map((n) => Number(n) || 0) : [],
+    category: raw.category === 'meme' ? 'meme' : 'major',
+    source: raw.source,
+    liquidityUsd: Number.isFinite(Number(raw.liquidityUsd)) ? Number(raw.liquidityUsd) : undefined,
+    fdvUsd: Number.isFinite(Number(raw.fdvUsd)) ? Number(raw.fdvUsd) : undefined,
+    txns24h: raw.txns24h
+      ? { buys: Number(raw.txns24h.buys) || 0, sells: Number(raw.txns24h.sells) || 0 }
+      : undefined,
+  };
+}
+
 export async function runCryptoGeminiAnalysis(body: {
   action?: string;
   category?: string;
@@ -1235,12 +1246,14 @@ export async function runCryptoGeminiAnalysis(body: {
   assets?: CryptoAssetPayload[];
 }): Promise<GeminiAnalysisResult> {
   const action = body.action === 'probabilities' ? 'probabilities' : 'best_pick';
-  const category = typeof body.category === 'string' ? body.category : 'all';
+  const category = typeof body.category === 'string' ? body.category.slice(0, 24) : 'all';
   const { ai } = getGeminiClient();
 
   try {
     if (action === 'best_pick') {
-      let candidates = Array.isArray(body.assets) ? body.assets : [];
+      let candidates = Array.isArray(body.assets)
+        ? body.assets.slice(0, 20).map(sanitizeCryptoAssetInput).filter((a) => a.symbol)
+        : [];
       if (candidates.length === 0) {
         const live = await fetchLiveMarkets({ mode: category });
         candidates = live.assets;
@@ -1258,10 +1271,10 @@ export async function runCryptoGeminiAnalysis(body: {
       const compactList = enriched.slice(0, 18).map(compactAssetForPrompt);
       const cacheKey = `${category}:${compactList
         .slice(0, 6)
-        .map((c) => `${c.id}:${Math.round(c.change24hPct)}`)
+        .map((c) => `${c.id}:${Math.round((Number(c.change24hPct) || 0) / 2) * 2}`)
         .join('|')}`;
       const cachedPick = aiBestPickCache.get(cacheKey);
-      if (cachedPick && Date.now() - cachedPick.updatedAt < 45_000) {
+      if (cachedPick && Date.now() - cachedPick.updatedAt < 300_000) {
         return { status: 200, data: cachedPick.data };
       }
 
@@ -1375,15 +1388,15 @@ export async function runCryptoGeminiAnalysis(body: {
     }
 
     // Statistical analysis for a single asset
-    const target = body.asset;
+    const target = body.asset ? sanitizeCryptoAssetInput(body.asset) : undefined;
     if (!target || !target.symbol) {
       return { status: 400, error: 'Selecione um token para calcular a análise estatística.' };
     }
 
     const quant = computeQuantitativeMetrics(target);
-    const probCacheKey = `${target.id}:${target.price.toPrecision(4)}:${Math.round(target.change24h)}`;
+    const probCacheKey = `${target.id}:${Math.round((Number(target.change24h) || 0) / 2) * 2}`;
     const cachedProb = aiProbCache.get(probCacheKey);
-    if (cachedProb && Date.now() - cachedProb.updatedAt < 90_000) {
+    if (cachedProb && Date.now() - cachedProb.updatedAt < 300_000) {
       return { status: 200, data: cachedProb.data };
     }
 
@@ -1614,10 +1627,11 @@ function checkApiRateLimit(
   req: ServerlessReq,
   bucket: string,
   maxRequests: number,
-  windowMs: number
+  windowMs: number,
+  keyOverride?: string
 ): boolean {
   const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0]?.trim();
-  const ip = fwd || req.socket?.remoteAddress || 'anon';
+  const ip = keyOverride || fwd || req.socket?.remoteAddress || 'anon';
   const key = `${bucket}:${ip}`;
   const now = Date.now();
   if (apiRateBuckets.size > 4000) {
@@ -1977,6 +1991,24 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
   }
 
   if (pathname === '/api/crypto/ai-analyze' && method === 'POST') {
+    if (!checkApiRateLimit(req, 'crypto-ai', 10, 60_000)) {
+      sendJson(res, 429, {
+        error: 'Limite temporário de análises IA atingido. Aguarde alguns segundos e tente novamente.',
+      });
+      return;
+    }
+    const token = getCallerToken(req);
+    if (token) {
+      const sbUser = await fetchSupabaseUser(token);
+      if (sbUser?.id) {
+        if (!checkApiRateLimit(req, 'crypto-ai-user', 10, 60_000, sbUser.id)) {
+          sendJson(res, 429, {
+            error: 'Limite temporário por usuário para análises IA atingido. Aguarde 1 minuto.',
+          });
+          return;
+        }
+      }
+    }
     const body = await readJsonBody(req);
     const result = await runCryptoGeminiAnalysis(body as {
       action?: string;
@@ -1990,222 +2022,6 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
     }
     sendJson(res, 200, result.data);
     return;
-  }
-
-  if (pathname.startsWith('/api/cinema/')) {
-    const serviceKey =
-      process.env.SUPABASE_SERVICE_ROLE_KEY ||
-      process.env.SUPABASE_SECRET_KEY ||
-      '';
-    const authHeader = String(req.headers.authorization || '');
-    const callerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-
-    const loadRemoteCinema = async (): Promise<CinemaState | null> => {
-      try {
-        const resCinema = await fetch(
-          `${SUPABASE_URL}/rest/v1/cinema_state?select=state&id=eq.global&limit=1`,
-          {
-            headers: {
-              apikey: serviceKey || SUPABASE_KEY,
-              Authorization: `Bearer ${serviceKey || callerToken || SUPABASE_KEY}`,
-            },
-          }
-        );
-        if (resCinema.ok) {
-          const rows = (await resCinema.json()) as Array<{ state?: CinemaState }>;
-          if (rows[0]?.state && Array.isArray(rows[0].state.candidates)) {
-            return rows[0].state;
-          }
-        }
-      } catch {
-        // fallback cleanly to in-memory cache
-      }
-      return null;
-    };
-
-    const saveRemoteCinema = async (stateToSave: CinemaState, syncScreening = false): Promise<void> => {
-      (globalThis as Record<string, unknown>).__synqCinemaState = stateToSave;
-      const writeToken = serviceKey || callerToken;
-      if (!writeToken) return;
-      try {
-        await fetch(`${SUPABASE_URL}/rest/v1/cinema_state`, {
-          method: 'POST',
-          headers: {
-            apikey: serviceKey || SUPABASE_KEY,
-            Authorization: `Bearer ${writeToken}`,
-            'Content-Type': 'application/json',
-            Prefer: 'resolution=merge-duplicates',
-          },
-          body: JSON.stringify({
-            id: 'global',
-            state: stateToSave,
-            updated_at: new Date().toISOString(),
-          }),
-        }).catch(() => undefined);
-
-        if (syncScreening && stateToSave.nowScreening) {
-          const wpSync = buildWatchPartySyncFromScreening(stateToSave.nowScreening);
-          if (wpSync) {
-            await fetch(`${SUPABASE_URL}/rest/v1/watch_party_rooms`, {
-              method: 'POST',
-              headers: {
-                apikey: serviceKey || SUPABASE_KEY,
-                Authorization: `Bearer ${writeToken}`,
-                'Content-Type': 'application/json',
-                Prefer: 'resolution=merge-duplicates',
-              },
-              body: JSON.stringify({
-                room_id: wpSync.roomId,
-                video_url: wpSync.videoUrl,
-                title: wpSync.title,
-                playing: true,
-                playback_time: 0,
-                room_shutdown: false,
-                updated_at: new Date().toISOString(),
-              }),
-            }).catch(() => undefined);
-          }
-        }
-      } catch {
-        // non-fatal remote save
-      }
-    };
-
-    const gCache = (globalThis as Record<string, unknown>).__synqCinemaState as CinemaState | undefined;
-    let currentState = (await loadRemoteCinema()) || gCache || buildEmptyCinemaState();
-    const ticked = tickCinemaStateSync(currentState);
-    currentState = ticked.state;
-    if (ticked.advanced) {
-      await saveRemoteCinema(currentState, true);
-    }
-
-    if (pathname === '/api/cinema/state' && method === 'GET') {
-      if (currentState.candidates.length === 0) {
-        const curated = await runAutonomousCinemaCuration(currentState, false);
-        if (curated.state) {
-          currentState = curated.state;
-          await saveRemoteCinema(currentState, true);
-          sendJson(res, 200, { state: currentState });
-          return;
-        }
-        sendJson(res, curated.status || 503, { error: curated.error || 'Falha ao iniciar Cinema IA.', state: currentState });
-        return;
-      }
-      const healed = await healCinemaStateIfNeeded(currentState);
-      currentState = healed.state;
-      if (healed.changed) {
-        await saveRemoteCinema(currentState, true);
-      }
-      sendJson(res, 200, { state: currentState });
-      return;
-    }
-
-    if (pathname === '/api/cinema/curate' && method === 'POST') {
-      const curated = await runAutonomousCinemaCuration(currentState, true);
-      if (curated.error || !curated.state) {
-        sendJson(res, curated.status || 503, { error: curated.error || 'Falha ao atualizar programação.' });
-        return;
-      }
-      currentState = curated.state;
-      await saveRemoteCinema(currentState, false);
-      sendJson(res, 200, { state: currentState });
-      return;
-    }
-
-    if (pathname === '/api/cinema/vote' && method === 'POST') {
-      const body = await readJsonBody(req);
-      const candidateId = String(body.candidateId || '').trim();
-      let voterId = String(body.userId || '').trim();
-      if (callerToken) {
-        const sbUser = await fetchSupabaseUser(callerToken);
-        if (sbUser?.id) voterId = sbUser.id;
-      }
-      if (!candidateId || !voterId) {
-        sendJson(res, 400, { error: 'Faça login para votar na programação do Cinema.' });
-        return;
-      }
-      currentState = applyVoteToCinemaState(currentState, candidateId, voterId);
-      await saveRemoteCinema(currentState, false);
-      sendJson(res, 200, { state: currentState });
-      return;
-    }
-
-    if (pathname === '/api/cinema/advance' && method === 'POST') {
-      const { nextState, changedScreening } = advanceCinemaRoundInState(currentState);
-      currentState = nextState;
-      await saveRemoteCinema(currentState, changedScreening);
-      sendJson(res, 200, { state: currentState });
-      return;
-    }
-
-    if (pathname === '/api/cinema/catalog' && method === 'GET') {
-      const urlObj = new URL(req.url || '/api/cinema/catalog', 'http://localhost');
-      const query = urlObj.searchParams.get('q') || '';
-      const rawCat = urlObj.searchParams.get('category') || 'all';
-      const category: 'all' | 'Grátis' | CinemaCategory =
-        rawCat === 'Filme' ||
-        rawCat === 'Série' ||
-        rawCat === 'Anime' ||
-        rawCat === 'Ao Vivo' ||
-        rawCat === 'Grátis'
-          ? rawCat
-          : 'all';
-      const cursor = urlObj.searchParams.get('cursor') || undefined;
-      const page = Number(urlObj.searchParams.get('page') || 1) || 1;
-      const dubbedOnly = urlObj.searchParams.get('dubbed') === 'strict';
-      const catalog = await fetchCinemaCatalog({ query, category, cursor, page, dubbedOnly });
-      sendJson(res, 200, catalog);
-      return;
-    }
-
-    if (pathname === '/api/cinema/resolve-trailer' && method === 'POST') {
-      const body = await readJsonBody(req);
-      const title = String(body.title || '').trim();
-      if (!title) {
-        sendJson(res, 400, { error: 'Título obrigatório para buscar trailer.' });
-        return;
-      }
-      const rawCat = String(body.category || 'Filme');
-      const category: CinemaCategory =
-        rawCat === 'Anime' || rawCat === 'Série' || rawCat === 'Ao Vivo' ? rawCat : 'Filme';
-      const resolved = await resolveCinemaTrailerLive({
-        title,
-        originalTitle: typeof body.originalTitle === 'string' ? body.originalTitle : undefined,
-        category,
-        existingYoutubeId: typeof body.existingYoutubeId === 'string' ? body.existingYoutubeId : undefined,
-        existingImdbId: typeof body.existingImdbId === 'string' ? body.existingImdbId : undefined,
-        existingTmdbId: typeof body.existingTmdbId === 'string' ? body.existingTmdbId : undefined,
-        preferDubbed: body.preferDubbed !== false,
-        mode: body.mode === 'full' ? 'full' : 'trailer',
-        forceReplace: Boolean(body.forceReplace),
-      });
-      sendJson(res, 200, resolved);
-      return;
-    }
-
-    if (pathname === '/api/cinema/nominate' && method === 'POST') {
-      const body = await readJsonBody(req);
-      const candidateInput = (body.candidate || {}) as Partial<CinemaCandidate>;
-      if (!candidateInput.title) {
-        sendJson(res, 400, { error: 'Título inválido para indicação.' });
-        return;
-      }
-      let voterId = String(body.userId || '').trim();
-      if (callerToken) {
-        const sbUser = await fetchSupabaseUser(callerToken);
-        if (sbUser?.id) voterId = sbUser.id;
-      }
-      const { nextState, candidate, changedScreening } = await nominateCandidateToCinemaState(
-        currentState,
-        candidateInput,
-        voterId,
-        Boolean(body.autoScreen)
-      );
-      currentState = nextState;
-      await saveRemoteCinema(currentState, changedScreening);
-      sendJson(res, 200, { state: currentState, candidate });
-      return;
-    }
   }
 
   if (pathname === '/api/auth/me') {
@@ -2263,13 +2079,26 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
     if (!identifier.includes('@') || identifier.startsWith('@')) {
       const handle = identifier.startsWith('@') ? identifier : `@${identifier}`;
       try {
-        const lookup = await fetch(
-          `${SUPABASE_URL}/rest/v1/profiles?select=email&username=ilike.${encodeURIComponent(handle)}&limit=1`,
-          { headers: { apikey: SUPABASE_KEY } }
-        );
-        if (lookup.ok) {
-          const rows = (await lookup.json()) as Array<{ email?: string }>;
-          if (rows[0]?.email) email = rows[0].email.toLowerCase();
+        const rpcLookup = await fetch(`${SUPABASE_URL}/rest/v1/rpc/resolve_login_email`, {
+          method: 'POST',
+          headers: { apikey: SUPABASE_KEY, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ p_handle: handle }),
+        });
+        if (rpcLookup.ok) {
+          const resolvedEmail = (await rpcLookup.json()) as string | null;
+          if (typeof resolvedEmail === 'string' && resolvedEmail.includes('@')) {
+            email = resolvedEmail.trim().toLowerCase();
+          }
+        }
+        if (!email.includes('@') || email.startsWith('@')) {
+          const lookup = await fetch(
+            `${SUPABASE_URL}/rest/v1/profiles?select=email&username=ilike.${encodeURIComponent(handle)}&limit=1`,
+            { headers: { apikey: SUPABASE_KEY } }
+          );
+          if (lookup.ok) {
+            const rows = (await lookup.json()) as Array<{ email?: string }>;
+            if (rows[0]?.email) email = rows[0].email.toLowerCase();
+          }
         }
       } catch {
         // ignore lookup errors when schema not created
@@ -3112,7 +2941,6 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
     pathname.startsWith('/api/chats') ||
     pathname.startsWith('/api/notes') ||
     pathname.startsWith('/api/profiles') ||
-    pathname.startsWith('/api/watch-party') ||
     pathname.startsWith('/api/requests') ||
     pathname.startsWith('/api/reports') ||
     pathname.startsWith('/api/notifications') ||

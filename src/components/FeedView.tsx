@@ -9,13 +9,14 @@ import {
   Image as ImageIcon,
   MessageCircle,
   MoreHorizontal,
-  Music2,
+  Music,
   Pause,
   Play,
   Plus,
   Search,
   Share2,
   ShieldAlert,
+  SquarePen,
   Trash2,
   Users,
   Video,
@@ -50,6 +51,7 @@ import {
 import { cloudSearchProfiles } from '@/services/cloudSync';
 import type { ReportTarget } from '@/components/ReportModal';
 import { ShareModal } from '@/components/ShareModal';
+import { AnimatedIcon } from '@/components/AnimatedIcon';
 import { sanitizeRenderText } from '@/utils/sanitize';
 
 interface FeedViewProps {
@@ -385,7 +387,7 @@ export function FeedView({
               aria-label="Notificações"
               className="relative flex h-9 w-9 items-center justify-center rounded-full bg-surface-1 text-text-2 hairline hover:text-white"
             >
-              <Bell size={16} />
+              <AnimatedIcon icon={Bell} variant="ring" alert={unreadNotifications > 0} size={16} />
               {unreadNotifications > 0 && (
                 <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-up" />
               )}
@@ -399,7 +401,7 @@ export function FeedView({
               }}
               className="flex min-h-[36px] items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-black whitespace-nowrap shrink-0 transition active:scale-[0.98]"
             >
-              <Plus size={14} />
+              <AnimatedIcon icon={SquarePen} size={14} className="text-[#132133]" />
               Novo post
             </button>
           </div>
@@ -734,7 +736,7 @@ export function FeedView({
                 <div className="px-4">
                   <div className="mb-2 flex items-center justify-between text-xs font-semibold text-text-2">
                     <span className="flex items-center gap-1.5">
-                      <Music2 size={13} className="text-up" />
+                      <Music size={13} strokeWidth={1.5} className="text-up" />
                       Sons &amp; Trilhas relacionados
                     </span>
                     <span className="text-[10px] font-normal text-text-3">Prévias reais</span>
@@ -838,7 +840,7 @@ export function FeedView({
                     aria-label="Adicionar ao momento"
                     className="absolute -bottom-0.5 -right-0.5 z-10 flex h-6 w-6 items-center justify-center rounded-full bg-white text-black ring-2 ring-[#0B0B0D]"
                   >
-                    <Plus size={13} strokeWidth={2.5} />
+                    <AnimatedIcon icon={Plus} size={13} className="text-[#132133]" />
                   </button>
                 </div>
                 <span className="max-w-[64px] truncate text-[11px] text-text-2">Seu momento</span>
@@ -999,7 +1001,7 @@ export function FeedView({
                           aria-label="Opções do post"
                           className="flex h-8 w-8 items-center justify-center rounded-full text-text-3 hover:bg-white/5 hover:text-white"
                         >
-                          <MoreHorizontal size={16} />
+                          <AnimatedIcon icon={MoreHorizontal} size={16} />
                         </button>
 
                         {openMenuId === post.id && (
@@ -1169,7 +1171,7 @@ export function FeedView({
                             className="absolute bottom-3 left-3 right-3 flex items-center justify-between gap-2 rounded-xl bg-black/75 px-3 py-1.5 text-left backdrop-blur-md hairline"
                           >
                             <span className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium text-white">
-                              <Music2 size={12} className="shrink-0 text-up" />
+                              <Music size={12} strokeWidth={1.5} className="shrink-0 text-up" />
                               <span className="truncate">
                                 ♪ {post.music.title} — {post.music.artist}
                               </span>
@@ -1190,7 +1192,13 @@ export function FeedView({
                             isLiked ? 'text-down' : 'hover:text-text'
                           }`}
                         >
-                          <Heart size={18} fill={isLiked ? 'currentColor' : 'none'} />
+                          <AnimatedIcon
+                            icon={Heart}
+                            variant="pulse"
+                            active={isLiked}
+                            size={18}
+                            fill={isLiked ? 'currentColor' : 'none'}
+                          />
                           <span>{formatCount(post.likes)}</span>
                         </button>
 
@@ -1198,7 +1206,7 @@ export function FeedView({
                           onClick={() => onOpenComments(post)}
                           className="flex min-h-[36px] items-center gap-1.5 text-xs tabular-nums transition hover:text-text"
                         >
-                          <MessageCircle size={18} />
+                          <AnimatedIcon icon={MessageCircle} size={18} />
                           <span>{formatCount(post.comments.length)}</span>
                         </button>
 
@@ -1210,7 +1218,7 @@ export function FeedView({
                           aria-label="Compartilhar post"
                           className="flex min-h-[36px] items-center gap-1.5 text-xs transition hover:text-text"
                         >
-                          <Share2 size={17} />
+                          <AnimatedIcon icon={Share2} variant="send" size={17} />
                         </button>
                       </div>
 
@@ -1221,7 +1229,13 @@ export function FeedView({
                           isSaved ? 'text-white' : 'text-text-2 hover:text-text'
                         }`}
                       >
-                        <Bookmark size={18} fill={isSaved ? 'currentColor' : 'none'} />
+                        <AnimatedIcon
+                          icon={Bookmark}
+                          variant="pulse"
+                          active={isSaved}
+                          size={18}
+                          fill={isSaved ? 'currentColor' : 'none'}
+                        />
                       </button>
                     </div>
                   </article>

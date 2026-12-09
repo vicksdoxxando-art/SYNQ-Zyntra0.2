@@ -359,3 +359,82 @@ export async function decryptMessageText(
     };
   }
 }
+
+function normalizePublicKeyJwk(rawKey: string | undefined | null): string | null {
+  if (!rawKey) return null;
+  try {
+    const parsed = JSON.parse(rawKey) as JsonWebKey;
+    if (!parsed || parsed.kty !== 'EC' || parsed.crv !== 'P-256' || !parsed.x || !parsed.y) {
+      return null;
+    }
+    return `${parsed.kty}:${parsed.crv}:${parsed.x}:${parsed.y}`;
+  } catch {
+    return null;
+  }
+}
+
+export async function computeConversationFingerprint(
+  myUserId: string,
+  peerPublicKey: string | undefined
+): Promise<string | null> {
+  if (!myUserId || !peerPublicKey || !hasWebCrypto()) return null;
+  const mine = await ensureUserE2eeKeyPair(myUserId);
+  const myNorm = normalizePublicKeyJwk(mine?.publicKey);
+  const peerNorm = normalizePublicKeyJwk(peerPublicKey);
+  if (!myNorm || !peerNorm) return null;
+
+  try {
+    const canonical = [myNorm, peerNorm].sort().join('||synq-e2ee-v1||');
+    const digest = await window.crypto.subtle.digest(
+      'SHA-256',
+      new TextEncoder().encode(canonical)
+    );
+    const bytes = new Uint8Array(digest);
+    // Format into 12 groups of 5 numeric digits (60 digits Signal-style safety number)
+    const groups: string[] = [];
+    for (let i = 0; i < 12; i += 1) {
+      const b0 = bytes[(i * 2) % bytes.length];
+      const b1 = bytes[(i * 2 + 1) % bytes.length];
+      const b2 = bytes[(i * 2 + 2) % bytes.length];
+      const val = ((b0 << 16) | (b1 << 8) | b2) % 100000;
+      groups.push(String(val).padStart(5, '0'));
+    }
+    return groups.join(' ');
+  } catch {
+    return null;
+  }
+}
+
+const LS_VERIFIED_FINGERPRINTS = 'synq_e2ee_verified_fp_v1';
+
+export function isPeerFingerprintVerified(chatId: string, fingerprint: string | null): boolean {
+  if (!chatId || !fingerprint) return false;
+  try {
+    const raw = localStorage.getItem(LS_VERIFIED_FINGERPRINTS);
+    if (!raw) return false;
+    const map = JSON.parse(raw) as Record<string, string>;
+    return map[chatId] === fingerprint;
+  } catch {
+    return false;
+  }
+}
+
+export function setPeerFingerprintVerified(
+  chatId: string,
+  fingerprint: string | null,
+  verified: boolean
+): void {
+  if (!chatId) return;
+  try {
+    const raw = localStorage.getItem(LS_VERIFIED_FINGERPRINTS);
+    const map = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    if (verified && fingerprint) {
+      map[chatId] = fingerprint;
+    } else {
+      delete map[chatId];
+    }
+    localStorage.setItem(LS_VERIFIED_FINGERPRINTS, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}

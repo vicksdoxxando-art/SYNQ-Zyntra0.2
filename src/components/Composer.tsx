@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Hash, Music2, Send, ShieldCheck, X } from 'lucide-react';
+import { Hash, Music, Send, ShieldCheck, X } from 'lucide-react';
 import {
   createPost,
   VIDEO_NICHES,
@@ -200,7 +200,7 @@ export function Composer({
               {music ? (
                 <div className="flex items-center justify-between gap-2 rounded-xl bg-surface-2 px-3 py-2 hairline">
                   <div className="flex min-w-0 items-center gap-2">
-                    <Music2 size={14} className="shrink-0 text-up" />
+                    <Music size={14} strokeWidth={1.5} className="shrink-0 text-up" />
                     <span className="truncate text-xs font-medium text-white">
                       ♪ {music.title} — {music.artist} ({music.durationSec}s)
                     </span>
@@ -220,7 +220,7 @@ export function Composer({
                   onClick={() => setMusicPickerOpen(true)}
                   className="flex w-full items-center justify-center gap-2 rounded-xl bg-surface-2 py-2.5 text-xs font-semibold text-white hairline hover:bg-surface-3"
                 >
-                  <Music2 size={14} className="text-up" />
+                  <Music size={14} strokeWidth={1.5} className="text-up" />
                   Adicionar Música (15s–30s)
                 </button>
               )}

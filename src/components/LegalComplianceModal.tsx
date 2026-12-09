@@ -182,7 +182,7 @@ export function LegalComplianceModal({
             <section className="space-y-1.5 rounded-2xl bg-surface-2 p-3.5 hairline">
               <h3 className="text-xs font-bold text-white">5. Política de Reembolso</h3>
               <p>
-                Os recursos sociais, Cinema, Chat e Ligações do {brand} são oferecidos gratuitamente. Caso venham a existir assinaturas digitais ou serviços pagos futuros operados pela GESTOR OF / M2 DIGITAN, aplica-se o direito de arrependimento e reembolso integral em até 7 (sete) dias corridos, conforme o Art. 49 do Código de Defesa do Consumidor (CDC).
+                Os recursos sociais, Takes, Chat e Ligações do {brand} são oferecidos gratuitamente. Caso venham a existir assinaturas digitais ou serviços pagos futuros operados pela GESTOR OF / M2 DIGITAN, aplica-se o direito de arrependimento e reembolso integral em até 7 (sete) dias corridos, conforme o Art. 49 do Código de Defesa do Consumidor (CDC).
               </p>
             </section>
 
@@ -196,7 +196,7 @@ export function LegalComplianceModal({
             <section className="space-y-1.5 rounded-2xl bg-surface-2 p-3.5 hairline">
               <h3 className="text-xs font-bold text-white">17. Direito das Imagens &amp; Conteúdo</h3>
               <p>
-                Você mantém a titularidade das fotos e vídeos que envia, concedendo licença limitada apenas para exibição na plataforma. Pôsteres, prévias e fluxos de mídia exibidos na aba Cinema e Explorar utilizam fontes públicas, catálogos abertos ou embeds oficiais com atribuição ao provedor original.
+                Você mantém a titularidade das fotos e vídeos que envia, concedendo licença limitada apenas para exibição na plataforma. Capas, prévias musicais e fluxos de mídia exibidos na plataforma utilizam fontes públicas, catálogos abertos ou embeds oficiais com atribuição ao provedor original.
               </p>
             </section>
           </div>
@@ -248,7 +248,7 @@ export function LegalComplianceModal({
               <div className="flex items-center justify-between gap-3 pt-2 hairline-t">
                 <div>
                   <div className="font-semibold text-white">9. Embeds de Terceiros</div>
-                  <div className="text-[11px] text-text-3">YouTube, players de streaming no Cinema e prévias Spotify/iTunes</div>
+                  <div className="text-[11px] text-text-3">Prévias Spotify/iTunes e embeds externos autorizados</div>
                 </div>
                 <button
                   type="button"
@@ -316,7 +316,7 @@ export function LegalComplianceModal({
                 <strong>18. Leis Locais:</strong> Em conformidade com a LGPD (Lei nº 13.709/2018), Marco Civil da Internet (Lei nº 12.965/2014) e ECA. Titulares podem exportar seus dados JSON ou excluir a conta permanentemente a qualquer momento nas Configurações.
               </p>
               <p>
-                <strong>19. Prevenção de Riscos Legais:</strong> O sistema conta com moderação humana, proteção antifraude IA Sentinela em salas Watch Party, bloqueio de conteúdo ilícito e canal direto de denúncias.
+                <strong>19. Prevenção de Riscos Legais:</strong> O sistema conta com moderação humana, proteção antifraude IA Sentinela, bloqueio de conteúdo ilícito e canal direto de denúncias.
               </p>
             </section>
           </div>

@@ -2,9 +2,9 @@ import { useState } from 'react';
 import {
   ArrowLeft,
   ArrowUp,
-  Film,
   Megaphone,
   Plus,
+  SquarePen,
 } from 'lucide-react';
 import {
   canAccessFounderDashboard,
@@ -28,7 +28,6 @@ interface OfficialChannelViewProps {
   user: AuthUser;
   requests: CommunityRequest[];
   onBack: () => void;
-  onLaunchWatchParty: (videoUrl?: string, title?: string) => void;
   onRequestsChanged: () => void;
 }
 
@@ -36,7 +35,6 @@ export function OfficialChannelView({
   user,
   requests,
   onBack,
-  onLaunchWatchParty,
   onRequestsChanged,
 }: OfficialChannelViewProps) {
   const [subTab, setSubTab] = useState<'feed' | 'pedidos'>('feed');
@@ -47,12 +45,11 @@ export function OfficialChannelView({
   // Official announcement composer (visible ONLY when logged in as @synq.official)
   const [annTitle, setAnnTitle] = useState('');
   const [annBody, setAnnBody] = useState('');
-  const [annTag, setAnnTag] = useState<'Announcement' | 'Trailer' | 'Cinema'>('Announcement');
-  const [annVideoUrl, setAnnVideoUrl] = useState('');
+  const [annTag, setAnnTag] = useState<'Announcement' | 'Update' | 'Security'>('Announcement');
 
   // Community request form
   const [title, setTitle] = useState('');
-  const [category, setCategory] = useState<'Movie' | 'Series' | 'Anime'>('Movie');
+  const [category, setCategory] = useState<'Recurso' | 'Comunidade' | 'Design'>('Recurso');
   const [note, setNote] = useState('');
 
   const brandName = getBrandName();
@@ -66,12 +63,10 @@ export function OfficialChannelView({
         title: annTitle,
         body: annBody,
         tag: annTag,
-        videoUrl: annVideoUrl,
       })
     );
     setAnnTitle('');
     setAnnBody('');
-    setAnnVideoUrl('');
   };
 
   const submitRequest = (e: React.FormEvent) => {
@@ -104,15 +99,6 @@ export function OfficialChannelView({
             <div className="text-[11px] text-text-3">Canal Oficial Fixado</div>
           </div>
         </div>
-
-        <button
-          type="button"
-          onClick={() => onLaunchWatchParty('', `Cinema Oficial ${brandName}`)}
-          className="flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-black whitespace-nowrap shrink-0"
-        >
-          <Film size={13} />
-          Abrir Watch Party
-        </button>
       </header>
 
       <div className="grid grid-cols-2 hairline-b">
@@ -122,10 +108,10 @@ export function OfficialChannelView({
           className={`flex min-h-[44px] items-center justify-center gap-1.5 text-xs font-medium ${
             subTab === 'feed'
               ? 'border-b-2 border-white text-white'
-              : 'text-text-3 hover:text-text-2'
+              : 'text-[#526B7E] hover:text-text-2'
           }`}
         >
-          <Megaphone size={14} />
+          <Megaphone size={14} strokeWidth={1.5} className={subTab === 'feed' ? 'text-[#FFFFFF]' : 'text-[#526B7E]'} />
           Comunicados
         </button>
         <button
@@ -134,11 +120,11 @@ export function OfficialChannelView({
           className={`flex min-h-[44px] items-center justify-center gap-1.5 text-xs font-medium ${
             subTab === 'pedidos'
               ? 'border-b-2 border-white text-white'
-              : 'text-text-3 hover:text-text-2'
+              : 'text-[#526B7E] hover:text-text-2'
           }`}
         >
-          <Film size={14} />
-          Pedidos & Votação
+          <SquarePen size={14} strokeWidth={1.5} className={subTab === 'pedidos' ? 'text-[#FFFFFF]' : 'text-[#526B7E]'} />
+          Sugestões & Votação
         </button>
       </div>
 
@@ -152,7 +138,7 @@ export function OfficialChannelView({
               <input
                 value={annTitle}
                 onChange={(e) => setAnnTitle(e.target.value)}
-                placeholder="Título do comunicado ou sessão de cinema"
+                placeholder="Título do comunicado oficial"
                 className="w-full rounded-xl bg-surface-2 px-3 py-2 text-xs text-white outline-none placeholder:text-text-3"
               />
               <textarea
@@ -162,15 +148,9 @@ export function OfficialChannelView({
                 rows={2}
                 className="w-full resize-none rounded-xl bg-surface-2 px-3 py-2 text-xs text-white outline-none placeholder:text-text-3"
               />
-              <input
-                value={annVideoUrl}
-                onChange={(e) => setAnnVideoUrl(e.target.value)}
-                placeholder="URL de vídeo ou YouTube opcional para Watch Party"
-                className="w-full rounded-xl bg-surface-2 px-3 py-2 text-xs text-white outline-none placeholder:text-text-3"
-              />
               <div className="flex items-center justify-between gap-2">
                 <div className="flex gap-1.5">
-                  {(['Announcement', 'Trailer', 'Cinema'] as const).map((t) => (
+                  {(['Announcement', 'Update', 'Security'] as const).map((t) => (
                     <button
                       key={t}
                       type="button"
@@ -179,7 +159,7 @@ export function OfficialChannelView({
                         annTag === t ? 'bg-white text-black' : 'bg-surface-2 text-text-2'
                       }`}
                     >
-                      {t === 'Announcement' ? 'Comunicado' : t}
+                      {t === 'Announcement' ? 'Comunicado' : t === 'Update' ? 'Novidade' : 'Segurança'}
                     </button>
                   ))}
                 </div>
@@ -196,10 +176,10 @@ export function OfficialChannelView({
 
           {announcements.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
-              <Megaphone size={24} className="text-text-3" />
+              <Megaphone size={24} strokeWidth={1.4} className="text-[#526B7E]" />
               <p className="text-sm font-medium text-text-2">Nenhum comunicado oficial ainda</p>
               <p className="text-xs text-text-3">
-                Transmissões oficiais e estreias do Watch Party aparecem aqui quando publicadas por {OFFICIAL_HANDLE}.
+                Novidades da plataforma e avisos oficiais aparecem aqui quando publicados por {OFFICIAL_HANDLE}.
               </p>
             </div>
           ) : (
@@ -207,22 +187,18 @@ export function OfficialChannelView({
               <div key={ann.id} className="overflow-hidden rounded-2xl bg-surface-1 p-4 hairline">
                 <div className="flex items-center justify-between text-[11px] text-text-3">
                   <span className="font-medium text-up">
-                    {ann.tag === 'Announcement' ? 'Comunicado' : ann.tag}
+                    {ann.tag === 'Announcement'
+                      ? 'Comunicado'
+                      : ann.tag === 'Update'
+                        ? 'Novidade'
+                        : ann.tag === 'Security'
+                          ? 'Segurança'
+                          : 'Comunicado'}
                   </span>
                   <span>{timeAgo(ann.createdAt)}</span>
                 </div>
                 <h3 className="mt-1.5 text-sm font-bold text-white">{ann.title}</h3>
                 <p className="mt-1 text-xs leading-relaxed text-text-2">{ann.body}</p>
-                {ann.videoUrl && (
-                  <button
-                    type="button"
-                    onClick={() => onLaunchWatchParty(ann.videoUrl, ann.title)}
-                    className="mt-3 flex items-center gap-1.5 rounded-full bg-surface-2 px-3.5 py-2 text-xs font-semibold text-white hairline hover:bg-surface-3"
-                  >
-                    <Film size={13} />
-                    Abrir Watch Party
-                  </button>
-                )}
               </div>
             ))
           )}
@@ -230,16 +206,16 @@ export function OfficialChannelView({
       ) : (
         <div className="space-y-4 p-4">
           <form onSubmit={submitRequest} className="space-y-2.5 rounded-2xl bg-surface-1 p-4 hairline">
-            <div className="text-xs font-semibold text-white">Pedir Filme, Série ou Anime</div>
+            <div className="text-xs font-semibold text-white">Enviar Sugestão para o {brandName}</div>
             <input
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="Título (ex: Cyberpunk Edgerunners)"
+              placeholder="Título da sugestão ou recurso"
               maxLength={80}
               className="w-full rounded-xl bg-surface-2 px-3.5 py-2.5 text-xs text-white outline-none placeholder:text-text-3"
             />
             <div className="flex gap-1.5">
-              {(['Movie', 'Series', 'Anime'] as const).map((cat) => (
+              {(['Recurso', 'Comunidade', 'Design'] as const).map((cat) => (
                 <button
                   key={cat}
                   type="button"
@@ -248,7 +224,7 @@ export function OfficialChannelView({
                     category === cat ? 'bg-white text-black' : 'bg-surface-2 text-text-2'
                   }`}
                 >
-                  {cat === 'Movie' ? 'Filme' : cat === 'Series' ? 'Série' : 'Anime'}
+                  {cat}
                 </button>
               ))}
             </div>
@@ -262,16 +238,16 @@ export function OfficialChannelView({
             <button
               type="submit"
               disabled={!title.trim()}
-              className="flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-full bg-white py-2 text-xs font-semibold text-black disabled:opacity-40"
+              className="flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-full bg-white py-2 text-xs font-semibold text-[#132133] disabled:opacity-40"
             >
-              <Plus size={14} />
-              Enviar Pedido
+              <Plus size={14} strokeWidth={1.5} className="text-[#132133]" />
+              Enviar Sugestão
             </button>
           </form>
 
           {requests.length === 0 ? (
             <p className="py-10 text-center text-xs text-text-3">
-              Nenhum pedido enviado ainda. Sugira um título acima.
+              Nenhuma sugestão enviada ainda. Compartilhe uma ideia acima.
             </p>
           ) : (
             <div className="space-y-2.5">
@@ -293,7 +269,11 @@ export function OfficialChannelView({
                                   : 'text-text-2'
                             }
                           >
-                            {req.status}
+                            {req.status === 'Pending'
+                              ? 'Pendente'
+                              : req.status === 'Approved'
+                                ? 'Aprovado'
+                                : 'Implementado'}
                           </span>
                         </div>
                         {req.note && <p className="mt-1.5 text-xs text-text-2">{req.note}</p>}
@@ -306,10 +286,10 @@ export function OfficialChannelView({
                           onRequestsChanged();
                         }}
                         className={`flex min-h-[44px] min-w-[48px] flex-col items-center justify-center rounded-xl px-2.5 py-1.5 text-xs font-semibold tabular-nums transition hairline ${
-                          upvoted ? 'bg-white text-black' : 'bg-surface-2 text-text-2 hover:text-white'
+                          upvoted ? 'bg-white text-[#132133]' : 'bg-surface-2 text-[#526B7E] hover:text-white'
                         }`}
                       >
-                        <ArrowUp size={14} />
+                        <ArrowUp size={14} strokeWidth={1.5} className={upvoted ? 'text-[#132133]' : 'text-[#526B7E]'} />
                         <span>{req.upvoterIds.length}</span>
                       </button>
                     </div>

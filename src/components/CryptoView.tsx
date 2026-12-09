@@ -6,7 +6,7 @@ import {
   Flame,
   RefreshCw,
   Search,
-  Sparkles,
+  SlidersHorizontal,
   Star,
   TrendingUp,
   X,
@@ -15,6 +15,8 @@ import type { CryptoAsset } from '@/store';
 import { searchDirectDexScreener } from '@/services/cryptoClientFallback';
 import { Sparkline } from '@/components/Sparkline';
 import { Sheet } from '@/components/Sheet';
+import { AnimatedIcon } from '@/components/AnimatedIcon';
+import { getSupabaseAuthToken } from '@/services/cloudSync';
 import { formatPrice, sanitizeExternalUrl } from '@/utils/format';
 
 interface CryptoViewProps {
@@ -236,9 +238,13 @@ export function CryptoView({
     setAiPickLoading(true);
     setAiPickError('');
     try {
+      const sbToken = getSupabaseAuthToken();
       const res = await fetch('/api/crypto/ai-analyze', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(sbToken ? { 'X-Supabase-Token': sbToken } : {}),
+        },
         body: JSON.stringify({
           action: 'best_pick',
           category: filter === 'watchlist' ? 'all' : filter,
@@ -267,9 +273,13 @@ export function CryptoView({
     setProbLoading(true);
     setProbError('');
     try {
+      const sbToken = getSupabaseAuthToken();
       const res = await fetch('/api/crypto/ai-analyze', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(sbToken ? { 'X-Supabase-Token': sbToken } : {}),
+        },
         body: JSON.stringify({
           action: 'probabilities',
           asset,
@@ -331,7 +341,12 @@ export function CryptoView({
               aria-label="Atualizar cotações"
               className="flex h-8 items-center gap-1.5 rounded-lg bg-surface-1 px-2.5 text-[11px] font-semibold text-white hairline hover:bg-surface-2 disabled:opacity-50 shrink-0"
             >
-              <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
+              <AnimatedIcon
+                icon={RefreshCw}
+                variant="spin"
+                size={12}
+                className={loading ? 'animate-spin text-[#FFFFFF]' : 'text-[#526B7E]'}
+              />
               Atualizar
             </button>
           )}
@@ -364,7 +379,7 @@ export function CryptoView({
 
         {/* Real-time Search across thousands of DexScreener memecoins & coins */}
         <div className="mt-2.5 flex items-center gap-2 rounded-xl bg-surface-1 px-3 py-2 hairline">
-          <Search size={14} className="shrink-0 text-text-3" />
+          <Search size={14} strokeWidth={1.5} className="shrink-0 text-[#526B7E]" />
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -372,16 +387,16 @@ export function CryptoView({
             className="w-full bg-transparent text-xs text-text outline-none placeholder:text-text-3"
           />
           {searchingRemote && (
-            <RefreshCw size={12} className="shrink-0 animate-spin text-up" />
+            <RefreshCw size={12} strokeWidth={1.5} className="shrink-0 animate-spin text-[#2C647E]" />
           )}
           {query && (
             <button
               type="button"
               onClick={() => setQuery('')}
               aria-label="Limpar busca"
-              className="text-text-3 hover:text-white"
+              className="text-[#526B7E] hover:text-white"
             >
-              <X size={13} />
+              <AnimatedIcon icon={X} size={13} />
             </button>
           )}
         </div>
@@ -393,7 +408,7 @@ export function CryptoView({
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
-                <Sparkles size={14} className="text-up" />
+                <SlidersHorizontal size={14} strokeWidth={1.5} className="text-[#2C647E]" />
                 Filtro Quantitativo · Destaque Estatístico 24h
               </div>
               <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-text-3">
@@ -416,9 +431,9 @@ export function CryptoView({
               type="button"
               disabled={aiPickLoading || visible.length === 0}
               onClick={() => void handleRunAiFilter()}
-              className="flex h-8 items-center gap-1.5 rounded-lg bg-up px-3 text-[11px] font-bold text-black transition hover:opacity-90 disabled:opacity-45 shrink-0"
+              className="flex h-8 items-center gap-1.5 rounded-lg bg-up px-3 text-[11px] font-bold text-[#132133] transition hover:opacity-90 disabled:opacity-45 shrink-0"
             >
-              <Sparkles size={12} />
+              <AnimatedIcon icon={SlidersHorizontal} size={12} className="text-[#132133]" />
               {aiPickLoading ? 'Processando…' : aiPick ? 'Recalcular Índice' : 'Análise Quantitativa'}
             </button>
           </div>
@@ -435,7 +450,7 @@ export function CryptoView({
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="inline-flex items-center gap-1 rounded bg-up/15 px-1.5 py-0.5 text-[10px] font-bold text-up">
-                      <Flame size={10} /> ÍNDICE QUANT {aiPick.score}/100
+                      <Flame size={10} strokeWidth={1.5} /> ÍNDICE QUANT {aiPick.score}/100
                     </span>
                     <span className="text-xs font-bold text-white">
                       {aiPick.bestSymbol} · {aiPick.bestName}
@@ -516,9 +531,9 @@ export function CryptoView({
               <button
                 type="button"
                 onClick={() => openAssetById(aiPick.bestAssetId, aiPick.bestSymbol)}
-                className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-white py-2 text-xs font-semibold text-black hover:bg-white/90"
+                className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-white py-2 text-xs font-semibold text-[#132133] hover:bg-white/90"
               >
-                <TrendingUp size={13} />
+                <AnimatedIcon icon={TrendingUp} size={13} className="text-[#132133]" />
                 Abrir {aiPick.bestSymbol} &amp; Ver Análise Estatística
               </button>
             </div>
@@ -628,10 +643,16 @@ export function CryptoView({
                     onClick={() => onToggleStar(asset.id)}
                     aria-label={`Favoritar ${asset.symbol}`}
                     className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition ${
-                      asset.starred ? 'text-white' : 'text-text-3 hover:text-text-2'
+                      asset.starred ? 'text-[#FFFFFF]' : 'text-[#526B7E] hover:text-white'
                     }`}
                   >
-                    <Star size={15} fill={asset.starred ? 'currentColor' : 'none'} />
+                    <AnimatedIcon
+                      icon={Star}
+                      variant="pulse"
+                      active={Boolean(asset.starred)}
+                      size={15}
+                      fill={asset.starred ? 'currentColor' : 'none'}
+                    />
                   </button>
                 </div>
               );
@@ -702,14 +723,14 @@ export function CryptoView({
             <div className="space-y-3 rounded-2xl bg-surface-2 p-3.5 hairline">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
-                  <Sparkles size={14} className="text-up" />
+                  <SlidersHorizontal size={14} strokeWidth={1.5} className="text-[#2C647E]" />
                   Análise Quantitativa 24h
                 </div>
                 <button
                   type="button"
                   disabled={probLoading}
                   onClick={() => void handleRunProbabilities(selected)}
-                  className="rounded-lg bg-up px-3 py-1.5 text-[11px] font-bold text-black transition hover:opacity-90 disabled:opacity-45"
+                  className="rounded-lg bg-up px-3 py-1.5 text-[11px] font-bold text-[#132133] transition hover:opacity-90 disabled:opacity-45"
                 >
                   {probLoading
                     ? 'Calculando…'
@@ -931,9 +952,9 @@ export function CryptoView({
                   href={safeDexUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-full bg-white text-xs font-semibold text-black hover:bg-white/90"
+                  className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-full bg-white text-xs font-semibold text-[#132133] hover:bg-white/90"
                 >
-                  <ExternalLink size={14} />
+                  <ExternalLink size={14} strokeWidth={1.5} className="text-[#132133]" />
                   Abrir par completo na DexScreener
                 </a>
               ) : null;

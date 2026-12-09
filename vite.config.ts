@@ -33,10 +33,12 @@ export default defineConfig(() => {
           name: 'SYNQ — Social, Takes, Chat & Crypto',
           short_name: 'SYNQ',
           description:
-            'Dark-mode super-app combining social takes, momentos, live camera, music widgets, real-time messaging, Watch Party cinema, and a live crypto tracker.',
+            'Dark-mode super-app combining social takes, momentos, live camera, music widgets, real-time messaging, and a live crypto tracker.',
+          lang: 'pt-BR',
           theme_color: '#0B0B0D',
           background_color: '#0B0B0D',
           display: 'standalone',
+          display_override: ['standalone'],
           orientation: 'portrait',
           start_url: '/',
           scope: '/',
@@ -112,9 +114,9 @@ export default defineConfig(() => {
       },
     ],
     resolve: {
-      alias: {
-        '@': path.resolve(import.meta.dirname, './src'),
-      },
+      alias: [
+        { find: '@', replacement: path.resolve(import.meta.dirname, './src') },
+      ],
     },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.

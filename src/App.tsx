@@ -4,7 +4,6 @@ import {
   ArrowLeftRight,
   Ban,
   Bell,
-  Clapperboard,
   Eye,
   EyeOff,
   Home,
@@ -16,7 +15,7 @@ import {
   PhoneOff,
   Plus,
   Shield,
-  Sparkles,
+  SquarePen,
   TrendingUp,
   User,
   Video,
@@ -29,7 +28,6 @@ import {
   applyIncomingChatMessageDelta,
   applyProfileBadgeDelta,
   buildNewUser,
-  canAccessCinemaTab,
   canModerateUsers,
   createChatThread,
   deleteChatMessage,
@@ -66,6 +64,7 @@ import {
   togglePostSave,
   updateUser,
   upsertSyncedAccount,
+  verifyUserPin,
   type AuthUser,
   type ChatNote,
   type ChatThread,
@@ -107,7 +106,6 @@ import { LoginView } from '@/components/LoginView';
 import { FeedView } from '@/components/FeedView';
 import { ReelsView } from '@/components/ReelsView';
 import { ChatView } from '@/components/ChatView';
-import { CinemaView } from '@/components/CinemaView';
 import { CryptoView } from '@/components/CryptoView';
 import { ProfileView } from '@/components/ProfileView';
 import { AccountSwitcherSheet } from '@/components/AccountSwitcherSheet';
@@ -120,7 +118,6 @@ import { MusicPickerSheet } from '@/components/MusicPickerSheet';
 import { QrShareModal } from '@/components/QrShareModal';
 import { PhotoPostModal } from '@/components/PhotoPostModal';
 import { ReportModal, type ReportTarget } from '@/components/ReportModal';
-import { WatchPartyModal } from '@/components/WatchPartyModal';
 import { CallOverlay, type ActiveCallSession } from '@/components/CallOverlay';
 import { Avatar } from '@/components/Avatar';
 import { VerifiedBadge } from '@/components/VerifiedBadge';
@@ -128,6 +125,7 @@ import { sendCallSignal, subscribeCallInbox } from '@/services/callSignaling';
 import { NotificationsSheet } from '@/components/NotificationsSheet';
 import { AppLockScreen } from '@/components/AppLockScreen';
 import { AppIntroOverlay } from '@/components/AppIntroOverlay';
+import { AnimatedIcon } from '@/components/AnimatedIcon';
 import { UserProfileSheet } from '@/components/UserProfileSheet';
 import {
   HighlightComposerSheet,
@@ -149,7 +147,7 @@ import {
   type CookiePreferences,
 } from '@/components/LegalComplianceModal';
 
-type TabKey = 'feed' | 'reels' | 'chat' | 'cinema' | 'crypto' | 'profile';
+type TabKey = 'feed' | 'reels' | 'chat' | 'crypto' | 'profile';
 
 function MinimalPlayIcon({ active }: { active: boolean }) {
   return (
@@ -159,7 +157,7 @@ function MinimalPlayIcon({ active }: { active: boolean }) {
       viewBox="0 0 24 24"
       fill={active ? 'currentColor' : 'none'}
       stroke="currentColor"
-      strokeWidth={active ? '1.6' : '1.9'}
+      strokeWidth="1.5"
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
@@ -228,6 +226,10 @@ export default function App() {
     const initial = getCurrentUser();
     return Boolean(initial?.settings?.appLockEnabled && initial.security?.pinHash);
   });
+  const [chatCryptoUnlocked, setChatCryptoUnlocked] = useState(false);
+  const [tabPinDraft, setTabPinDraft] = useState('');
+  const [tabPinError, setTabPinError] = useState('');
+  const [tabPinBusy, setTabPinBusy] = useState(false);
   const [introDone, setIntroDone] = useState(false);
   const [legalOpen, setLegalOpen] = useState(false);
   const [cookiePrefs, setCookiePrefs] = useState<CookiePreferences | null>(() =>
@@ -298,14 +300,6 @@ export default function App() {
   const [recoveryShowPass, setRecoveryShowPass] = useState(false);
   const [recoveryError, setRecoveryError] = useState('');
   const [recoveryBusy, setRecoveryBusy] = useState(false);
-
-  const [watchParty, setWatchParty] = useState<{
-    open: boolean;
-    roomId: string;
-    title: string;
-    initialVideoUrl?: string;
-    isPublicRoom?: boolean;
-  }>({ open: false, roomId: 'cinema', title: 'Watch Party' });
 
   const [storyViewer, setStoryViewer] = useState<{
     open: boolean;
@@ -500,7 +494,6 @@ export default function App() {
     recoveryOpen,
     ownerPanelOpen,
     reportTarget,
-    watchPartyOpen: watchParty.open,
     storyViewerOpen: storyViewer.open,
     inspectingAuthor: Boolean(inspectingCommentAuthorState),
     commentPostId,
@@ -524,7 +517,6 @@ export default function App() {
     recoveryOpen,
     ownerPanelOpen,
     reportTarget,
-    watchPartyOpen: watchParty.open,
     storyViewerOpen: storyViewer.open,
     inspectingAuthor: Boolean(inspectingCommentAuthorState),
     commentPostId,
@@ -599,11 +591,6 @@ export default function App() {
         pushGuard();
         return;
       }
-      if (s.watchPartyOpen) {
-        setWatchParty((w) => ({ ...w, open: false }));
-        pushGuard();
-        return;
-      }
       if (s.storyViewerOpen) {
         setStoryViewer((sv) => ({ ...sv, open: false }));
         pushGuard();
@@ -670,7 +657,7 @@ export default function App() {
         return;
       }
 
-      // Ask active tab views (Cinema player, Chat thread, Profile settings/external link, Feed modal)
+      // Ask active tab views (Chat thread, Profile settings/external link, Feed modal)
       const viewEv = new CustomEvent('synq:back', { cancelable: true });
       if (!window.dispatchEvent(viewEv)) {
         pushGuard();
@@ -1035,6 +1022,12 @@ export default function App() {
     };
   }, [user?.id, user?.settings?.appLockEnabled, user?.settings?.appLockTimeoutSec, user?.security?.pinHash, appLocked]);
 
+  useEffect(() => {
+    setChatCryptoUnlocked(false);
+    setTabPinDraft('');
+    setTabPinError('');
+  }, [user?.id, user?.settings?.protectChatCryptoWithPin]);
+
   const handleLogout = () => {
     const loggedOutUserId = user?.id;
     setOwnerPanelOpen(false);
@@ -1043,6 +1036,7 @@ export default function App() {
     setPhotoPostId(null);
     setInspectingCommentAuthorState(null);
     setAppLocked(false);
+    setChatCryptoUnlocked(false);
     setCurrentUserId(null);
     setUser(null);
     void cloudLogout(loggedOutUserId);
@@ -1095,7 +1089,7 @@ export default function App() {
 
         <div className="space-y-3">
           <div className="flex items-center gap-2 rounded-xl bg-surface-1 px-4 py-3 hairline focus-within:border-white/25">
-            <Lock size={15} className="shrink-0 text-text-3" />
+            <Lock size={15} strokeWidth={1.5} className="shrink-0 text-[#526B7E]" />
             <input
               type={recoveryShowPass ? 'text' : 'password'}
               value={recoveryPassword}
@@ -1108,14 +1102,14 @@ export default function App() {
               type="button"
               onClick={() => setRecoveryShowPass((v) => !v)}
               aria-label={recoveryShowPass ? 'Ocultar senha' : 'Mostrar senha'}
-              className="shrink-0 text-text-3 hover:text-white"
+              className="shrink-0 text-[#526B7E] hover:text-white"
             >
-              {recoveryShowPass ? <EyeOff size={16} /> : <Eye size={16} />}
+              {recoveryShowPass ? <EyeOff size={16} strokeWidth={1.5} /> : <Eye size={16} strokeWidth={1.5} />}
             </button>
           </div>
 
           <div className="flex items-center gap-2 rounded-xl bg-surface-1 px-4 py-3 hairline focus-within:border-white/25">
-            <Lock size={15} className="shrink-0 text-text-3" />
+            <Lock size={15} strokeWidth={1.5} className="shrink-0 text-[#526B7E]" />
             <input
               type={recoveryShowPass ? 'text' : 'password'}
               value={recoveryConfirm}
@@ -1273,7 +1267,7 @@ export default function App() {
     return (
       <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col items-center justify-center bg-[#0B0B0D] px-6 text-center text-text">
         <div className="flex h-16 w-16 items-center justify-center rounded-full bg-down/15 text-down">
-          <Ban size={28} />
+          <Ban size={28} strokeWidth={1.4} />
         </div>
         <h1 className="mt-4 text-xl font-bold text-white">
           {isBanned ? 'Conta Banida Permanentemente' : 'Conta Suspensa'}
@@ -1293,9 +1287,9 @@ export default function App() {
           <button
             type="button"
             onClick={handleLogout}
-            className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-white text-sm font-semibold text-black"
+            className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-white text-sm font-semibold text-[#132133]"
           >
-            <LogOut size={16} />
+            <LogOut size={16} strokeWidth={1.5} className="text-[#132133]" />
             Voltar ao Login
           </button>
         </div>
@@ -1394,11 +1388,15 @@ export default function App() {
               onClick={() => setTab('feed')}
               className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
                 tab === 'feed'
-                  ? 'bg-surface-2 text-white hairline'
-                  : 'text-text-2 hover:bg-surface-1 hover:text-white'
+                  ? 'bg-surface-2 text-[#FFFFFF] hairline'
+                  : 'text-[#526B7E] hover:bg-surface-1 hover:text-white'
               }`}
             >
-              <Home size={19} strokeWidth={tab === 'feed' ? 2.2 : 1.75} />
+              <AnimatedIcon
+                icon={Home}
+                size={19}
+                className={tab === 'feed' ? 'text-[#FFFFFF]' : 'text-[#526B7E]'}
+              />
               <span>Feed</span>
             </button>
 
@@ -1410,8 +1408,8 @@ export default function App() {
               }}
               className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
                 tab === 'reels'
-                  ? 'bg-surface-2 text-white hairline'
-                  : 'text-text-2 hover:bg-surface-1 hover:text-white'
+                  ? 'bg-surface-2 text-[#FFFFFF] hairline'
+                  : 'text-[#526B7E] hover:bg-surface-1 hover:text-white'
               }`}
             >
               <MinimalPlayIcon active={tab === 'reels'} />
@@ -1423,36 +1421,22 @@ export default function App() {
               onClick={() => setTab('chat')}
               className={`flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-sm font-medium transition ${
                 tab === 'chat'
-                  ? 'bg-surface-2 text-white hairline'
-                  : 'text-text-2 hover:bg-surface-1 hover:text-white'
+                  ? 'bg-surface-2 text-[#FFFFFF] hairline'
+                  : 'text-[#526B7E] hover:bg-surface-1 hover:text-white'
               }`}
             >
               <span className="flex items-center gap-3">
-                <MessageCircle size={19} strokeWidth={tab === 'chat' ? 2.2 : 1.75} />
+                <AnimatedIcon
+                  icon={MessageCircle}
+                  size={19}
+                  className={tab === 'chat' ? 'text-[#FFFFFF]' : 'text-[#526B7E]'}
+                />
                 <span>Chat</span>
               </span>
               {unreadTotal > 0 && (
-                <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-white px-1.5 text-[11px] font-bold text-black tabular-nums">
+                <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-white px-1.5 text-[11px] font-bold text-[#132133] tabular-nums">
                   {unreadTotal}
                 </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setTab('cinema')}
-              className={`flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-sm font-medium transition ${
-                tab === 'cinema'
-                  ? 'bg-surface-2 text-white hairline'
-                  : 'text-text-2 hover:bg-surface-1 hover:text-white'
-              }`}
-            >
-              <span className="flex items-center gap-3">
-                <Clapperboard size={19} strokeWidth={tab === 'cinema' ? 2.2 : 1.75} />
-                <span>Cinema</span>
-              </span>
-              {!canAccessCinemaTab(user) && (
-                <span className="text-[10px] font-medium text-text-3">Em breve</span>
               )}
             </button>
 
@@ -1461,11 +1445,15 @@ export default function App() {
               onClick={() => setTab('crypto')}
               className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
                 tab === 'crypto'
-                  ? 'bg-surface-2 text-white hairline'
-                  : 'text-text-2 hover:bg-surface-1 hover:text-white'
+                  ? 'bg-surface-2 text-[#FFFFFF] hairline'
+                  : 'text-[#526B7E] hover:bg-surface-1 hover:text-white'
               }`}
             >
-              <TrendingUp size={19} strokeWidth={tab === 'crypto' ? 2.2 : 1.75} />
+              <AnimatedIcon
+                icon={TrendingUp}
+                size={19}
+                className={tab === 'crypto' ? 'text-[#FFFFFF]' : 'text-[#526B7E]'}
+              />
               <span>Cripto</span>
             </button>
 
@@ -1474,21 +1462,25 @@ export default function App() {
               onClick={() => setTab('profile')}
               className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
                 tab === 'profile'
-                  ? 'bg-surface-2 text-white hairline'
-                  : 'text-text-2 hover:bg-surface-1 hover:text-white'
+                  ? 'bg-surface-2 text-[#FFFFFF] hairline'
+                  : 'text-[#526B7E] hover:bg-surface-1 hover:text-white'
               }`}
             >
-              <User size={19} strokeWidth={tab === 'profile' ? 2.2 : 1.75} />
+              <AnimatedIcon
+                icon={User}
+                size={19}
+                className={tab === 'profile' ? 'text-[#FFFFFF]' : 'text-[#526B7E]'}
+              />
               <span>Perfil</span>
             </button>
 
             <button
               type="button"
               onClick={() => setNotificationsOpen(true)}
-              className="flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-sm font-medium text-text-2 transition hover:bg-surface-1 hover:text-white"
+              className="flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-sm font-medium text-[#526B7E] transition hover:bg-surface-1 hover:text-white"
             >
               <span className="flex items-center gap-3">
-                <Bell size={19} strokeWidth={1.75} />
+                <AnimatedIcon icon={Bell} variant="ring" alert={unreadNotifs > 0} size={19} />
                 <span>Notificações</span>
               </span>
               {unreadNotifs > 0 && (
@@ -1504,7 +1496,7 @@ export default function App() {
                 onClick={() => setOwnerPanelOpen(true)}
                 className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-amber-300 transition hover:bg-surface-1"
               >
-                <Shield size={19} strokeWidth={1.75} />
+                <AnimatedIcon icon={Shield} size={19} />
                 <span>Moderação</span>
               </button>
             )}
@@ -1518,9 +1510,9 @@ export default function App() {
                 setComposerNiche('');
                 setComposerOpen(true);
               }}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-white py-2.5 text-xs font-bold text-black transition hover:bg-white/90 active:scale-[0.98]"
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-white py-2.5 text-xs font-bold text-[#132133] transition hover:bg-white/90 active:scale-[0.98]"
             >
-              <Plus size={15} strokeWidth={2.5} />
+              <AnimatedIcon icon={SquarePen} size={15} className="text-[#132133]" />
               <span>Criar publicação</span>
             </button>
 
@@ -1529,7 +1521,7 @@ export default function App() {
               onClick={() => setStoryComposerOpen(true)}
               className="flex w-full items-center justify-center gap-2 rounded-xl bg-surface-1 py-2 text-xs font-semibold text-text-2 hairline transition hover:bg-surface-2 hover:text-white"
             >
-              <Sparkles size={13} className="text-up" />
+              <AnimatedIcon icon={Plus} size={14} className="text-[#2C647E]" />
               <span>Novo Momento</span>
             </button>
           </div>
@@ -1569,9 +1561,9 @@ export default function App() {
               onClick={() => setAccountSwitcherOpen(true)}
               aria-label="Trocar de perfil"
               title="Trocar de perfil"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-text-2 transition hover:bg-surface-2 hover:text-white"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#526B7E] transition hover:bg-surface-2 hover:text-white"
             >
-              <ArrowLeftRight size={15} />
+              <AnimatedIcon icon={ArrowLeftRight} size={15} />
             </button>
           </div>
         </div>
@@ -1659,7 +1651,75 @@ export default function App() {
             </div>
           )}
 
-          {tab === 'chat' && (
+          {(tab === 'chat' || tab === 'crypto') &&
+            Boolean(user.settings?.protectChatCryptoWithPin && user.security?.pinHash) &&
+            !chatCryptoUnlocked && (
+              <div className="flex min-h-[75dvh] items-center justify-center px-5 py-10">
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!tabPinDraft.trim() || tabPinBusy) return;
+                    setTabPinError('');
+                    setTabPinBusy(true);
+                    try {
+                      const res = await verifyUserPin(user.id, tabPinDraft);
+                      if (res.ok) {
+                        setTabPinDraft('');
+                        setChatCryptoUnlocked(true);
+                      } else if (res.remainingSec) {
+                        setTabPinError(`Muitas tentativas. Aguarde ${res.remainingSec}s.`);
+                      } else {
+                        setTabPinError('PIN incorreto. Tente novamente.');
+                      }
+                    } finally {
+                      setTabPinBusy(false);
+                    }
+                  }}
+                  className="w-full max-w-sm rounded-3xl bg-surface-1 p-6 text-center shadow-2xl hairline"
+                >
+                  <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#2C647E]/20 text-[#2C647E] hairline">
+                    <AnimatedIcon icon={Lock} variant="tap" size={24} className="text-[#FFFFFF]" />
+                  </div>
+                  <h2 className="mt-4 text-base font-bold text-white">
+                    {tab === 'chat' ? 'Chat protegido por PIN' : 'Cripto protegido por PIN'}
+                  </h2>
+                  <p className="mt-1 text-xs leading-relaxed text-text-3">
+                    Digite seu PIN de 4 dígitos para liberar o acesso às abas Chat e Cripto.
+                  </p>
+
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={4}
+                    autoFocus
+                    value={tabPinDraft}
+                    onChange={(e) => {
+                      setTabPinError('');
+                      setTabPinDraft(e.target.value.replace(/\D/g, '').slice(0, 4));
+                    }}
+                    placeholder="••••"
+                    className="mt-4 w-full rounded-xl bg-[#0B0B0D] px-4 py-3 text-center font-mono text-lg tracking-[0.55em] text-white outline-none hairline placeholder:text-text-3"
+                  />
+
+                  {tabPinError && (
+                    <p className="mt-2.5 text-xs font-medium text-down">{tabPinError}</p>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={tabPinBusy || tabPinDraft.length < 4}
+                    className="liquid-glass-accent mt-4 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full text-xs font-semibold text-white disabled:opacity-45"
+                  >
+                    {tabPinBusy ? 'Verificando…' : 'Desbloquear acesso'}
+                  </button>
+                </form>
+              </div>
+            )}
+
+          {tab === 'chat' &&
+            (!user.settings?.protectChatCryptoWithPin ||
+              !user.security?.pinHash ||
+              chatCryptoUnlocked) && (
             <ChatView
               user={user}
               accounts={accounts}
@@ -1670,9 +1730,6 @@ export default function App() {
               onDeleteMessage={(chatId, msgId) => setChats(deleteChatMessage(chatId, msgId, user.id))}
               onMarkRead={handleMarkChatRead}
               onStartCall={(call) => setActiveCall(call)}
-              onOpenWatchParty={(roomId, title, initialVideoUrl, isPublicRoom) => {
-                setWatchParty({ open: true, roomId, title, initialVideoUrl, isPublicRoom });
-              }}
               onChatsChanged={refreshAll}
               onRequestsChanged={refreshAll}
               onReport={(target) => setReportTarget(target)}
@@ -1685,18 +1742,10 @@ export default function App() {
             />
           )}
 
-          {tab === 'cinema' && (
-            <div className="md:mx-auto md:min-h-dvh md:max-w-5xl md:border-x md:border-white/[0.06]">
-              <CinemaView
-                user={user}
-                onOpenWatchParty={(roomId, title, initialVideoUrl, isPublicRoom) => {
-                  setWatchParty({ open: true, roomId, title, initialVideoUrl, isPublicRoom });
-                }}
-              />
-            </div>
-          )}
-
-          {tab === 'crypto' && (
+          {tab === 'crypto' &&
+            (!user.settings?.protectChatCryptoWithPin ||
+              !user.security?.pinHash ||
+              chatCryptoUnlocked) && (
             <div className="md:mx-auto md:min-h-dvh md:max-w-5xl">
               <CryptoView
                 assets={crypto}
@@ -1757,7 +1806,10 @@ export default function App() {
               }}
               onReport={(target) => setReportTarget(target)}
               onSettingsUpdated={refreshAll}
-              onLockNow={() => setAppLocked(true)}
+              onLockNow={() => {
+                setChatCryptoUnlocked(false);
+                setAppLocked(true);
+              }}
               onLogout={handleLogout}
               onOpenLegal={() => setLegalOpen(true)}
             />
@@ -1784,7 +1836,7 @@ export default function App() {
           aria-label="Navegação principal"
           onMouseEnter={() => scheduleNavHide(4000)}
           onTouchStart={() => scheduleNavHide(4000)}
-          className={`fixed bottom-0 left-1/2 z-40 grid h-[calc(3.5rem+env(safe-area-inset-bottom))] w-full max-w-md -translate-x-1/2 grid-cols-6 items-center bg-[#0B0B0D]/95 px-1.5 pb-[env(safe-area-inset-bottom)] backdrop-blur-lg hairline-t transition-all duration-200 ease-out md:hidden ${
+          className={`fixed bottom-0 left-1/2 z-40 grid h-[calc(3.5rem+env(safe-area-inset-bottom))] w-full max-w-md -translate-x-1/2 grid-cols-5 items-center bg-[#0B0B0D]/95 px-1.5 pb-[env(safe-area-inset-bottom)] backdrop-blur-lg hairline-t transition-all duration-200 ease-out md:hidden ${
             navVisible
               ? 'translate-y-0 opacity-100'
               : 'pointer-events-none translate-y-full opacity-0'
@@ -1797,10 +1849,14 @@ export default function App() {
               scheduleNavHide(650);
             }}
             className={`flex min-h-[42px] flex-col items-center justify-center gap-0.5 transition whitespace-nowrap shrink-0 ${
-              tab === 'feed' ? 'text-white' : 'text-text-3 hover:text-text-2'
+              tab === 'feed' ? 'text-[#FFFFFF]' : 'text-[#526B7E] hover:text-text-2'
             }`}
           >
-            <Home size={18} strokeWidth={tab === 'feed' ? 2.2 : 1.75} />
+            <AnimatedIcon
+              icon={Home}
+              size={18}
+              className={tab === 'feed' ? 'text-[#FFFFFF]' : 'text-[#526B7E]'}
+            />
             <span className="text-[10px] font-medium">Feed</span>
           </button>
 
@@ -1812,7 +1868,7 @@ export default function App() {
               scheduleNavHide(650);
             }}
             className={`flex min-h-[42px] flex-col items-center justify-center gap-0.5 transition whitespace-nowrap shrink-0 ${
-              tab === 'reels' ? 'text-white' : 'text-text-3 hover:text-text-2'
+              tab === 'reels' ? 'text-[#FFFFFF]' : 'text-[#526B7E] hover:text-text-2'
             }`}
           >
             <MinimalPlayIcon active={tab === 'reels'} />
@@ -1826,13 +1882,17 @@ export default function App() {
               scheduleNavHide(650);
             }}
             className={`relative flex min-h-[42px] flex-col items-center justify-center gap-0.5 transition whitespace-nowrap shrink-0 ${
-              tab === 'chat' ? 'text-white' : 'text-text-3 hover:text-text-2'
+              tab === 'chat' ? 'text-[#FFFFFF]' : 'text-[#526B7E] hover:text-text-2'
             }`}
           >
             <div className="relative">
-              <MessageCircle size={18} strokeWidth={tab === 'chat' ? 2.2 : 1.75} />
+              <AnimatedIcon
+                icon={MessageCircle}
+                size={18}
+                className={tab === 'chat' ? 'text-[#FFFFFF]' : 'text-[#526B7E]'}
+              />
               {unreadTotal > 0 && (
-                <span className="absolute -right-2 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-white px-1 text-[9px] font-bold text-black tabular-nums">
+                <span className="absolute -right-2 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-white px-1 text-[9px] font-bold text-[#132133] tabular-nums">
                   {unreadTotal}
                 </span>
               )}
@@ -1843,28 +1903,18 @@ export default function App() {
           <button
             type="button"
             onClick={() => {
-              setTab('cinema');
-              scheduleNavHide(650);
-            }}
-            className={`flex min-h-[42px] flex-col items-center justify-center gap-0.5 transition whitespace-nowrap shrink-0 ${
-              tab === 'cinema' ? 'text-white' : 'text-text-3 hover:text-text-2'
-            }`}
-          >
-            <Clapperboard size={18} strokeWidth={tab === 'cinema' ? 2.2 : 1.75} />
-            <span className="text-[10px] font-medium">Cinema</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
               setTab('crypto');
               scheduleNavHide(650);
             }}
             className={`flex min-h-[42px] flex-col items-center justify-center gap-0.5 transition whitespace-nowrap shrink-0 ${
-              tab === 'crypto' ? 'text-white' : 'text-text-3 hover:text-text-2'
+              tab === 'crypto' ? 'text-[#FFFFFF]' : 'text-[#526B7E] hover:text-text-2'
             }`}
           >
-            <TrendingUp size={18} strokeWidth={tab === 'crypto' ? 2.2 : 1.75} />
+            <AnimatedIcon
+              icon={TrendingUp}
+              size={18}
+              className={tab === 'crypto' ? 'text-[#FFFFFF]' : 'text-[#526B7E]'}
+            />
             <span className="text-[10px] font-medium">Cripto</span>
           </button>
 
@@ -1875,10 +1925,14 @@ export default function App() {
               scheduleNavHide(650);
             }}
             className={`flex min-h-[42px] flex-col items-center justify-center gap-0.5 transition whitespace-nowrap shrink-0 ${
-              tab === 'profile' ? 'text-white' : 'text-text-3 hover:text-text-2'
+              tab === 'profile' ? 'text-[#FFFFFF]' : 'text-[#526B7E] hover:text-text-2'
             }`}
           >
-            <User size={19} strokeWidth={tab === 'profile' ? 2.2 : 1.75} />
+            <AnimatedIcon
+              icon={User}
+              size={19}
+              className={tab === 'profile' ? 'text-[#FFFFFF]' : 'text-[#526B7E]'}
+            />
             <span className="text-[10px] font-medium">Perfil</span>
           </button>
         </nav>
@@ -2086,45 +2140,6 @@ export default function App() {
           onSubmitted={refreshAll}
         />
 
-        <WatchPartyModal
-          open={watchParty.open}
-          roomId={watchParty.roomId}
-          roomTitle={watchParty.title}
-          initialVideoUrl={watchParty.initialVideoUrl}
-          isPublicRoom={watchParty.isPublicRoom}
-          user={user}
-          participants={(() => {
-            const roomChat = chats.find((c) => c.id === watchParty.roomId);
-            if (roomChat && roomChat.participantIds.length > 0) {
-              return roomChat.participantIds
-                .map((pid) => accounts.find((a) => a.id === pid))
-                .filter((a): a is AuthUser => Boolean(a && !a.suspended))
-                .map((a) => ({
-                  id: a.id,
-                  name: a.name,
-                  handle: a.handle,
-                  avatar: a.avatar,
-                }));
-            }
-            return accounts
-              .filter((a) => !a.suspended && !a.isOfficial)
-              .slice(0, 6)
-              .map((a) => ({
-                id: a.id,
-                name: a.name,
-                handle: a.handle,
-                avatar: a.avatar,
-              }));
-          })()}
-          onNotifyChat={
-            !watchParty.isPublicRoom && watchParty.roomId && watchParty.roomId !== 'cinema'
-              ? (msgText) => handleSendChat(watchParty.roomId, msgText)
-              : undefined
-          }
-          onSentinelaTriggered={refreshAll}
-          onClose={() => setWatchParty((w) => ({ ...w, open: false }))}
-        />
-
         <CallOverlay call={activeCall} onEnd={() => setActiveCall(null)} />
 
         {incomingCall && !activeCall && (
@@ -2134,7 +2149,7 @@ export default function App() {
                 <Avatar name={incomingCall.fromName} src={incomingCall.fromAvatar} size={76} />
               </div>
               <div className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-up/15 px-3 py-1 text-[11px] font-semibold text-up">
-                <PhoneIncoming size={12} />
+                <PhoneIncoming size={12} strokeWidth={1.5} />
                 {incomingCall.video ? 'Chamada de Vídeo Recebida' : 'Chamada de Voz Recebida'}
               </div>
               <h3 className="mt-2.5 text-lg font-bold text-white">{incomingCall.fromName}</h3>
@@ -2159,7 +2174,7 @@ export default function App() {
                   }}
                   className="flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-full bg-down px-4 text-sm font-semibold text-white transition active:scale-95"
                 >
-                  <PhoneOff size={18} />
+                  <PhoneOff size={18} strokeWidth={1.5} />
                   Recusar
                 </button>
                 <button
@@ -2182,9 +2197,9 @@ export default function App() {
                       chatId: pending.chatId,
                     });
                   }}
-                  className="liquid-glass-accent flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-full px-4 text-sm font-semibold text-black transition active:scale-95"
+                  className="liquid-glass-accent flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-full px-4 text-sm font-semibold text-[#FFFFFF] transition active:scale-95"
                 >
-                  {incomingCall.video ? <Video size={18} /> : <Phone size={18} />}
+                  {incomingCall.video ? <Video size={18} strokeWidth={1.5} /> : <Phone size={18} strokeWidth={1.5} />}
                   Atender
                 </button>
               </div>
@@ -2196,7 +2211,7 @@ export default function App() {
           <div className="fixed inset-0 z-[85] flex items-center justify-center bg-black/80 px-5 backdrop-blur-md">
             <div className="w-full max-w-sm rounded-3xl bg-[#131317] p-6 text-center shadow-2xl hairline">
               <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-amber-500/15 text-amber-300">
-                <AlertTriangle size={26} />
+                <AlertTriangle size={26} strokeWidth={1.4} />
               </div>
               <h3 className="mt-4 text-lg font-bold text-white">Aviso da Administração</h3>
               <p className="mt-2 rounded-2xl bg-surface-1 px-4 py-3 text-sm leading-relaxed text-text-2 hairline">

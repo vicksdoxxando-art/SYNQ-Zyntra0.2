@@ -7,7 +7,7 @@ import {
   Grid3X3,
   Link2,
   Lock,
-  Music2,
+  Music,
   Pause,
   Pencil,
   Play,
@@ -31,6 +31,7 @@ import { UserProfileSheet } from '@/components/UserProfileSheet';
 import { SettingsSheet } from '@/components/SettingsSheet';
 import { VaultVideo } from '@/components/VaultVideo';
 import { PLATFORM_META, PlatformIcon } from '@/components/BrandIcons';
+import { AnimatedIcon } from '@/components/AnimatedIcon';
 import {
   displayDomain,
   formatCount,
@@ -339,7 +340,7 @@ export function ProfileView({
                 title="Publicar no Momento"
                 className="absolute bottom-0.5 right-0.5 z-30 flex h-7 w-7 items-center justify-center rounded-full bg-white text-black shadow-md ring-[3px] ring-[#0B0B0D] transition active:scale-95"
               >
-                <Plus size={15} strokeWidth={2.6} />
+                <Plus size={15} strokeWidth={1.5} />
               </button>
             </div>
 
@@ -565,7 +566,7 @@ export function ProfileView({
             className="mt-3.5 flex w-full items-center justify-between rounded-xl bg-surface-1 px-3.5 py-2.5 text-left text-xs text-text-2 hairline transition hover:bg-surface-2 hover:text-white"
           >
             <span className="flex items-center gap-2">
-              <Music2 size={14} className="text-up" />
+              <Music size={14} strokeWidth={1.5} className="text-up" />
               Adicionar Música na Bio (15s–30s)
             </span>
             <Plus size={14} />
@@ -579,7 +580,7 @@ export function ProfileView({
             onClick={onEditProfile}
             className="liquid-glass-btn flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-white"
           >
-            <Pencil size={13} />
+            <AnimatedIcon icon={Pencil} size={13} className="text-[#FFFFFF]" />
             Editar Perfil
           </button>
 
@@ -588,17 +589,17 @@ export function ProfileView({
             onClick={onOpenQrShare}
             className="liquid-glass-btn flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-white"
           >
-            <QrCode size={13} />
+            <AnimatedIcon icon={QrCode} size={13} className="text-[#FFFFFF]" />
             Compartilhar Perfil
           </button>
 
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
-            aria-label="Configurações do perfil"
+            aria-label="Privacidade, Segurança e Configurações"
             className="liquid-glass-btn flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-xl text-white"
           >
-            <Settings size={15} />
+            <AnimatedIcon icon={Settings} variant="spin" size={16} className="text-[#FFFFFF]" />
           </button>
 
           {onOpenAccountSwitcher && (
@@ -609,7 +610,7 @@ export function ProfileView({
               title="Trocar de perfil"
               className="liquid-glass-btn flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-xl text-up touch-manipulation"
             >
-              <ArrowLeftRight size={15} />
+              <AnimatedIcon icon={ArrowLeftRight} size={15} className="text-[#FFFFFF]" />
             </button>
           )}
 
@@ -621,7 +622,7 @@ export function ProfileView({
               title="Voltar ao Fundador"
               className="flex h-[40px] shrink-0 items-center gap-1 rounded-xl bg-up px-3 text-[11px] font-semibold text-black"
             >
-              <ArrowLeftRight size={12} />
+              <AnimatedIcon icon={ArrowLeftRight} size={12} className="text-[#132133]" />
               Voltar
             </button>
           )}
@@ -892,6 +893,7 @@ export function ProfileView({
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         user={user}
+        accounts={accounts}
         posts={posts}
         loginActivity={loginActivity}
         connectedCount={connectedPlatforms.length}

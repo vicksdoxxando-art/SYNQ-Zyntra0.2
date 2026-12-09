@@ -14,6 +14,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { Avatar } from '@/components/Avatar';
+import { AnimatedIcon } from '@/components/AnimatedIcon';
 import { formatDuration } from '@/utils/format';
 import {
   sendCallSignal,
@@ -1083,7 +1084,7 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
                 aria-label="Expandir chamada"
                 className="flex h-6 w-6 items-center justify-center rounded-full bg-white/15 text-white"
               >
-                <Maximize2 size={11} />
+                <AnimatedIcon icon={Maximize2} size={11} />
               </button>
               <button
                 type="button"
@@ -1094,7 +1095,7 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
                 aria-label="Encerrar chamada"
                 className="flex h-6 w-6 items-center justify-center rounded-full bg-down text-white"
               >
-                <PhoneOff size={11} />
+                <AnimatedIcon icon={PhoneOff} size={11} />
               </button>
             </div>
           </div>
@@ -1133,7 +1134,7 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
             aria-label="Minimizar chamada"
             className="flex h-10 items-center gap-1.5 rounded-full bg-surface-2 px-3 text-xs font-medium text-white hairline hover:bg-surface-3"
           >
-            <Minimize2 size={14} />
+            <AnimatedIcon icon={Minimize2} size={14} />
             Mini-Player
           </button>
         </div>
@@ -1211,7 +1212,7 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
               muted ? 'bg-white text-black' : 'bg-surface-2 text-white'
             }`}
           >
-            {muted ? <MicOff size={20} /> : <Mic size={20} />}
+            <AnimatedIcon icon={muted ? MicOff : Mic} size={20} />
           </button>
 
           <button
@@ -1222,7 +1223,7 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
               !camOn ? 'bg-surface-2 text-text-3' : 'bg-white text-black'
             }`}
           >
-            {camOn ? <Video size={20} /> : <VideoOff size={20} />}
+            <AnimatedIcon icon={camOn ? Video : VideoOff} size={20} />
           </button>
 
           {camOn && !screenSharing && (
@@ -1233,7 +1234,7 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
               title="Inverter câmera frontal/traseira"
               className="flex h-12 w-12 items-center justify-center rounded-full bg-surface-2 text-white hairline transition hover:bg-surface-3 md:h-13 md:w-13"
             >
-              <RefreshCw size={18} />
+              <AnimatedIcon icon={RefreshCw} variant="spin" size={18} />
             </button>
           )}
 
@@ -1256,7 +1257,7 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
                   : 'bg-surface-2 text-white'
             }`}
           >
-            {screenSharing ? <MonitorOff size={20} /> : <Monitor size={20} />}
+            <AnimatedIcon icon={screenSharing ? MonitorOff : Monitor} size={20} />
           </button>
 
           <button
@@ -1277,7 +1278,7 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
               speaker ? 'bg-surface-2 text-white' : 'bg-surface-1 text-text-3'
             }`}
           >
-            {speaker ? <Volume2 size={20} /> : <VolumeX size={20} />}
+            <AnimatedIcon icon={speaker ? Volume2 : VolumeX} size={20} />
           </button>
 
           <button
@@ -1289,7 +1290,7 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
             aria-label="Encerrar chamada"
             className="flex h-12 w-12 items-center justify-center rounded-full bg-down text-white transition active:scale-95 md:h-13 md:w-13"
           >
-            <PhoneOff size={20} />
+            <AnimatedIcon icon={PhoneOff} size={20} />
           </button>
         </div>
       </div>

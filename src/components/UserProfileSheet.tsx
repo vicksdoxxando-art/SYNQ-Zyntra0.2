@@ -2,12 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Ban,
+  BellOff,
   Check,
   Clock,
   ExternalLink,
   Lock,
   MessageCircle,
-  Music2,
+  Music,
   Pause,
   Play,
   ShieldAlert,
@@ -21,11 +22,15 @@ import {
   canModerateTarget,
   canModerateUsers,
   canSendDirectMessage,
+  canViewMusicWidget,
+  canViewOnlineStatus,
   deleteAccountPermanently,
   isFounderUser,
   setAccountSuspended,
   setUserBadgeTier,
   setUserRole,
+  toggleBlockedUser,
+  toggleMutedUser,
   warnAccount,
   type AuthUser,
   type Post,
@@ -36,6 +41,7 @@ import { Avatar } from '@/components/Avatar';
 import { VerifiedBadge } from '@/components/VerifiedBadge';
 import { FollowListSheet } from '@/components/FollowListSheet';
 import { PLATFORM_META, PlatformIcon } from '@/components/BrandIcons';
+import { AnimatedIcon } from '@/components/AnimatedIcon';
 import {
   displayDomain,
   formatCount,
@@ -152,15 +158,22 @@ export function UserProfileSheet({
   const connectedPlatforms = (liveAccount.connections || []).filter(
     (c) => c.connected && c.showOnProfile
   );
+  const musicVisible = canViewMusicWidget(currentUser, liveAccount);
+  const statusVisible = canViewOnlineStatus(currentUser, liveAccount);
   const spotifyConn = (liveAccount.connections || []).find((c) => c.platform === 'spotify');
   const showSpotifyCard = Boolean(
-    spotifyConn?.connected &&
+    musicVisible &&
+      spotifyConn?.connected &&
       liveAccount.spotifyActivity?.active &&
       liveAccount.spotifyActivity?.title
   );
-  const activeGames = (liveAccount.connections || []).filter(
-    (c) => c.platform !== 'spotify' && c.connected && c.playingNow && c.currentGame?.trim()
-  );
+  const activeGames = statusVisible
+    ? (liveAccount.connections || []).filter(
+        (c) => c.platform !== 'spotify' && c.connected && c.playingNow && c.currentGame?.trim()
+      )
+    : [];
+  const isUserBlocked = Boolean(currentUser.settings?.blockedUserIds?.includes(liveAccount.id));
+  const isUserMuted = Boolean(currentUser.settings?.mutedUserIds?.includes(liveAccount.id));
 
   const toggleBioSong = () => {
     if (!liveAccount.bioSong) return;
@@ -418,10 +431,10 @@ export function UserProfileSheet({
             );
           })}
 
-          {liveAccount.bioSong && (
+          {musicVisible && liveAccount.bioSong && (
             <div className="mt-3 flex items-center justify-between gap-2.5 rounded-xl bg-surface-2 px-3 py-2 hairline">
               <div className="flex min-w-0 items-center gap-2.5">
-                <Music2 size={14} className="shrink-0 text-up" />
+                <Music size={14} strokeWidth={1.5} className="shrink-0 text-up" />
                 <div className="min-w-0">
                   <div className="truncate text-xs font-semibold text-white">
                     {liveAccount.bioSong.title}
@@ -451,10 +464,10 @@ export function UserProfileSheet({
               className={`flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-full py-2 text-xs font-semibold transition ${
                 isFollowing
                   ? 'bg-surface-2 text-white hairline hover:bg-surface-3'
-                  : 'bg-white text-black'
+                  : 'bg-white text-[#132133]'
               }`}
             >
-              {isFollowing ? <UserCheck size={14} /> : <UserPlus size={14} />}
+              <AnimatedIcon icon={isFollowing ? UserCheck : UserPlus} size={14} />
               {isFollowing ? 'Seguindo' : 'Seguir'}
             </button>
 
@@ -472,9 +485,42 @@ export function UserProfileSheet({
                 dmCheck.allowed ? 'text-white hover:bg-surface-3' : 'text-text-3 opacity-70'
               }`}
             >
-              <MessageCircle size={14} />
+              <AnimatedIcon icon={MessageCircle} size={14} />
               Mensagem
             </button>
+
+            {liveAccount.id !== currentUser.id && !liveAccount.isOfficial && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    toggleMutedUser(currentUser.id, liveAccount.id);
+                    onModerationChanged?.();
+                  }}
+                  aria-label={isUserMuted ? 'Reativar notificações do usuário' : 'Silenciar usuário'}
+                  title={isUserMuted ? 'Reativar som' : 'Silenciar'}
+                  className={`flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-full hairline transition ${
+                    isUserMuted ? 'bg-up/20 text-up' : 'bg-surface-2 text-[#526B7E] hover:text-white'
+                  }`}
+                >
+                  <AnimatedIcon icon={BellOff} size={15} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    toggleBlockedUser(currentUser.id, liveAccount.id);
+                    onModerationChanged?.();
+                  }}
+                  aria-label={isUserBlocked ? 'Desbloquear usuário' : 'Bloquear usuário'}
+                  title={isUserBlocked ? 'Desbloquear' : 'Bloquear'}
+                  className={`flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-full hairline transition ${
+                    isUserBlocked ? 'bg-down/20 text-down' : 'bg-surface-2 text-[#526B7E] hover:text-down'
+                  }`}
+                >
+                  <AnimatedIcon icon={Ban} size={15} />
+                </button>
+              </>
+            )}
           </div>
           {dmNotice && (
             <p className="mt-2 rounded-xl bg-down/10 px-3 py-2 text-[11px] text-down">
