@@ -274,11 +274,22 @@ export function AccountSwitcherSheet({
                   key={item.userId}
                   className="flex items-center justify-between gap-2 rounded-2xl bg-surface-2 p-2.5 hairline"
                 >
-                  <button
-                    type="button"
-                    disabled={switchingId !== null}
-                    onClick={() => void handleSelectSavedAccount(item)}
-                    className="flex min-h-[46px] min-w-0 flex-1 items-center gap-3 text-left touch-manipulation"
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    aria-disabled={switchingId !== null}
+                    onClick={() => {
+                      if (switchingId === null) void handleSelectSavedAccount(item);
+                    }}
+                    onKeyDown={(e) => {
+                      if ((e.key === 'Enter' || e.key === ' ') && switchingId === null) {
+                        e.preventDefault();
+                        void handleSelectSavedAccount(item);
+                      }
+                    }}
+                    className={`flex min-h-[46px] min-w-0 flex-1 items-center gap-3 text-left touch-manipulation ${
+                      switchingId !== null ? 'cursor-wait opacity-70' : 'cursor-pointer'
+                    }`}
                   >
                     <Avatar name={item.name} src={item.avatar} size={40} />
                     <div className="min-w-0 flex-1">
@@ -296,7 +307,7 @@ export function AccountSwitcherSheet({
                         {switchingId === item.userId ? ' · Alternando…' : ''}
                       </div>
                     </div>
-                  </button>
+                  </div>
 
                   <button
                     type="button"
@@ -346,9 +357,10 @@ export function AccountSwitcherSheet({
               const isActive = off.id === currentUser.id;
               if (isActive) return null;
               return (
-                <button
+                <div
                   key={off.id}
-                  type="button"
+                  role="button"
+                  tabIndex={0}
                   onClick={() => {
                     const switched = switchToOfficialAccount(currentUser.id, off.id);
                     if (switched) {
@@ -356,7 +368,17 @@ export function AccountSwitcherSheet({
                       onClose();
                     }
                   }}
-                  className="flex min-h-[52px] w-full items-center justify-between gap-3 rounded-2xl bg-surface-2 px-3 py-2 text-left hairline touch-manipulation hover:bg-surface-3"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      const switched = switchToOfficialAccount(currentUser.id, off.id);
+                      if (switched) {
+                        onSwitchedAccount(switched);
+                        onClose();
+                      }
+                    }
+                  }}
+                  className="flex min-h-[52px] w-full cursor-pointer items-center justify-between gap-3 rounded-2xl bg-surface-2 px-3 py-2 text-left hairline touch-manipulation hover:bg-surface-3"
                 >
                   <div className="flex min-w-0 items-center gap-3">
                     <Avatar name={off.name} src={off.avatar || OFFICIAL_AVATAR} size={36} ring />
@@ -369,7 +391,7 @@ export function AccountSwitcherSheet({
                     </div>
                   </div>
                   <span className="text-xs font-semibold text-up whitespace-nowrap">Alternar</span>
-                </button>
+                </div>
               );
             })}
           </div>

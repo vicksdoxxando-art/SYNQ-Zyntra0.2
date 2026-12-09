@@ -29,6 +29,7 @@ create table if not exists public.profiles (
   spotify_activity jsonb,
   status_bubble jsonb,
   bio_song jsonb,
+  e2ee_public_key text,
   settings jsonb not null default '{}'::jsonb,
   created_at timestamptz not null default now()
 );
@@ -42,6 +43,7 @@ alter table public.profiles add column if not exists connections jsonb not null 
 alter table public.profiles add column if not exists spotify_activity jsonb;
 alter table public.profiles add column if not exists status_bubble jsonb;
 alter table public.profiles add column if not exists bio_song jsonb;
+alter table public.profiles add column if not exists e2ee_public_key text;
 
 create index if not exists idx_profiles_username on public.profiles (lower(username));
 create index if not exists idx_profiles_email on public.profiles (lower(email));

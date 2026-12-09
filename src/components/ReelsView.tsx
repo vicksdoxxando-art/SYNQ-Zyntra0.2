@@ -14,7 +14,13 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { canModerateUsers, readPostMediaFromVault, type AuthUser, type Post } from '@/store';
+import {
+  canModerateUsers,
+  readPostMediaFromVault,
+  resolveBadgeTier,
+  type AuthUser,
+  type Post,
+} from '@/store';
 import { Avatar } from '@/components/Avatar';
 import { VerifiedBadge } from '@/components/VerifiedBadge';
 import { isUsableVideoUrl } from '@/components/VaultVideo';
@@ -26,6 +32,7 @@ import { sanitizeRenderText } from '@/utils/sanitize';
 
 interface ReelsViewProps {
   user: AuthUser;
+  accounts?: AuthUser[];
   reels: Post[];
   initialReelId?: string | null;
   onToggleLike: (postId: string) => void;
@@ -41,6 +48,7 @@ interface ReelsViewProps {
 interface ReelCardProps {
   reel: Post;
   user: AuthUser;
+  accounts?: AuthUser[];
   isActive: boolean;
   muted: boolean;
   onToggleMute: () => void;
@@ -57,6 +65,7 @@ interface ReelCardProps {
 function ReelCard({
   reel,
   user,
+  accounts,
   isActive,
   muted,
   onToggleMute,
@@ -253,20 +262,36 @@ function ReelCard({
               }}
               className="flex min-w-0 cursor-pointer items-center gap-2.5 text-left transition hover:opacity-90"
             >
-              <Avatar name={reel.authorName} src={reel.authorAvatar} size={38} ring />
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <span className="truncate text-sm font-semibold text-white">{sanitizeRenderText(reel.authorName)}</span>
-                  <VerifiedBadge
-                    tier={reel.authorBadgeTier}
-                    verified={reel.authorVerified}
-                    isOfficial={reel.isOfficial}
-                    size={14}
-                    holderHandle={reel.authorHandle}
-                  />
-                </div>
-                <div className="truncate text-xs text-white/75">{sanitizeRenderText(reel.authorHandle)}</div>
-              </div>
+              {(() => {
+                const liveAuthor = accounts?.find((a) => a.id === reel.authorId);
+                const authorName = liveAuthor?.name || reel.authorName;
+                const authorHandle = liveAuthor?.handle || reel.authorHandle;
+                const authorAvatar = liveAuthor?.avatar || reel.authorAvatar;
+                const authorVerified = liveAuthor ? liveAuthor.verified : reel.authorVerified;
+                const authorBadgeTier = liveAuthor ? resolveBadgeTier(liveAuthor) : reel.authorBadgeTier;
+                return (
+                  <>
+                    <Avatar name={authorName} src={authorAvatar} size={38} ring />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-sm font-semibold text-white">
+                          {sanitizeRenderText(authorName)}
+                        </span>
+                        <VerifiedBadge
+                          tier={authorBadgeTier}
+                          verified={authorVerified}
+                          isOfficial={reel.isOfficial}
+                          size={14}
+                          holderHandle={authorHandle}
+                        />
+                      </div>
+                      <div className="truncate text-xs text-white/75">
+                        {sanitizeRenderText(authorHandle)}
+                      </div>
+                    </div>
+                  </>
+                );
+              })()}
             </div>
 
             {reel.authorId !== user.id && (
@@ -378,6 +403,7 @@ function ReelCard({
 
 export function ReelsView({
   user,
+  accounts,
   reels,
   initialReelId,
   onToggleLike,
@@ -451,6 +477,7 @@ export function ReelsView({
               <ReelCard
                 reel={reel}
                 user={user}
+                accounts={accounts}
                 isActive={idx === activeIndex}
                 muted={muted}
                 onToggleMute={() => setMuted((m) => !m)}

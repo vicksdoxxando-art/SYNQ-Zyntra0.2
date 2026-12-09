@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import Hls from 'hls.js';
 import {
+  ExternalLink,
   Film,
   Link2,
   Lock,
   Maximize2,
-  Mic,
-  MicOff,
   Pause,
   Play,
+  RefreshCw,
   Send,
   ShieldAlert,
   ShieldCheck,
@@ -32,6 +33,13 @@ import {
 import { Avatar } from '@/components/Avatar';
 import { formatDuration } from '@/utils/format';
 import { cloudFetchWatchParty, subscribeWatchParty } from '@/services/cloudSync';
+import { sanitizeRenderText, sanitizeSingleLineInput, sanitizeTextInput } from '@/utils/sanitize';
+import {
+  extractYouTubeVideoId,
+  registerLocalWatchPartyBlob,
+  resolveWatchPartyMediaUrl,
+  type WatchPartyMediaKind,
+} from '@/utils/watchPartyLinks';
 
 interface WatchPartyModalProps {
   open: boolean;
@@ -41,39 +49,9 @@ interface WatchPartyModalProps {
   isPublicRoom?: boolean;
   user: AuthUser;
   participants: { id: string; name: string; handle?: string; avatar?: string; sessionIp?: string }[];
+  onNotifyChat?: (text: string) => void;
   onSentinelaTriggered?: () => void;
   onClose: () => void;
-}
-
-function extractYouTubeId(rawUrl: string): string | null {
-  try {
-    const parsed = new URL(rawUrl.trim());
-    if (parsed.hostname.includes('youtu.be')) {
-      return parsed.pathname.replace('/', '').split('/')[0] || null;
-    }
-    if (parsed.hostname.includes('youtube.com')) {
-      if (parsed.pathname.startsWith('/shorts/')) {
-        return parsed.pathname.split('/')[2] || null;
-      }
-      if (parsed.pathname.startsWith('/embed/')) {
-        return parsed.pathname.split('/')[2] || null;
-      }
-      return parsed.searchParams.get('v');
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-function isSafeMediaUrl(url: string): boolean {
-  const trimmed = url.trim();
-  return (
-    trimmed.startsWith('/') ||
-    trimmed.startsWith('blob:') ||
-    trimmed.startsWith('https://') ||
-    trimmed.startsWith('http://')
-  );
 }
 
 function mergePartyMessages(
@@ -94,6 +72,7 @@ export function WatchPartyModal({
   isPublicRoom,
   user,
   participants,
+  onNotifyChat,
   onSentinelaTriggered,
   onClose,
 }: WatchPartyModalProps) {
@@ -101,16 +80,21 @@ export function WatchPartyModal({
   const [urlInput, setUrlInput] = useState('');
   const [chatText, setChatText] = useState('');
   const [muted, setMuted] = useState(false);
-  const [micOn, setMicOn] = useState(true);
+  const [autoplayMutedHint, setAutoplayMutedHint] = useState(false);
   const [duration, setDuration] = useState(0);
   const [currentTime, setCurrentTime] = useState(0);
   const [permissionNotice, setPermissionNotice] = useState('');
+  const [linkError, setLinkError] = useState('');
+  const [playerModeOverride, setPlayerModeOverride] = useState<'video' | 'hls' | 'embed' | null>(null);
+  const [videoNotice, setVideoNotice] = useState('');
+  const [chatInviteSent, setChatInviteSent] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const ytIframeRef = useRef<HTMLIFrameElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const screenRef = useRef<HTMLDivElement>(null);
   const suppressRemoteSyncRef = useRef(false);
+  const localMutationAtRef = useRef(0);
   const partyRef = useRef<WatchPartyState>(party);
   partyRef.current = party;
 
@@ -121,6 +105,28 @@ export function WatchPartyModal({
     (roomId === 'cinema' || roomId === 'thread-official' || roomId.startsWith('synq-'));
   const isDevOrMod = canModerateCinema(user);
   const canControlMedia = !isPublicCinema || isDevOrMod;
+
+  const resolvedMedia = useMemo(() => {
+    if (!party.videoUrl) return null;
+    return resolveWatchPartyMediaUrl(party.videoUrl);
+  }, [party.videoUrl]);
+
+  const activeKind: WatchPartyMediaKind | null = useMemo(() => {
+    if (!resolvedMedia || !resolvedMedia.ok) return null;
+    if (resolvedMedia.kind === 'youtube') return 'youtube';
+    if (playerModeOverride) return playerModeOverride;
+    return resolvedMedia.kind;
+  }, [resolvedMedia, playerModeOverride]);
+
+  const safeYtId = resolvedMedia?.ok && resolvedMedia.kind === 'youtube' ? resolvedMedia.youtubeId : undefined;
+
+  useEffect(() => {
+    setPlayerModeOverride(null);
+    setVideoNotice('');
+    setAutoplayMutedHint(false);
+    setDuration(0);
+    setCurrentTime(0);
+  }, [party.videoUrl]);
 
   const buildForensicParticipants = (): SentinelaParticipant[] => {
     const accounts = getAccounts();
@@ -196,9 +202,25 @@ export function WatchPartyModal({
     onSentinelaTriggered?.();
   };
 
+  const playVideoWithAutoplayRecovery = (vid: HTMLVideoElement) => {
+    void vid.play().catch((err: unknown) => {
+      const name = err && typeof err === 'object' && 'name' in err ? String((err as { name: string }).name) : '';
+      if (name === 'NotAllowedError' || !vid.muted) {
+        vid.muted = true;
+        setMuted(true);
+        setAutoplayMutedHint(true);
+        void vid.play().catch(() => {});
+      }
+    });
+  };
+
   useEffect(() => {
     if (!open) return;
+    let active = true;
     setPermissionNotice('');
+    setLinkError('');
+    setChatInviteSent(false);
+
     const loaded = getWatchParty(roomId);
     if (!loaded.ownerId) {
       loaded.ownerId = user.id;
@@ -206,7 +228,8 @@ export function WatchPartyModal({
       loaded.ownerHandle = user.handle;
     }
 
-    if (initialVideoUrl && isSafeMediaUrl(initialVideoUrl) && canControlMedia) {
+    if (initialVideoUrl && canControlMedia) {
+      const resolvedInit = resolveWatchPartyMediaUrl(initialVideoUrl);
       const scan = scanWatchPartyContent(`${initialVideoUrl} ${roomTitle}`);
       if (!scan.safe) {
         triggerSentinelaShutdown({
@@ -234,24 +257,47 @@ export function WatchPartyModal({
         onSentinelaTriggered?.();
         return;
       }
-      loaded.videoUrl = initialVideoUrl;
-      saveWatchParty(loaded);
+      if (resolvedInit.ok) {
+        loaded.videoUrl = resolvedInit.originalUrl;
+        loaded.playing = true;
+        loaded.currentTime = 0;
+        loaded.updatedAt = Date.now();
+        localMutationAtRef.current = loaded.updatedAt;
+        saveWatchParty(loaded);
+      }
     }
 
     setParty(loaded);
     setUrlInput(loaded.videoUrl);
 
     void cloudFetchWatchParty(roomId).then((remote) => {
-      if (!remote) return;
+      if (!active || !remote) return;
       setParty((prev) => {
-        if (remote.updatedAt <= prev.updatedAt && prev.videoUrl) return prev;
+        if (initialVideoUrl && prev.updatedAt >= remote.updatedAt && prev.videoUrl) {
+          return {
+            ...prev,
+            messages: mergePartyMessages(prev.messages, remote.messages),
+          };
+        }
+        if (prev.updatedAt > 0 && remote.updatedAt < prev.updatedAt && prev.videoUrl) {
+          return {
+            ...prev,
+            messages: mergePartyMessages(prev.messages, remote.messages),
+          };
+        }
         return {
           ...remote,
           messages: mergePartyMessages(prev.messages, remote.messages),
         };
       });
-      if (remote.videoUrl) setUrlInput(remote.videoUrl);
+      if (remote.videoUrl && (!initialVideoUrl || remote.updatedAt > loaded.updatedAt)) {
+        setUrlInput(remote.videoUrl);
+      }
     });
+
+    return () => {
+      active = false;
+    };
   }, [open, roomId, initialVideoUrl]);
 
   useEffect(() => {
@@ -259,7 +305,12 @@ export function WatchPartyModal({
 
     const applySyncedState = (synced: WatchPartyState) => {
       const prev = partyRef.current;
-      if (synced.updatedAt < prev.updatedAt) return;
+      // Ignore only clearly stale updates older than a recent local action (> 2.5s ago)
+      const recentlyEditedLocally = Date.now() - localMutationAtRef.current < 1500;
+      if (recentlyEditedLocally && synced.updatedAt < localMutationAtRef.current) return;
+      if (prev.updatedAt > 0 && synced.updatedAt + 2500 < prev.updatedAt && synced.videoUrl === prev.videoUrl) {
+        return;
+      }
 
       const videoChanged = synced.videoUrl !== prev.videoUrl;
       const merged: WatchPartyState = {
@@ -280,7 +331,7 @@ export function WatchPartyModal({
       }
 
       // YouTube sync via postMessage API
-      if (extractYouTubeId(synced.videoUrl) && ytIframeRef.current?.contentWindow) {
+      if (extractYouTubeVideoId(synced.videoUrl) && ytIframeRef.current?.contentWindow) {
         try {
           ytIframeRef.current.contentWindow.postMessage(
             JSON.stringify({
@@ -288,17 +339,17 @@ export function WatchPartyModal({
               func: synced.playing ? 'playVideo' : 'pauseVideo',
               args: [],
             }),
-            '*'
+            'https://www.youtube.com'
           );
         } catch {
           // ignore
         }
       }
 
-      // Direct HTML5 <video> sync
-      if (videoRef.current && !synced.roomShutdown) {
+      // Direct HTML5 <video> / HLS sync
+      if (videoRef.current && !synced.roomShutdown && !videoChanged) {
         suppressRemoteSyncRef.current = true;
-        if (Math.abs(videoRef.current.currentTime - synced.currentTime) > 1.2) {
+        if (Math.abs(videoRef.current.currentTime - synced.currentTime) > 1.5) {
           try {
             videoRef.current.currentTime = synced.currentTime;
             setCurrentTime(synced.currentTime);
@@ -307,7 +358,7 @@ export function WatchPartyModal({
           }
         }
         if (synced.playing && videoRef.current.paused) {
-          void videoRef.current.play().catch(() => {});
+          playVideoWithAutoplayRecovery(videoRef.current);
         } else if (!synced.playing && !videoRef.current.paused) {
           videoRef.current.pause();
         }
@@ -335,15 +386,80 @@ export function WatchPartyModal({
     };
   }, [open, roomId]);
 
-  const ytId = useMemo(() => extractYouTubeId(party.videoUrl), [party.videoUrl]);
+  // Attach native <video> or hls.js for HLS / direct stream URLs
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (!open || !vid || !resolvedMedia?.ok) return;
+    if (activeKind !== 'hls' && activeKind !== 'video') return;
+
+    const targetUrl = resolvedMedia.playbackUrl;
+    const isHls = activeKind === 'hls';
+
+    if (!isHls) {
+      vid.src = targetUrl;
+      if (partyRef.current.playing) {
+        playVideoWithAutoplayRecovery(vid);
+      }
+      return () => {
+        vid.pause();
+        vid.removeAttribute('src');
+        vid.load();
+      };
+    }
+
+    if (vid.canPlayType('application/vnd.apple.mpegurl')) {
+      vid.src = targetUrl;
+      if (partyRef.current.playing) {
+        playVideoWithAutoplayRecovery(vid);
+      }
+      return () => {
+        vid.pause();
+        vid.removeAttribute('src');
+        vid.load();
+      };
+    }
+
+    if (Hls.isSupported()) {
+      const hls = new Hls({
+        enableWorker: true,
+        lowLatencyMode: true,
+      });
+      hls.loadSource(targetUrl);
+      hls.attachMedia(vid);
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        if (partyRef.current.playing) {
+          playVideoWithAutoplayRecovery(vid);
+        }
+      });
+      hls.on(Hls.Events.ERROR, (_event, data) => {
+        if (data.fatal) {
+          hls.destroy();
+          setPlayerModeOverride('embed');
+          setVideoNotice('Stream HLS bloqueou reprodução direta — alternado para Modo Embed protegido.');
+        }
+      });
+      return () => {
+        hls.destroy();
+      };
+    }
+
+    vid.src = targetUrl;
+    return () => {
+      vid.pause();
+      vid.removeAttribute('src');
+      vid.load();
+    };
+  }, [open, activeKind, resolvedMedia?.ok ? resolvedMedia.playbackUrl : '']);
 
   if (!open) return null;
 
   const updateParty = (patch: Partial<WatchPartyState>) => {
+    const now = Date.now();
+    localMutationAtRef.current = now;
     const next: WatchPartyState = {
       ...partyRef.current,
       ...patch,
-      updatedAt: Date.now(),
+      updatedAt: now,
     };
     setParty(next);
     saveWatchParty(next);
@@ -356,7 +472,7 @@ export function WatchPartyModal({
       return;
     }
     const nextPlaying = !party.playing;
-    if (ytId && ytIframeRef.current?.contentWindow) {
+    if (safeYtId && ytIframeRef.current?.contentWindow) {
       try {
         ytIframeRef.current.contentWindow.postMessage(
           JSON.stringify({
@@ -364,7 +480,7 @@ export function WatchPartyModal({
             func: nextPlaying ? 'playVideo' : 'pauseVideo',
             args: [],
           }),
-          '*'
+          'https://www.youtube.com'
         );
       } catch {
         // ignore
@@ -372,8 +488,11 @@ export function WatchPartyModal({
     }
     if (videoRef.current) {
       suppressRemoteSyncRef.current = true;
-      if (nextPlaying) void videoRef.current.play().catch(() => {});
-      else videoRef.current.pause();
+      if (nextPlaying) {
+        playVideoWithAutoplayRecovery(videoRef.current);
+      } else {
+        videoRef.current.pause();
+      }
       window.setTimeout(() => {
         suppressRemoteSyncRef.current = false;
       }, 250);
@@ -386,6 +505,8 @@ export function WatchPartyModal({
 
   const applyUrl = (e: React.FormEvent) => {
     e.preventDefault();
+    setLinkError('');
+    setVideoNotice('');
     if (party.roomShutdown) return;
     if (!canControlMedia) {
       setPermissionNotice('Somente Devs e Moderadores podem alterar o link do Cinema Público.');
@@ -402,11 +523,17 @@ export function WatchPartyModal({
       return;
     }
 
-    if (!isSafeMediaUrl(trimmed)) return;
+    const resolved = resolveWatchPartyMediaUrl(trimmed);
+    if (!resolved.ok) {
+      setLinkError(resolved.reason);
+      return;
+    }
+
     setPermissionNotice('');
     setCurrentTime(0);
+    setUrlInput(resolved.originalUrl);
     updateParty({
-      videoUrl: trimmed,
+      videoUrl: resolved.originalUrl,
       uploaderId: user.id,
       uploaderName: user.name,
       uploaderHandle: user.handle,
@@ -418,6 +545,7 @@ export function WatchPartyModal({
   const onLocalVideo = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || party.roomShutdown) return;
+    setLinkError('');
     if (!canControlMedia) {
       setPermissionNotice('Somente Devs e Moderadores podem carregar vídeos no Cinema Público.');
       if (fileRef.current) fileRef.current.value = '';
@@ -436,10 +564,12 @@ export function WatchPartyModal({
     }
 
     const blobUrl = URL.createObjectURL(file);
+    registerLocalWatchPartyBlob(blobUrl);
     setUrlInput(file.name);
+    setVideoNotice('Arquivo local carregado só neste aparelho. Para sincronizar com amigos, cole um link da web.');
     updateParty({
       videoUrl: blobUrl,
-      title: file.name,
+      title: sanitizeSingleLineInput(file.name, 120) || 'Vídeo Local',
       uploaderId: user.id,
       uploaderName: user.name,
       uploaderHandle: user.handle,
@@ -449,11 +579,13 @@ export function WatchPartyModal({
   };
 
   const sendMessage = () => {
-    if (party.roomShutdown || !chatText.trim()) return;
-    const scan = scanWatchPartyContent(chatText);
+    if (party.roomShutdown) return;
+    const cleanText = sanitizeTextInput(chatText, 600).trim();
+    if (!cleanText) return;
+    const scan = scanWatchPartyContent(cleanText);
     if (!scan.safe) {
       executeSentinelaKillSwitch({
-        offendingLink: party.videoUrl || `chat://${chatText.trim().slice(0, 60)}`,
+        offendingLink: party.videoUrl || `chat://${cleanText.slice(0, 60)}`,
         trigger: 'chat',
         reason: scan.reason || 'CRITICAL_CSAM signature detected in Watch Party chat.',
       });
@@ -466,13 +598,28 @@ export function WatchPartyModal({
         ...partyRef.current.messages,
         {
           id: `wp-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-          sender: user.handle,
-          text: chatText.trim(),
+          sender: sanitizeSingleLineInput(user.handle, 60) || '@user',
+          text: cleanText,
           createdAt: Date.now(),
         },
       ],
     });
     setChatText('');
+  };
+
+  const cyclePlaybackMode = () => {
+    if (!resolvedMedia?.ok || resolvedMedia.kind === 'youtube' || resolvedMedia.isLocalBlob) return;
+    const current = activeKind || resolvedMedia.kind;
+    const next: 'video' | 'hls' | 'embed' =
+      current === 'embed' ? 'video' : current === 'video' ? 'hls' : 'embed';
+    setPlayerModeOverride(next);
+    setVideoNotice(
+      next === 'embed'
+        ? 'Modo Embed protegido (Sandbox anti-script) ativado.'
+        : next === 'hls'
+          ? 'Modo Stream HLS (.m3u8) ativado.'
+          : 'Modo Vídeo HTML5 direto ativado.'
+    );
   };
 
   const allVoicePeers = [
@@ -516,20 +663,20 @@ export function WatchPartyModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/95 md:p-6">
-      <div className="flex h-full w-full max-w-md flex-col bg-[#0B0B0D] md:h-[90dvh] md:max-w-4xl md:overflow-hidden md:rounded-3xl md:hairline">
-        <header className="flex items-center justify-between px-4 py-3 hairline-b">
+      <div className="flex h-full w-full max-w-md flex-col overflow-hidden bg-[#0B0B0D] md:h-[90dvh] md:max-h-[90dvh] md:max-w-4xl md:rounded-3xl md:hairline">
+        <header className="flex shrink-0 items-center justify-between px-4 py-3 hairline-b">
           <div className="flex min-w-0 items-center gap-2">
             <Film size={17} className="shrink-0 text-up" />
             <div className="min-w-0">
               <div className="truncate text-sm font-bold text-white">
-                {isPublicCinema ? 'Cinema Público' : 'Cinema Privado'} · {roomTitle}
+                {isPublicCinema ? 'Cinema Público' : 'Cinema Privado'} · {sanitizeRenderText(roomTitle)}
               </div>
               <div className="flex items-center gap-1.5 text-[11px] text-up">
                 <ShieldCheck size={11} className="shrink-0" />
                 <span>
                   {isPublicCinema
                     ? 'Sincronizado · Controle restrito a Devs/Mods'
-                    : 'Sala privada · Todos do grupo controlam'}
+                    : 'Sala privada · Anti-script ativo'}
                 </span>
               </div>
             </div>
@@ -544,231 +691,331 @@ export function WatchPartyModal({
           </button>
         </header>
 
-        {/* Tela do Cinema */}
-        <div ref={screenRef} className="relative aspect-video w-full bg-black hairline-b">
-          {!party.videoUrl ? (
-            <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
-              <Film size={26} className="text-text-3" />
-              <p className="text-xs font-medium text-text-2">Nenhum vídeo carregado ainda</p>
-              <p className="text-[11px] text-text-3">
-                {canControlMedia
-                  ? 'Cole um link abaixo ou escolha um vídeo para assistir sincronizado.'
-                  : 'Aguardando um Dev ou Moderador iniciar o filme na sala pública.'}
-              </p>
-            </div>
-          ) : ytId ? (
-            <iframe
-              key={ytId}
-              ref={ytIframeRef}
-              src={`https://www.youtube.com/embed/${ytId}?autoplay=${party.playing ? 1 : 0}&enablejsapi=1&rel=0&playsinline=1&cc_load_policy=1&cc_lang_pref=pt&hl=pt-BR`}
-              title="Reprodutor Watch Party"
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-              allowFullScreen
-              className="h-full w-full border-0"
-            />
-          ) : (
-            <video
-              key={party.videoUrl}
-              ref={videoRef}
-              src={party.videoUrl}
-              playsInline
-              muted={muted}
-              onTimeUpdate={() => setCurrentTime(videoRef.current?.currentTime ?? 0)}
-              onLoadedMetadata={() => {
-                const vid = videoRef.current;
-                const dur = vid?.duration ?? 0;
-                setDuration(dur);
-                if (vid && partyRef.current.currentTime > 1) {
-                  try {
-                    vid.currentTime = partyRef.current.currentTime;
-                  } catch {
-                    // ignore
-                  }
-                }
-                if (vid && partyRef.current.playing && vid.paused) {
-                  void vid.play().catch(() => {});
-                }
-                const scan = scanWatchPartyContent(`${party.title} ${party.videoUrl}`);
-                if (!scan.safe) {
-                  executeSentinelaKillSwitch({
-                    offendingLink: party.videoUrl,
-                    trigger: 'frame',
-                    reason: scan.reason || 'Assinatura CRITICAL_CSAM detectada nos metadados do vídeo.',
-                  });
-                }
-              }}
-              onPlay={() => {
-                if (!suppressRemoteSyncRef.current && canControlMedia && !partyRef.current.playing) {
-                  updateParty({ playing: true, currentTime: videoRef.current?.currentTime ?? currentTime });
-                }
-              }}
-              onPause={() => {
-                if (!suppressRemoteSyncRef.current && canControlMedia && partyRef.current.playing) {
-                  updateParty({ playing: false, currentTime: videoRef.current?.currentTime ?? currentTime });
-                }
-              }}
-              className="h-full w-full object-contain"
-            />
-          )}
-
-          {/* Avatares do Canal de Voz */}
-          <div className="pointer-events-none absolute left-3 top-3 flex items-center gap-2">
-            {allVoicePeers.slice(0, 4).map((peer, idx) => (
-              <div key={peer.id} className="rounded-full bg-black/60 p-0.5 backdrop-blur-sm">
-                <Avatar
-                  name={peer.name}
-                  src={peer.avatar}
-                  size={28}
-                  ring
-                  speaking={idx === 0 ? micOn : false}
-                />
+        <div className="thin-scroll flex min-h-0 flex-1 flex-col overflow-y-auto">
+          {/* Tela do Cinema */}
+          <div
+            ref={screenRef}
+            className="relative aspect-video w-full shrink-0 max-h-[45dvh] md:max-h-[52dvh] bg-black hairline-b"
+          >
+            {!party.videoUrl ? (
+              <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
+                <Film size={26} className="text-text-3" />
+                <p className="text-xs font-medium text-text-2">Nenhum vídeo carregado ainda</p>
+                <p className="text-[11px] text-text-3">
+                  {canControlMedia
+                    ? 'Cole qualquer link (YouTube, Vimeo, Drive, Twitch, MP4, M3U8 ou site) para assistir junto.'
+                    : 'Aguardando um Dev ou Moderador iniciar o filme na sala pública.'}
+                </p>
               </div>
-            ))}
-          </div>
-        </div>
+            ) : resolvedMedia && !resolvedMedia.ok ? (
+              <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
+                <ShieldAlert size={24} className="text-down" />
+                <p className="text-xs font-semibold text-down">{resolvedMedia.reason}</p>
+              </div>
+            ) : activeKind === 'youtube' && safeYtId ? (
+              <iframe
+                key={`yt-${safeYtId}`}
+                ref={ytIframeRef}
+                src={`https://www.youtube.com/embed/${encodeURIComponent(safeYtId)}?autoplay=${party.playing ? 1 : 0}&enablejsapi=1&rel=0&playsinline=1&cc_load_policy=1&cc_lang_pref=pt&hl=pt-BR${
+                  typeof window !== 'undefined' && /^https?:\/\//i.test(window.location?.origin || '')
+                    ? `&origin=${encodeURIComponent(window.location.origin)}`
+                    : ''
+                }`}
+                title="Reprodutor Watch Party YouTube"
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                allowFullScreen
+                referrerPolicy="strict-origin-when-cross-origin"
+                className="h-full w-full border-0"
+              />
+            ) : activeKind === 'embed' && resolvedMedia?.ok ? (
+              <iframe
+                key={`embed-${resolvedMedia.playbackUrl}`}
+                src={resolvedMedia.playbackUrl}
+                title="Reprodutor Watch Party Seguro"
+                sandbox="allow-scripts allow-same-origin allow-presentation"
+                allow="autoplay; fullscreen; encrypted-media; picture-in-picture; web-share"
+                allowFullScreen
+                referrerPolicy="strict-origin-when-cross-origin"
+                className="h-full w-full border-0 bg-black"
+              />
+            ) : (
+              <video
+                key={`vid-${activeKind}-${resolvedMedia?.ok ? resolvedMedia.playbackUrl : ''}`}
+                ref={videoRef}
+                playsInline
+                controls
+                muted={muted}
+                onTimeUpdate={() => setCurrentTime(videoRef.current?.currentTime ?? 0)}
+                onError={() => {
+                  if (!resolvedMedia?.ok || resolvedMedia.isLocalBlob) {
+                    setVideoNotice('Formato de vídeo não suportado diretamente pelo navegador.');
+                    return;
+                  }
+                  setPlayerModeOverride('embed');
+                  setVideoNotice('Reproduzindo no modo Embed protegido (Sandbox) porque o servidor não liberou stream direto.');
+                }}
+                onLoadedMetadata={() => {
+                  const vid = videoRef.current;
+                  const dur = vid?.duration ?? 0;
+                  setDuration(Number.isFinite(dur) ? dur : 0);
+                  if (vid && partyRef.current.currentTime > 1) {
+                    try {
+                      vid.currentTime = partyRef.current.currentTime;
+                    } catch {
+                      // ignore
+                    }
+                  }
+                  if (vid && partyRef.current.playing && vid.paused) {
+                    playVideoWithAutoplayRecovery(vid);
+                  }
+                  const scan = scanWatchPartyContent(`${party.title} ${party.videoUrl}`);
+                  if (!scan.safe) {
+                    executeSentinelaKillSwitch({
+                      offendingLink: party.videoUrl,
+                      trigger: 'frame',
+                      reason: scan.reason || 'Assinatura CRITICAL_CSAM detectada nos metadados do vídeo.',
+                    });
+                  }
+                }}
+                onPlay={() => {
+                  if (!suppressRemoteSyncRef.current && canControlMedia && !partyRef.current.playing) {
+                    updateParty({ playing: true, currentTime: videoRef.current?.currentTime ?? currentTime });
+                  }
+                }}
+                onPause={() => {
+                  if (!suppressRemoteSyncRef.current && canControlMedia && partyRef.current.playing) {
+                    updateParty({ playing: false, currentTime: videoRef.current?.currentTime ?? currentTime });
+                  }
+                }}
+                className="h-full w-full object-contain"
+              />
+            )}
 
-        {/* Barra de Controle Sincronizada */}
-        {party.videoUrl && (
-          <div className="space-y-2 bg-surface-1 px-4 py-2.5 hairline-b">
-            <div className="flex items-center gap-3">
-              {canControlMedia && (
-                <button
-                  type="button"
-                  onClick={togglePlay}
-                  aria-label={party.playing ? 'Pausar para todos' : 'Reproduzir para todos'}
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white text-black"
-                >
-                  {party.playing ? <Pause size={15} /> : <Play size={15} fill="currentColor" className="ml-0.5" />}
-                </button>
-              )}
+            {/* Avatares dos Participantes */}
+            <div className="pointer-events-none absolute left-3 top-3 flex items-center gap-2">
+              {allVoicePeers.slice(0, 4).map((peer) => (
+                <div key={peer.id} className="rounded-full bg-black/60 p-0.5 backdrop-blur-sm">
+                  <Avatar name={peer.name} src={peer.avatar} size={28} ring />
+                </div>
+              ))}
+            </div>
 
-              {!ytId ? (
-                <>
-                  <div
-                    onClick={(e) => {
-                      if (!canControlMedia || !videoRef.current || !duration) return;
-                      const rect = e.currentTarget.getBoundingClientRect();
-                      const pct = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-                      const nextTime = pct * duration;
-                      videoRef.current.currentTime = nextTime;
-                      setCurrentTime(nextTime);
-                      updateParty({ currentTime: nextTime });
-                    }}
-                    className={`h-2 flex-1 overflow-hidden rounded-full bg-surface-3 ${
-                      canControlMedia ? 'cursor-pointer' : 'cursor-default'
-                    }`}
-                  >
-                    <div
-                      className="h-full bg-up transition-[width] duration-150"
-                      style={{ width: `${duration ? (currentTime / duration) * 100 : 0}%` }}
-                    />
-                  </div>
-
-                  <span className="font-mono text-[11px] tabular-nums text-text-2">
-                    {formatDuration(currentTime)} / {formatDuration(duration)}
-                  </span>
-
-                  <button
-                    type="button"
-                    onClick={() => setMuted((m) => !m)}
-                    aria-label={muted ? 'Ativar áudio do vídeo' : 'Silenciar vídeo'}
-                    className="text-text-2 hover:text-white"
-                  >
-                    {muted ? <VolumeX size={17} /> : <Volume2 size={17} />}
-                  </button>
-                </>
-              ) : (
-                <span className="flex-1 text-xs text-text-2">
-                  {party.playing ? 'Reproduzindo ao vivo para todos' : 'Pausado para todos'}
-                </span>
-              )}
-
+            {autoplayMutedHint && muted && (activeKind === 'video' || activeKind === 'hls') && (
               <button
                 type="button"
                 onClick={() => {
-                  void screenRef.current?.requestFullscreen?.().catch(() => {});
+                  setMuted(false);
+                  setAutoplayMutedHint(false);
+                  if (videoRef.current) {
+                    videoRef.current.muted = false;
+                    void videoRef.current.play().catch(() => {});
+                  }
                 }}
-                aria-label="Tela cheia"
-                className="text-text-2 hover:text-white"
+                className="absolute bottom-3 right-3 z-20 flex items-center gap-1.5 rounded-full bg-black/80 px-3 py-1.5 text-[11px] font-semibold text-white backdrop-blur-md hairline"
               >
-                <Maximize2 size={16} />
+                <VolumeX size={13} className="text-up" />
+                <span>Toque para ativar som</span>
               </button>
+            )}
+          </div>
+
+          {/* Barra de Controle Sincronizada */}
+          {party.videoUrl && resolvedMedia?.ok && (
+            <div className="shrink-0 space-y-2 bg-surface-1 px-4 py-2.5 hairline-b">
+              <div className="flex items-center gap-2.5">
+                {canControlMedia && activeKind !== 'embed' && (
+                  <button
+                    type="button"
+                    onClick={togglePlay}
+                    aria-label={party.playing ? 'Pausar para todos' : 'Reproduzir para todos'}
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white text-black"
+                  >
+                    {party.playing ? <Pause size={14} /> : <Play size={14} fill="currentColor" className="ml-0.5" />}
+                  </button>
+                )}
+
+                {activeKind === 'video' || activeKind === 'hls' ? (
+                  <>
+                    <div
+                      onClick={(e) => {
+                        if (!canControlMedia || !videoRef.current || !duration || !Number.isFinite(duration)) return;
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const pct = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+                        const nextTime = pct * duration;
+                        videoRef.current.currentTime = nextTime;
+                        setCurrentTime(nextTime);
+                        updateParty({ currentTime: nextTime });
+                      }}
+                      className={`h-2 flex-1 overflow-hidden rounded-full bg-surface-3 ${
+                        canControlMedia ? 'cursor-pointer' : 'cursor-default'
+                      }`}
+                    >
+                      <div
+                        className="h-full bg-up transition-[width] duration-150"
+                        style={{ width: `${duration ? (currentTime / duration) * 100 : 0}%` }}
+                      />
+                    </div>
+
+                    <span className="font-mono text-[11px] tabular-nums text-text-2">
+                      {formatDuration(currentTime)} / {duration ? formatDuration(duration) : 'AO VIVO'}
+                    </span>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextMuted = !muted;
+                        setMuted(nextMuted);
+                        setAutoplayMutedHint(false);
+                        if (videoRef.current) videoRef.current.muted = nextMuted;
+                      }}
+                      aria-label={muted ? 'Ativar áudio do vídeo' : 'Silenciar vídeo'}
+                      className="text-text-2 hover:text-white"
+                    >
+                      {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+                    </button>
+                  </>
+                ) : (
+                  <div className="flex min-w-0 flex-1 items-center gap-2 text-xs text-text-2">
+                    <span className="truncate font-medium text-white">{resolvedMedia.providerLabel}</span>
+                    <span className="truncate text-[11px] text-text-3">
+                      {activeKind === 'youtube'
+                        ? party.playing
+                          ? 'Reproduzindo sincronizado'
+                          : 'Pausado'
+                        : 'Modo Embed Sandbox ativo'}
+                    </span>
+                  </div>
+                )}
+
+                {resolvedMedia.kind !== 'youtube' && !resolvedMedia.isLocalBlob && (
+                  <button
+                    type="button"
+                    onClick={cyclePlaybackMode}
+                    title="Alternar modo de reprodução (Vídeo Direto / HLS / Embed Sandbox)"
+                    className="flex h-7 shrink-0 items-center gap-1 rounded-lg bg-surface-2 px-2 text-[10px] font-semibold text-text-2 hairline hover:text-white"
+                  >
+                    <RefreshCw size={11} />
+                    <span>{activeKind === 'embed' ? 'Embed' : activeKind === 'hls' ? 'HLS' : 'Vídeo'}</span>
+                  </button>
+                )}
+
+                {!resolvedMedia.isLocalBlob && (
+                  <a
+                    href={resolvedMedia.externalUrl}
+                    target="_blank"
+                    rel="noopener noreferrer nofollow"
+                    title="Se o site bloquear reprodução embutida, abra com segurança em nova aba"
+                    aria-label="Abrir link externo em nova aba"
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-surface-2 text-text-2 hairline hover:text-white"
+                  >
+                    <ExternalLink size={12} />
+                  </a>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    void screenRef.current?.requestFullscreen?.().catch(() => {});
+                  }}
+                  aria-label="Tela cheia"
+                  className="text-text-2 hover:text-white"
+                >
+                  <Maximize2 size={15} />
+                </button>
+              </div>
+              {(videoNotice || resolvedMedia.mixedContentHttp) && (
+                <p className="text-[11px] leading-snug text-amber-300/90">
+                  {videoNotice ||
+                    'Este link usa HTTP sem criptografia. Se o navegador bloquear em HTTPS, use https:// ou toque no ícone externo ao lado.'}
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Carregador de Vídeo / URL (bloqueado para não-moderadores no Cinema Público) */}
+          <div className="shrink-0 space-y-2 bg-surface-1/60 px-4 py-2.5 hairline-b">
+            {canControlMedia ? (
+              <form onSubmit={applyUrl} className="flex items-center gap-2">
+                <div className="flex flex-1 items-center gap-2 rounded-xl bg-surface-2 px-3 py-2 hairline">
+                  <Link2 size={14} className="shrink-0 text-text-3" />
+                  <input
+                    value={urlInput}
+                    onChange={(e) => {
+                      setUrlInput(e.target.value);
+                      if (linkError) setLinkError('');
+                    }}
+                    placeholder="Cole qualquer link (YouTube, Drive, Vimeo, Twitch, M3U8, MP4, site)…"
+                    className="w-full bg-transparent text-xs text-white outline-none placeholder:text-text-3"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="rounded-xl bg-white px-3 py-2 text-xs font-semibold text-black whitespace-nowrap shrink-0"
+                >
+                  Carregar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fileRef.current?.click()}
+                  title="Carregar arquivo de vídeo local"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-surface-2 text-white hairline hover:bg-surface-3"
+                >
+                  <Upload size={14} />
+                </button>
+                <input ref={fileRef} type="file" accept="video/*" className="hidden" onChange={onLocalVideo} />
+              </form>
+            ) : (
+              <div className="flex items-center gap-2 rounded-xl bg-surface-2/70 px-3 py-2 text-[11px] text-text-2 hairline">
+                <Lock size={13} className="shrink-0 text-up" />
+                <span>Cinema Público · Somente Devs e Moderadores podem alterar o filme ou link.</span>
+              </div>
+            )}
+
+            {(permissionNotice || linkError) && (
+              <p className="text-[11px] text-down">{permissionNotice || linkError}</p>
+            )}
+
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="truncate text-text-2">
+                {allVoicePeers.length} na conversa · Proteção anti-script e sandbox ativa
+              </span>
+              {!isPublicCinema && onNotifyChat && (
+                <button
+                  type="button"
+                  disabled={chatInviteSent}
+                  onClick={() => {
+                    const safeLabel = party.videoUrl && resolvedMedia?.ok
+                      ? `🎬 Abri o Cinema Privado (${resolvedMedia.providerLabel}) — toque no ícone de cinema no topo para assistir comigo!`
+                      : '🎬 Abri o Cinema Privado — toque no ícone de cinema no topo para entrar comigo!';
+                    onNotifyChat(safeLabel);
+                    setChatInviteSent(true);
+                  }}
+                  className="shrink-0 rounded-lg bg-up/15 px-2.5 py-1 text-[11px] font-semibold text-up hover:bg-up/25 disabled:opacity-60"
+                >
+                  {chatInviteSent ? 'Convite enviado' : 'Chamar no chat'}
+                </button>
+              )}
             </div>
           </div>
-        )}
 
-        {/* Carregador de Vídeo / URL (bloqueado para não-moderadores no Cinema Público) */}
-        <div className="space-y-2 bg-surface-1/60 px-4 py-2.5 hairline-b">
-          {canControlMedia ? (
-            <form onSubmit={applyUrl} className="flex items-center gap-2">
-              <div className="flex flex-1 items-center gap-2 rounded-xl bg-surface-2 px-3 py-2 hairline">
-                <Link2 size={14} className="shrink-0 text-text-3" />
-                <input
-                  value={urlInput}
-                  onChange={(e) => setUrlInput(e.target.value)}
-                  placeholder="Cole a URL do vídeo ou transmissão…"
-                  className="w-full bg-transparent text-xs text-white outline-none placeholder:text-text-3"
-                />
-              </div>
-              <button
-                type="submit"
-                className="rounded-xl bg-white px-3 py-2 text-xs font-semibold text-black whitespace-nowrap shrink-0"
-              >
-                Carregar
-              </button>
-              <button
-                type="button"
-                onClick={() => fileRef.current?.click()}
-                title="Carregar arquivo de vídeo local"
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-surface-2 text-white hairline hover:bg-surface-3"
-              >
-                <Upload size={14} />
-              </button>
-              <input ref={fileRef} type="file" accept="video/*" className="hidden" onChange={onLocalVideo} />
-            </form>
-          ) : (
-            <div className="flex items-center gap-2 rounded-xl bg-surface-2/70 px-3 py-2 text-[11px] text-text-2 hairline">
-              <Lock size={13} className="shrink-0 text-up" />
-              <span>Cinema Público · Somente Devs e Moderadores podem alterar o filme ou link.</span>
-            </div>
-          )}
-
-          {permissionNotice && (
-            <p className="text-[11px] text-down">{permissionNotice}</p>
-          )}
-
-          <div className="flex items-center justify-between text-xs">
-            <span className="text-text-2">Canal de Voz ({allVoicePeers.length} conectado(s))</span>
-            <button
-              type="button"
-              onClick={() => setMicOn((m) => !m)}
-              className={`flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-medium ${
-                micOn ? 'bg-up/15 text-up' : 'bg-surface-3 text-text-3'
-              }`}
-            >
-              {micOn ? <Mic size={12} /> : <MicOff size={12} />}
-              {micOn ? 'Mic Ativo' : 'Mic Mudo'}
-            </button>
+          {/* Chat do Cinema ao Vivo */}
+          <div className="min-h-[140px] flex-1 space-y-2.5 px-4 py-3">
+            {party.messages.length === 0 ? (
+              <p className="py-8 text-center text-xs text-text-3">
+                Chat do cinema ao vivo. Envie uma mensagem enquanto assistem.
+              </p>
+            ) : (
+              party.messages.map((m) => (
+                <div key={m.id} className="text-xs leading-relaxed">
+                  <span className="mr-2 font-semibold text-white">{sanitizeRenderText(m.sender)}</span>
+                  <span className="break-words text-text-2">{sanitizeRenderText(m.text)}</span>
+                </div>
+              ))
+            )}
           </div>
         </div>
 
-        {/* Chat do Cinema ao Vivo */}
-        <div className="thin-scroll flex-1 space-y-2.5 overflow-y-auto px-4 py-3">
-          {party.messages.length === 0 ? (
-            <p className="py-8 text-center text-xs text-text-3">
-              Chat do cinema ao vivo. Envie uma mensagem enquanto assistem.
-            </p>
-          ) : (
-            party.messages.map((m) => (
-              <div key={m.id} className="text-xs leading-relaxed">
-                <span className="mr-2 font-semibold text-white">{m.sender}</span>
-                <span className="text-text-2">{m.text}</span>
-              </div>
-            ))
-          )}
-        </div>
-
-        <div className="flex items-center gap-2 px-3 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] hairline-t">
+        <div className="flex shrink-0 items-center gap-2 bg-[#0B0B0D] px-3 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] hairline-t">
           <input
             value={chatText}
             onChange={(e) => setChatText(e.target.value)}

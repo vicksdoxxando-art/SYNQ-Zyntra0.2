@@ -1,3 +1,4 @@
+import type { RealtimeChannel } from '@supabase/supabase-js';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import {
   buildNewUser,
@@ -8,6 +9,7 @@ import {
   isFounderUser,
   reconcileFollowSymmetry,
   resolveBadgeTier,
+  updateChatMessageStatus,
   type AuthUser,
   type ChatMessage,
   type ChatNote,
@@ -30,19 +32,67 @@ import {
   type VerificationTier,
   type WatchPartyState,
 } from '@/store';
+import {
+  decryptMessageText,
+  encryptMessageText,
+  ensureUserE2eeKeyPair,
+  isE2eeCiphertext,
+} from '@/utils/e2ee';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 let inMemoryToken: string | null = null;
+let inMemorySupabaseToken: string | null = null;
 let socketInstance: WebSocket | null = null;
 let reconnectTimer: number | null = null;
 let supabaseSchemaReady: boolean | null = null;
 let lastSchemaProbeAt = 0;
 let schemaProbePromise: Promise<boolean> | null = null;
+const removingCloudChannels = new WeakSet<RealtimeChannel>();
+
+function safeRemoveCloudChannel(ch: RealtimeChannel | null | undefined): Promise<void> {
+  const client = supabase;
+  if (!client || !ch || removingCloudChannels.has(ch)) return Promise.resolve();
+  removingCloudChannels.add(ch);
+  return Promise.resolve()
+    .then(async () => {
+      await client.removeChannel(ch).catch(() => undefined);
+      try {
+        (ch as unknown as { teardown?: () => void }).teardown?.();
+      } catch {
+        // ignore
+      }
+    })
+    .then(() => undefined)
+    .catch(() => undefined);
+}
+export type CloudDeltaEvent =
+  | {
+      type: 'chat_message_delta';
+      chatId: string;
+      message: ChatMessage;
+      threadMeta?: {
+        isGroup?: boolean;
+        isOfficial?: boolean;
+        ownerId?: string;
+        participantIds?: string[];
+        title?: string;
+        senderHandle?: string;
+        senderAvatar?: string;
+      };
+    }
+  | {
+      type: 'profile_badge_delta';
+      userId: string;
+      badgeTier: VerificationTier;
+    };
 const syncListeners = new Set<(scope: string) => void>();
+const deltaListeners = new Set<(delta: CloudDeltaEvent) => void>();
 const watchPartyListeners = new Map<string, Set<(state: WatchPartyState) => void>>();
 
 let activeBootstrapPromise: Promise<CloudBootstrapPayload | null> | null = null;
 let bootstrapNeedsRerun = false;
+let activeChatSyncPromise: Promise<boolean> | null = null;
+let activeProfileSyncPromise: Promise<boolean> | null = null;
 
 const postCreationPromises = new Map<string, Promise<void>>();
 const pendingPosts = new Map<string, Post>();
@@ -275,7 +325,156 @@ export function onAccountDeletedByAdmin(cb: (reason?: string) => void): () => vo
 
 const WATCH_PARTY_CLIENT_ID = `wp-client-${Math.random().toString(36).slice(2, 10)}`;
 const activeWatchPartyChannels = new Map<string, ReturnType<NonNullable<typeof supabase>['channel']>>();
+const pendingWatchPartyBroadcasts = new Map<string, WatchPartyState>();
 let activeChatLiveChannel: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
+let activeGlobalSyncChannel: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
+const peerPublicKeyMemoryCache = new Map<string, string>();
+
+function getActiveLocalUserId(): string {
+  try {
+    return localStorage.getItem('synq_v4_current_user_id') || '';
+  } catch {
+    return '';
+  }
+}
+
+async function resolveActiveUserId(): Promise<string> {
+  const localId = getActiveLocalUserId();
+  if (localId) return localId;
+  if (isSupabaseConfigured && supabase) {
+    try {
+      const { data } = await supabase.auth.getSession();
+      return data?.session?.user?.id || '';
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
+function resolvePeerIdForDmChat(
+  chatId: string,
+  myUserId: string,
+  senderId: string,
+  participantIds?: string[]
+): string | undefined {
+  if (senderId && myUserId && senderId !== myUserId) {
+    return senderId;
+  }
+  if (Array.isArray(participantIds) && participantIds.length > 0) {
+    const other = participantIds.find((id) => id && id !== myUserId);
+    if (other) return other;
+  }
+  const localChat = readLocalChatsCache().find((c) => c.id === chatId);
+  if (localChat && !localChat.isGroup && !localChat.isOfficial && localChat.peerId) {
+    return localChat.peerId;
+  }
+  if (chatId.startsWith('dm-') && chatId.length === 76) {
+    const u1 = chatId.slice(3, 39);
+    const u2 = chatId.slice(40, 76);
+    if (UUID_RE.test(u1) && UUID_RE.test(u2)) {
+      return u1 === myUserId ? u2 : u1;
+    }
+  }
+  return undefined;
+}
+
+async function resolvePeerE2eePublicKey(
+  peerId: string | undefined,
+  accountsMap?: Map<string, AuthUser>
+): Promise<string | undefined> {
+  if (!peerId) return undefined;
+  const fromMap = accountsMap?.get(peerId)?.e2eePublicKey;
+  if (fromMap) {
+    peerPublicKeyMemoryCache.set(peerId, fromMap);
+    return fromMap;
+  }
+  const fromMem = peerPublicKeyMemoryCache.get(peerId);
+  if (fromMem) return fromMem;
+
+  const fromLocal = readLocalAccountsCache().find((a) => a.id === peerId)?.e2eePublicKey;
+  if (fromLocal) {
+    peerPublicKeyMemoryCache.set(peerId, fromLocal);
+    return fromLocal;
+  }
+
+  if (isSupabaseConfigured && supabase && UUID_RE.test(peerId) && (await isSupabaseSchemaReady())) {
+    try {
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('e2ee_public_key')
+        .eq('id', peerId)
+        .maybeSingle();
+      if (!error && data && typeof (data as { e2ee_public_key?: unknown }).e2ee_public_key === 'string') {
+        const pub = (data as { e2ee_public_key: string }).e2ee_public_key;
+        if (pub) {
+          peerPublicKeyMemoryCache.set(peerId, pub);
+          return pub;
+        }
+      }
+    } catch {
+      // ignore if column does not exist yet
+    }
+  }
+  return undefined;
+}
+
+async function decryptCloudChatMessage(
+  myUserId: string,
+  chatId: string,
+  senderId: string,
+  rawText: string,
+  participantIds?: string[],
+  accountsMap?: Map<string, AuthUser>,
+  isGroupOrOfficial?: boolean
+): Promise<{ text: string; encrypted: boolean }> {
+  if (!isE2eeCiphertext(rawText)) {
+    return { text: rawText, encrypted: false };
+  }
+  if (isGroupOrOfficial || !myUserId) {
+    return { text: '🔒 Mensagem protegida por criptografia E2EE', encrypted: true };
+  }
+  await ensureUserE2eeKeyPair(myUserId);
+  const peerId = resolvePeerIdForDmChat(chatId, myUserId, senderId, participantIds);
+  const peerPub = await resolvePeerE2eePublicKey(peerId, accountsMap);
+  const dec = await decryptMessageText(myUserId, peerPub, rawText);
+  return { text: dec.text, encrypted: dec.encrypted };
+}
+
+export async function syncOwnE2eePublicKey(userId: string): Promise<string | null> {
+  if (!userId) return null;
+  const kp = await ensureUserE2eeKeyPair(userId);
+  if (!kp?.publicKey) return null;
+
+  peerPublicKeyMemoryCache.set(userId, kp.publicKey);
+  try {
+    const accounts = readLocalAccountsCache();
+    const existing = accounts.find((a) => a.id === userId);
+    if (existing && existing.e2eePublicKey !== kp.publicKey) {
+      const next = accounts.map((a) =>
+        a.id === userId ? { ...a, e2eePublicKey: kp.publicKey } : a
+      );
+      localStorage.setItem('synq_v4_accounts', JSON.stringify(next));
+    }
+  } catch {
+    // ignore
+  }
+
+  if (isSupabaseConfigured && supabase && UUID_RE.test(userId) && (await isSupabaseSchemaReady())) {
+    try {
+      const { error } = await supabase
+        .from('profiles')
+        .update({ e2ee_public_key: kp.publicKey })
+        .eq('id', userId);
+      if (error && (error.code === '42703' || error.code === 'PGRST204')) {
+        return kp.publicKey;
+      }
+    } catch {
+      // ignore if column not yet created
+    }
+  }
+  return kp.publicKey;
+}
 
 export function makeDmChatId(userA: string, userB: string): string {
   const sorted = [userA, userB].sort();
@@ -501,7 +700,7 @@ function getChatDeletedTimestamp(chatId: string, userId?: string): number | null
   return null;
 }
 
-function isChatLocallyDeleted(
+export function isChatLocallyDeleted(
   chatId: string,
   userId: string | undefined,
   latestMessageAt: number,
@@ -638,6 +837,14 @@ export function getAuthToken(): string | null {
   return inMemoryToken;
 }
 
+export function setSupabaseAuthToken(token: string | null): void {
+  inMemorySupabaseToken = token;
+}
+
+export function getSupabaseAuthToken(): string | null {
+  return inMemorySupabaseToken;
+}
+
 export function resetSupabaseSchemaProbe(): void {
   supabaseSchemaReady = null;
   lastSchemaProbeAt = 0;
@@ -726,6 +933,9 @@ async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
   if (inMemoryToken && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${inMemoryToken}`);
   }
+  if (inMemorySupabaseToken && !headers.has('X-Supabase-Token')) {
+    headers.set('X-Supabase-Token', inMemorySupabaseToken);
+  }
   const res = await fetch(url, {
     ...init,
     headers,
@@ -762,6 +972,7 @@ interface SupabaseProfileRow {
   spotify_activity?: SpotifyActivity | null;
   status_bubble?: StatusBubble | null;
   bio_song?: MusicTrack | null;
+  e2ee_public_key?: string | null;
   settings: Record<string, unknown> | null;
   created_at: string;
 }
@@ -769,7 +980,7 @@ interface SupabaseProfileRow {
 const CORE_PUBLIC_PROFILE_COLUMNS =
   'id,username,display_name,avatar_url,banner_url,bio,link,is_verified,is_founder,badge_tier,role,followers_list,following_list,connections,spotify_activity,status_bubble,bio_song,settings,created_at';
 const PUBLIC_PROFILE_COLUMNS =
-  `${CORE_PUBLIC_PROFILE_COLUMNS},suspended,suspended_reason,banned,warning_message,warning_at`;
+  `${CORE_PUBLIC_PROFILE_COLUMNS},suspended,suspended_reason,banned,warning_message,warning_at,e2ee_public_key`;
 
 function mapSupabaseProfileToUser(
   row: SupabaseProfileRow,
@@ -794,6 +1005,9 @@ function mapSupabaseProfileToUser(
 
   const isBanned = isFounder ? false : Boolean(row.banned);
   const isSuspended = isFounder ? false : Boolean(row.suspended || row.banned);
+  if (row.e2ee_public_key) {
+    peerPublicKeyMemoryCache.set(row.id, row.e2ee_public_key);
+  }
 
   return {
     ...base,
@@ -810,6 +1024,7 @@ function mapSupabaseProfileToUser(
       : { ...EMPTY_SPOTIFY_ACTIVITY },
     statusBubble: row.status_bubble || base.statusBubble,
     bioSong: row.bio_song || undefined,
+    e2eePublicKey: row.e2ee_public_key || undefined,
     isGhost: false,
     settings: options?.includeEmail
       ? row.settings
@@ -1516,19 +1731,39 @@ async function runBootstrapFromCloud(): Promise<CloudBootstrapPayload | null> {
             ...Array.from(readDeletedMessageIds()),
           ]);
           const msgMap = new Map<string, ChatMessage>();
-          for (const m of msgRows) {
-            if (m.chat_id !== c.id) continue;
-            const rec = m as Record<string, unknown>;
-            const msgId = String(rec.id);
-            if (deletedMsgSet.has(msgId)) continue;
-            msgMap.set(msgId, {
-              id: msgId,
-              senderId: String(rec.sender_id),
-              senderName: String(rec.sender_name || ''),
-              text: String(rec.text || ''),
-              media: (rec.media as PreparedMedia | undefined) || undefined,
-              createdAt: new Date(String(rec.created_at || Date.now())).getTime(),
-            });
+          const chatMsgRows = msgRows.filter((m) => m.chat_id === c.id);
+          const resolvedMsgs = await Promise.all(
+            chatMsgRows.map(async (m) => {
+              const rec = m as Record<string, unknown>;
+              const msgId = String(rec.id);
+              if (deletedMsgSet.has(msgId)) return null;
+              const rawText = String(rec.text || '');
+              const senderId = String(rec.sender_id);
+              const dec = isE2eeCiphertext(rawText)
+                ? await decryptCloudChatMessage(
+                    activeUserId,
+                    chatId,
+                    senderId,
+                    rawText,
+                    participantIds,
+                    accMap,
+                    isGroup || isOfficial
+                  )
+                : { text: rawText, encrypted: false };
+              return {
+                id: msgId,
+                senderId,
+                senderName: String(rec.sender_name || ''),
+                text: dec.text,
+                media: (rec.media as PreparedMedia | undefined) || undefined,
+                encrypted: dec.encrypted,
+                status: 'sent' as const,
+                createdAt: new Date(String(rec.created_at || Date.now())).getTime(),
+              } satisfies ChatMessage;
+            })
+          );
+          for (const item of resolvedMsgs) {
+            if (item) msgMap.set(item.id, item);
           }
           for (const pm of pendingMessages.get(chatId) || []) {
             if (!deletedMsgSet.has(pm.id) && !msgMap.has(pm.id)) msgMap.set(pm.id, pm);
@@ -1842,10 +2077,244 @@ export async function bootstrapFromCloud(): Promise<CloudBootstrapPayload | null
   return activeBootstrapPromise;
 }
 
+export async function syncProfilesFromCloud(): Promise<boolean> {
+  if (activeProfileSyncPromise) return activeProfileSyncPromise;
+
+  activeProfileSyncPromise = (async () => {
+    if ((await isSupabaseSchemaReady()) && supabase) {
+      try {
+        const { data: authSess } = await supabase.auth.getSession();
+        const currentAuthUser = authSess?.session?.user;
+        if (authSess?.session?.access_token) {
+          setSupabaseAuthToken(authSess.session.access_token);
+        }
+
+        const initialProfRes = await supabase
+          .from('profiles')
+          .select(PUBLIC_PROFILE_COLUMNS)
+          .order('created_at', { ascending: true });
+
+        let profData = initialProfRes.data as SupabaseProfileRow[] | null;
+        let profError = initialProfRes.error;
+
+        if (profError && (profError.code === '42703' || profError.code === 'PGRST204')) {
+          const coreRes = await supabase
+            .from('profiles')
+            .select(CORE_PUBLIC_PROFILE_COLUMNS)
+            .order('created_at', { ascending: true });
+          profData = coreRes.data as SupabaseProfileRow[] | null;
+          profError = coreRes.error;
+        }
+
+        if (!profError && profData) {
+          const rawAccounts = profData.map((row) => {
+            const isSelf = Boolean(currentAuthUser && row.id === currentAuthUser.id);
+            return mapSupabaseProfileToUser(
+              isSelf && currentAuthUser?.email ? { ...row, email: currentAuthUser.email } : row,
+              { includeEmail: isSelf }
+            );
+          });
+          const { accounts } = applyPendingMutationsToState(rawAccounts, []);
+          hydrateFromCloudPayload({
+            authoritative: false,
+            accounts,
+            posts: readLocalPostsCache(),
+          });
+          return true;
+        }
+      } catch {
+        // fallback to bootstrap
+      }
+    }
+
+    const res = await bootstrapFromCloud();
+    return Boolean(res);
+  })().finally(() => {
+    activeProfileSyncPromise = null;
+  });
+
+  return activeProfileSyncPromise;
+}
+
+export async function syncChatsFromCloud(): Promise<boolean> {
+  if (activeChatSyncPromise) return activeChatSyncPromise;
+
+  activeChatSyncPromise = (async () => {
+    if ((await isSupabaseSchemaReady()) && supabase) {
+      try {
+        const { data: authSess } = await supabase.auth.getSession();
+        const currentAuthUser = authSess?.session?.user;
+        const activeUserId = currentAuthUser?.id || '';
+        const [chatsRes, msgsRes, notesRes] = await Promise.all([
+          supabase.from('chats').select('*').order('created_at', { ascending: true }),
+          supabase.from('chat_messages').select('*').order('created_at', { ascending: true }),
+          supabase.from('chat_notes').select('*').order('updated_at', { ascending: false }),
+        ]);
+
+        if (!chatsRes.error) {
+          const accounts = readLocalAccountsCache();
+          const accMap = new Map(accounts.map((a) => [a.id, a]));
+          const localChatsMap = new Map(readLocalChatsCache().map((c) => [c.id, c]));
+          const remoteChatMap = new Map<string, ChatThread>();
+          const msgRows = msgsRes.error ? [] : msgsRes.data || [];
+          const deletedMsgSet = new Set([
+            ...Array.from(pendingDeletedMessageIds),
+            ...Array.from(readDeletedMessageIds()),
+          ]);
+
+          for (const rawChat of chatsRes.data || []) {
+            const c = rawChat as Record<string, unknown>;
+            const chatId = String(c.id);
+            const participantIds = Array.isArray(c.participant_ids)
+              ? (c.participant_ids as string[])
+              : [];
+            const isGroup = Boolean(c.is_group);
+            const isOfficial = Boolean(c.is_official);
+            const ownerId = c.owner_id ? String(c.owner_id) : undefined;
+
+            if (
+              activeUserId &&
+              !isOfficial &&
+              !participantIds.includes(activeUserId) &&
+              ownerId !== activeUserId
+            ) {
+              continue;
+            }
+
+            const localMatch = localChatsMap.get(chatId);
+            const msgMap = new Map<string, ChatMessage>();
+            const chatMsgRows = msgRows.filter((m) => m.chat_id === c.id);
+            const resolvedMsgs = await Promise.all(
+              chatMsgRows.map(async (m) => {
+                const rec = m as Record<string, unknown>;
+                const msgId = String(rec.id);
+                if (deletedMsgSet.has(msgId)) return null;
+                const rawText = String(rec.text || '');
+                const senderId = String(rec.sender_id);
+                const dec = isE2eeCiphertext(rawText)
+                  ? await decryptCloudChatMessage(
+                      activeUserId,
+                      chatId,
+                      senderId,
+                      rawText,
+                      participantIds,
+                      accMap,
+                      isGroup || isOfficial
+                    )
+                  : { text: rawText, encrypted: false };
+                return {
+                  id: msgId,
+                  senderId,
+                  senderName: String(rec.sender_name || ''),
+                  text: dec.text,
+                  media: (rec.media as PreparedMedia | undefined) || undefined,
+                  encrypted: dec.encrypted,
+                  status: 'sent' as const,
+                  createdAt: new Date(String(rec.created_at || Date.now())).getTime(),
+                } satisfies ChatMessage;
+              })
+            );
+            for (const item of resolvedMsgs) {
+              if (item) msgMap.set(item.id, item);
+            }
+            for (const pm of pendingMessages.get(chatId) || []) {
+              if (!deletedMsgSet.has(pm.id) && !msgMap.has(pm.id)) msgMap.set(pm.id, pm);
+            }
+
+            const messages = Array.from(msgMap.values()).sort((a, b) => a.createdAt - b.createdAt);
+            const latestMsgAt = messages.length > 0 ? messages[messages.length - 1].createdAt : 0;
+            if (isChatLocallyDeleted(chatId, activeUserId || undefined, latestMsgAt, isOfficial)) {
+              continue;
+            }
+
+            const otherParticipantId = participantIds.find((id) => id !== activeUserId);
+            const peer = !isGroup
+              ? accounts.find((a) => a.id === otherParticipantId) ||
+                accounts.find((a) => participantIds.includes(a.id))
+              : undefined;
+
+            remoteChatMap.set(chatId, {
+              id: chatId,
+              isGroup,
+              isOfficial,
+              ownerId,
+              participantIds,
+              peerId: isGroup ? chatId : peer?.id || otherParticipantId || chatId,
+              peerName: isGroup
+                ? String(c.title || 'Grupo Watch Party')
+                : peer?.name || String(c.title || 'Mensagem Direta'),
+              peerHandle: isGroup
+                ? `${Math.max(1, participantIds.length)} membros`
+                : peer?.handle || '@synq',
+              peerAvatar: isGroup ? undefined : peer?.avatar,
+              customNickname: localMatch?.customNickname,
+              muted: localMatch?.muted,
+              blocked: localMatch?.blocked,
+              statusText: isGroup ? 'Sala em Grupo' : 'Mensagem Direta',
+              unread: localMatch?.unread || 0,
+              messages,
+            });
+          }
+
+          for (const [pendingId, pendingThread] of pendingChats.entries()) {
+            if (pendingDeletedChatIds.has(pendingId)) continue;
+            if (!remoteChatMap.has(pendingId)) {
+              const pMsgs = pendingMessages.get(pendingId) || [];
+              const mergedMsgs = [...pendingThread.messages];
+              for (const pm of pMsgs) {
+                if (!mergedMsgs.some((m) => m.id === pm.id)) mergedMsgs.push(pm);
+              }
+              remoteChatMap.set(pendingId, {
+                ...pendingThread,
+                messages: mergedMsgs.sort((a, b) => a.createdAt - b.createdAt),
+              });
+            }
+          }
+
+          const cutoff24h = Date.now() - 24 * 60 * 60 * 1000;
+          const chatNotes: ChatNote[] | undefined = notesRes.error
+            ? undefined
+            : (notesRes.data || [])
+                .map((n: Record<string, unknown>) => {
+                  const author = accMap.get(String(n.user_id));
+                  return {
+                    userId: String(n.user_id),
+                    handle: author?.handle || '@synq',
+                    name: author?.name || 'Usuário SYNQ',
+                    avatar: author?.avatar,
+                    text: String(n.text || ''),
+                    music: (n.music as ChatNote['music']) || undefined,
+                    updatedAt: new Date(String(n.updated_at || Date.now())).getTime(),
+                  };
+                })
+                .filter((n) => n.updatedAt > cutoff24h);
+
+          hydrateFromCloudPayload({
+            authoritative: true,
+            chats: Array.from(remoteChatMap.values()),
+            ...(chatNotes ? { chatNotes } : {}),
+          });
+          return true;
+        }
+      } catch {
+        // fallback to bootstrap
+      }
+    }
+
+    const res = await bootstrapFromCloud();
+    return Boolean(res);
+  })().finally(() => {
+    activeChatSyncPromise = null;
+  });
+
+  return activeChatSyncPromise;
+}
+
 async function bridgeSupabaseSessionToExpress(
   accessToken: string,
   extra?: { password?: string; name?: string; handle?: string }
 ): Promise<AuthUser | null> {
+  setSupabaseAuthToken(accessToken);
   setAuthToken(accessToken);
   try {
     const res = await apiFetch<{ user: AuthUser; token: string }>('/api/auth/supabase-bridge', {
@@ -1872,17 +2341,21 @@ export async function restoreCloudSession(): Promise<AuthUser | null> {
       if (session?.user) {
         if (session.user.is_anonymous && !(session.user.email || '').trim()) {
           await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined);
+          setSupabaseAuthToken(null);
           setAuthToken(null);
           return null;
         }
+        setSupabaseAuthToken(session.access_token);
         const bridged = await bridgeSupabaseSessionToExpress(session.access_token);
         const profileUser = await ensureSupabaseProfileRow(session.user);
         const merged = mergeSupabaseAndBridgedUser(profileUser, bridged);
-        upsertDeviceVaultEntry(merged, {
+        const pubKey = await syncOwnE2eePublicKey(merged.id);
+        const withE2ee = pubKey ? { ...merged, e2eePublicKey: pubKey } : merged;
+        upsertDeviceVaultEntry(withE2ee, {
           accessToken: session.access_token,
           refreshToken: session.refresh_token,
         });
-        return merged;
+        return withE2ee;
       }
     } catch (err) {
       if (err instanceof CloudAuthError && err.code === 'ACCOUNT_DELETED') throw err;
@@ -1945,12 +2418,14 @@ export async function cloudRegister(input: {
         handle: cleanHandle,
       });
       const merged = mergeSupabaseAndBridgedUser(profileUser, bridged);
-      upsertDeviceVaultEntry(merged, {
+      const pubKey = await syncOwnE2eePublicKey(merged.id);
+      const withE2ee = pubKey ? { ...merged, e2eePublicKey: pubKey } : merged;
+      upsertDeviceVaultEntry(withE2ee, {
         accessToken: data.session.access_token,
         refreshToken: data.session.refresh_token,
       });
       await bootstrapFromCloud();
-      return merged;
+      return withE2ee;
     }
   }
 
@@ -2004,12 +2479,14 @@ export async function cloudLogin(input: {
         });
         const profileUser = await ensureSupabaseProfileRow(data.user);
         const merged = mergeSupabaseAndBridgedUser(profileUser, bridged);
-        upsertDeviceVaultEntry(merged, {
+        const pubKey = await syncOwnE2eePublicKey(merged.id);
+        const withE2ee = pubKey ? { ...merged, e2eePublicKey: pubKey } : merged;
+        upsertDeviceVaultEntry(withE2ee, {
           accessToken: data.session.access_token,
           refreshToken: data.session.refresh_token,
         });
         await bootstrapFromCloud();
-        return merged;
+        return withE2ee;
       }
 
       if (error) {
@@ -2240,6 +2717,7 @@ export async function cloudLogout(userId?: string): Promise<void> {
   } catch {
     // ignore
   }
+  setSupabaseAuthToken(null);
   setAuthToken(null);
 }
 
@@ -2328,6 +2806,7 @@ export async function cloudUpdateProfile(userId: string, patch: Partial<AuthUser
       if (patch.spotifyActivity !== undefined) dbPatch.spotify_activity = patch.spotifyActivity;
       if (patch.statusBubble !== undefined) dbPatch.status_bubble = patch.statusBubble;
       if (patch.bioSong !== undefined) dbPatch.bio_song = patch.bioSong;
+      if (patch.e2eePublicKey !== undefined) dbPatch.e2ee_public_key = patch.e2eePublicKey;
       if (patch.settings !== undefined) dbPatch.settings = patch.settings;
       if (Object.keys(dbPatch).length > 0) {
         const res = await supabase.from('profiles').update(dbPatch).eq('id', userId);
@@ -2338,6 +2817,7 @@ export async function cloudUpdateProfile(userId: string, patch: Partial<AuthUser
           delete corePatch.spotify_activity;
           delete corePatch.status_bubble;
           delete corePatch.bio_song;
+          delete corePatch.e2ee_public_key;
           if (Object.keys(corePatch).length > 0) {
             await supabase.from('profiles').update(corePatch).eq('id', userId);
           }
@@ -2957,19 +3437,110 @@ export async function cloudDeleteHighlight(highlightId: string): Promise<void> {
   }
 }
 
-async function broadcastChatLive(scope: string): Promise<void> {
+async function broadcastLiveEvent(
+  event: 'chat_sync' | 'chat_message_delta' | 'profile_badge_delta',
+  payload: Record<string, unknown>
+): Promise<void> {
   if (!isSupabaseConfigured || !supabase) return;
   try {
     if (activeChatLiveChannel && activeChatLiveChannel.state === 'joined') {
       await activeChatLiveChannel.send({
         type: 'broadcast',
-        event: 'chat_sync',
-        payload: { scope, ts: Date.now() },
+        event,
+        payload,
       });
+      return;
     }
+    const existing = supabase
+      .getChannels()
+      .find((c) => c.topic === 'realtime:synq-chat-live');
+    if (existing) {
+      if (existing.state === 'joined') {
+        await existing.send({
+          type: 'broadcast',
+          event,
+          payload,
+        });
+        return;
+      }
+      if (existing.state === 'joining') {
+        const readState = (): string => existing.state;
+        const deadline = Date.now() + 1500;
+        while (Date.now() < deadline && readState() === 'joining') {
+          await new Promise((r) => window.setTimeout(r, 50));
+        }
+        if (readState() === 'joined') {
+          await existing.send({
+            type: 'broadcast',
+            event,
+            payload,
+          });
+        }
+        return;
+      }
+      if (existing.state === 'closed' || existing.state === 'errored') {
+        await safeRemoveCloudChannel(existing);
+      } else {
+        return;
+      }
+    }
+    const tempChan = supabase.channel('synq-chat-live', {
+      config: { broadcast: { self: false } },
+    });
+    await new Promise<void>((resolve) => {
+      let done = false;
+      let cleaned = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        resolve();
+      };
+      const cleanupTemp = () => {
+        if (cleaned) return;
+        cleaned = true;
+        if (activeChatLiveChannel !== tempChan) {
+          void safeRemoveCloudChannel(tempChan);
+        }
+      };
+      const timer = window.setTimeout(() => {
+        cleanupTemp();
+        finish();
+      }, 2000);
+      tempChan.subscribe(async (status) => {
+        if (status === 'SUBSCRIBED') {
+          try {
+            await tempChan.send({
+              type: 'broadcast',
+              event,
+              payload,
+            });
+          } catch {
+            // ignore
+          } finally {
+            window.clearTimeout(timer);
+            window.setTimeout(() => {
+              cleanupTemp();
+            }, 350);
+            finish();
+          }
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          window.clearTimeout(timer);
+          cleanupTemp();
+          finish();
+        } else if (status === 'CLOSED') {
+          cleaned = true;
+          window.clearTimeout(timer);
+          finish();
+        }
+      });
+    });
   } catch {
     // ignore
   }
+}
+
+async function broadcastChatLive(scope: string): Promise<void> {
+  await broadcastLiveEvent('chat_sync', { scope, ts: Date.now() });
 }
 
 export async function cloudCreateDm(
@@ -3006,6 +3577,7 @@ export async function cloudCreateDm(
       } catch {
         // ignore
       }
+      return;
     }
     try {
       await apiFetch('/api/chats/dm', {
@@ -3075,6 +3647,7 @@ export async function cloudCreateGroup(
       } catch {
         // ignore
       }
+      return;
     }
     try {
       await apiFetch('/api/chats/group', {
@@ -3109,16 +3682,64 @@ export async function cloudSendMessage(
 ): Promise<void> {
   clearChatDeletedOverride(chatId, senderId);
   const resolvedMsgId = msgId || `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-  const optimisticMsg: ChatMessage = {
+  const localChat = readLocalChatsCache().find((c) => c.id === chatId);
+  const senderAcc = readLocalAccountsCache().find((a) => a.id === senderId);
+  const isDm = Boolean(!localChat?.isGroup && !localChat?.isOfficial && chatId !== 'thread-official');
+
+  let payloadText = text;
+  let encrypted = false;
+  if (isDm && text.trim()) {
+    await ensureUserE2eeKeyPair(senderId);
+    const peerId = resolvePeerIdForDmChat(chatId, senderId, senderId, localChat?.participantIds);
+    const peerPub = await resolvePeerE2eePublicKey(peerId);
+    if (peerPub) {
+      const encResult = await encryptMessageText(senderId, peerPub, text);
+      payloadText = encResult.payloadText;
+      encrypted = encResult.encrypted;
+    }
+  }
+
+  // Keep plaintext in local pendingMessages cache while network payload is E2EE encrypted
+  const optimisticLocalMsg: ChatMessage = {
     id: resolvedMsgId,
     senderId,
     senderName,
     text,
     media,
+    encrypted,
+    status: 'sending',
     createdAt: Date.now(),
   };
   const existingPending = pendingMessages.get(chatId) || [];
-  pendingMessages.set(chatId, [...existingPending, optimisticMsg]);
+  pendingMessages.set(chatId, [...existingPending, optimisticLocalMsg]);
+
+  const networkMsg: ChatMessage = {
+    ...optimisticLocalMsg,
+    text: payloadText,
+    status: 'sent',
+  };
+
+  const deltaPayload: Record<string, unknown> = {
+    chatId,
+    message: networkMsg,
+    threadMeta: {
+      isGroup: Boolean(localChat?.isGroup),
+      isOfficial: Boolean(localChat?.isOfficial || chatId === 'thread-official'),
+      ownerId: localChat?.ownerId || senderId,
+      participantIds: localChat?.participantIds || [senderId],
+      title: localChat?.isGroup ? localChat?.peerName : undefined,
+      senderHandle: senderAcc?.handle,
+      senderAvatar: senderAcc?.avatar,
+    },
+  };
+
+  const canBroadcastInlineMedia =
+    !optimisticLocalMsg.media ||
+    !optimisticLocalMsg.media.dataUrl ||
+    optimisticLocalMsg.media.dataUrl.length <= 18_000;
+  if (canBroadcastInlineMedia) {
+    void broadcastLiveEvent('chat_message_delta', deltaPayload);
+  }
 
   try {
     const pendingChatCreate = chatCreationPromises.get(chatId);
@@ -3135,56 +3756,74 @@ export async function cloudSendMessage(
               ? senderId
               : authUser?.id;
 
-        if (effectiveSenderId) {
-          const localChat = readLocalChatsCache().find((c) => c.id === chatId);
-          let { error } = await supabase.from('chat_messages').insert({
+        if (!effectiveSenderId) {
+          updateChatMessageStatus(chatId, resolvedMsgId, 'error');
+          return;
+        }
+
+        let { error } = await supabase.from('chat_messages').insert({
+          id: resolvedMsgId,
+          chat_id: chatId,
+          sender_id: effectiveSenderId,
+          sender_name: senderName,
+          text: payloadText,
+          media: media || null,
+        });
+
+        if (error?.code === '23503') {
+          if (authUser) await ensureSupabaseProfileRow(authUser);
+          const fallbackParticipants = localChat?.participantIds?.length
+            ? Array.from(new Set(localChat.participantIds))
+            : [effectiveSenderId];
+          await supabase.from('chats').upsert({
+            id: chatId,
+            is_group: Boolean(localChat?.isGroup),
+            is_official: Boolean(localChat?.isOfficial),
+            owner_id: UUID_RE.test(localChat?.ownerId || '') ? localChat?.ownerId : effectiveSenderId,
+            title: localChat?.peerName || 'Mensagem Direta',
+            participant_ids: fallbackParticipants,
+          });
+          const retry = await supabase.from('chat_messages').insert({
             id: resolvedMsgId,
             chat_id: chatId,
             sender_id: effectiveSenderId,
             sender_name: senderName,
-            text,
+            text: payloadText,
             media: media || null,
           });
+          error = retry.error;
+        }
 
-          if (error?.code === '23503') {
-            if (authUser) await ensureSupabaseProfileRow(authUser);
-            const fallbackParticipants = localChat?.participantIds?.length
-              ? Array.from(new Set(localChat.participantIds))
-              : [effectiveSenderId];
-            await supabase.from('chats').upsert({
-              id: chatId,
-              is_group: Boolean(localChat?.isGroup),
-              is_official: Boolean(localChat?.isOfficial),
-              owner_id: UUID_RE.test(localChat?.ownerId || '') ? localChat?.ownerId : effectiveSenderId,
-              title: localChat?.peerName || 'Mensagem Direta',
-              participant_ids: fallbackParticipants,
+        if (!error) {
+          updateChatMessageStatus(chatId, resolvedMsgId, 'sent', { encrypted });
+          if (!canBroadcastInlineMedia) {
+            void broadcastChatLive('chats');
+          } else {
+            void broadcastLiveEvent('chat_message_delta', {
+              ...deltaPayload,
+              message: {
+                ...networkMsg,
+                senderId: effectiveSenderId,
+              },
             });
-            const retry = await supabase.from('chat_messages').insert({
-              id: resolvedMsgId,
-              chat_id: chatId,
-              sender_id: effectiveSenderId,
-              sender_name: senderName,
-              text,
-              media: media || null,
-            });
-            error = retry.error;
           }
-
-          if (!error) {
-            await broadcastChatLive('chats');
-          }
+        } else {
+          updateChatMessageStatus(chatId, resolvedMsgId, 'error');
         }
       } catch {
-        // ignore
+        updateChatMessageStatus(chatId, resolvedMsgId, 'error');
       }
+      return;
     }
+
     try {
       await apiFetch(`/api/chats/${encodeURIComponent(chatId)}/messages`, {
         method: 'POST',
-        body: JSON.stringify({ id: resolvedMsgId, text, media }),
+        body: JSON.stringify({ id: resolvedMsgId, text: payloadText, media }),
       });
+      updateChatMessageStatus(chatId, resolvedMsgId, 'sent', { encrypted });
     } catch {
-      // ignore
+      updateChatMessageStatus(chatId, resolvedMsgId, 'error');
     }
   } finally {
     window.setTimeout(() => {
@@ -3239,6 +3878,7 @@ export async function cloudDeleteChatMessage(chatId: string, msgId: string): Pro
       } catch {
         // ignore
       }
+      return;
     }
     try {
       await apiFetch(`/api/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(msgId)}`, {
@@ -3276,6 +3916,7 @@ export async function cloudDeleteChat(chatId: string, userId?: string): Promise<
       } catch {
         // ignore
       }
+      return;
     }
 
     try {
@@ -3336,15 +3977,30 @@ export async function cloudDeleteNote(): Promise<void> {
   }
 }
 
+function normalizeWatchPartyMessages(
+  raw: unknown
+): WatchPartyState['messages'] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'))
+    .map((m) => ({
+      id: String(m.id || `wpm-${Date.now()}`),
+      sender: String(m.sender || m.senderName || 'Usuário'),
+      text: String(m.text || ''),
+      createdAt: Number(m.createdAt) || Date.now(),
+    }));
+}
+
 export async function cloudFetchWatchParty(roomId: string): Promise<WatchPartyState | null> {
-  if (await isSupabaseSchemaReady() && supabase) {
+  if ((await isSupabaseSchemaReady()) && supabase) {
     try {
       const { data, error } = await supabase
         .from('watch_party_rooms')
         .select('*')
         .eq('room_id', roomId)
         .maybeSingle();
-      if (!error && data) {
+      if (!error) {
+        if (!data) return null;
         return {
           roomId: String(data.room_id),
           videoUrl: String(data.video_url || ''),
@@ -3353,12 +4009,13 @@ export async function cloudFetchWatchParty(roomId: string): Promise<WatchPartySt
           currentTime: Number(data.playback_time || 0),
           updatedAt: new Date(String(data.updated_at || Date.now())).getTime(),
           roomShutdown: Boolean(data.room_shutdown),
-          messages: Array.isArray(data.messages) ? data.messages : [],
+          messages: normalizeWatchPartyMessages(data.messages),
         };
       }
     } catch {
-      // fall through
+      return null;
     }
+    return null;
   }
   try {
     const res = await apiFetch<{ state: WatchPartyState }>(`/api/watch-party/${encodeURIComponent(roomId)}`);
@@ -3369,39 +4026,50 @@ export async function cloudFetchWatchParty(roomId: string): Promise<WatchPartySt
 }
 
 export async function cloudSaveWatchParty(state: WatchPartyState): Promise<void> {
+  if (state.videoUrl.startsWith('blob:')) return;
   const safeOwnerId = state.ownerId && UUID_RE.test(state.ownerId) ? state.ownerId : null;
+
   if (isSupabaseConfigured && supabase) {
     try {
       const liveChan = activeWatchPartyChannels.get(state.roomId);
       if (liveChan && liveChan.state === 'joined') {
+        pendingWatchPartyBroadcasts.delete(state.roomId);
         void liveChan.send({
           type: 'broadcast',
           event: 'wp_state',
           payload: { senderClientId: WATCH_PARTY_CLIENT_ID, state },
         });
+      } else {
+        pendingWatchPartyBroadcasts.set(state.roomId, state);
       }
     } catch {
       // ignore broadcast send error
     }
   }
 
-  if (await isSupabaseSchemaReady() && supabase) {
+  if ((await isSupabaseSchemaReady()) && supabase) {
     try {
-      await supabase.from('watch_party_rooms').upsert({
-        room_id: state.roomId,
-        video_url: state.videoUrl,
-        title: state.title,
-        playing: state.playing,
-        playback_time: state.currentTime,
-        owner_id: safeOwnerId,
-        room_shutdown: Boolean(state.roomShutdown),
-        messages: state.messages,
-        updated_at: new Date().toISOString(),
-      });
+      const { error } = await supabase.from('watch_party_rooms').upsert(
+        {
+          room_id: state.roomId,
+          video_url: state.videoUrl,
+          title: state.title,
+          playing: state.playing,
+          playback_time: state.currentTime,
+          owner_id: safeOwnerId,
+          room_shutdown: Boolean(state.roomShutdown),
+          messages: state.messages,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'room_id' }
+      );
+      if (!error) return;
     } catch {
-      // fall through
+      // fall through only if upsert throws
     }
+    return;
   }
+
   try {
     await apiFetch(`/api/watch-party/${encodeURIComponent(state.roomId)}`, {
       method: 'PUT',
@@ -3645,11 +4313,17 @@ export async function cloudAdminAction(
       action === 'warn_user' ||
       action === 'delete_user');
 
+  let issuedBadgeTier: VerificationTier | undefined;
   if (action === 'set_badge' && targetId) {
     const tier = String(payload?.tier || 'none') as VerificationTier;
     const safeTier: VerificationTier = tier === 'platinum' ? 'gold' : tier;
+    issuedBadgeTier = safeTier;
     setBadgeOverride(targetId, { badgeTier: safeTier });
     if ((await isSupabaseSchemaReady()) && supabase && UUID_RE.test(targetId)) {
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (sessionData?.session?.access_token) {
+        setSupabaseAuthToken(sessionData.session.access_token);
+      }
       try {
         const { error } = await supabase.rpc('admin_set_badge_tier', {
           target_user_id: targetId,
@@ -3696,7 +4370,10 @@ export async function cloudAdminAction(
       }
 
       if (rpcOk) {
-        await broadcastChatLive('profiles');
+        await Promise.allSettled([
+          broadcastLiveEvent('profile_badge_delta', { userId: targetId, badgeTier: safeTier }),
+          broadcastChatLive('profiles'),
+        ]);
       }
     }
   } else if (action === 'set_role' && targetId) {
@@ -3942,15 +4619,29 @@ export async function cloudAdminAction(
   }
 
   try {
-    const apiRes = await apiFetch<{ ok?: boolean; skippedCloud?: boolean; persistedCloud?: boolean }>(
-      '/api/admin/action',
-      {
-        method: 'POST',
-        body: JSON.stringify({ action, payload }),
+    const apiRes = await apiFetch<{
+      ok?: boolean;
+      skippedCloud?: boolean;
+      persistedCloud?: boolean;
+      supabasePersisted?: boolean;
+      error?: string;
+    }>('/api/admin/action', {
+      method: 'POST',
+      body: JSON.stringify({ action, payload }),
+    });
+    const serverPersistedCloud = Boolean(apiRes?.supabasePersisted || apiRes?.persistedCloud);
+    if (serverPersistedCloud && (rpcOk || !isSupabaseConfigured || apiRes?.supabasePersisted)) {
+      if (action === 'set_badge' && targetId && issuedBadgeTier !== undefined) {
+        await Promise.allSettled([
+          broadcastLiveEvent('profile_badge_delta', {
+            userId: targetId,
+            badgeTier: issuedBadgeTier,
+          }),
+          broadcastChatLive('profiles'),
+        ]);
+      } else {
+        await broadcastChatLive('profiles');
       }
-    );
-    if (apiRes?.persistedCloud) {
-      await broadcastChatLive('profiles');
       return { ok: true };
     }
     if (requiresCloudProfileSync) {
@@ -3958,7 +4649,7 @@ export async function cloudAdminAction(
         ok: rpcOk,
         error: rpcOk
           ? undefined
-          : lastError || 'Execute supabase/schema.sql no Supabase SQL Editor para salvar na nuvem.',
+          : lastError || 'Execute supabase/schema.sql no Supabase SQL Editor para salvar o selo na nuvem.',
       };
     }
     return { ok: true };
@@ -4120,9 +4811,31 @@ function ensureWebSocketConnected(): void {
             scope?: string;
             roomId?: string;
             state?: WatchPartyState;
+            chatId?: string;
+            message?: ChatMessage;
+            threadMeta?: CloudDeltaEvent extends { type: 'chat_message_delta' }
+              ? CloudDeltaEvent['threadMeta']
+              : never;
+            userId?: string;
+            badgeTier?: VerificationTier;
           };
           if (msg.type === 'sync_state') {
             syncListeners.forEach((cb) => cb(msg.scope || 'all'));
+          } else if (msg.type === 'chat_message_delta' && msg.chatId && msg.message) {
+            const delta: CloudDeltaEvent = {
+              type: 'chat_message_delta',
+              chatId: msg.chatId,
+              message: msg.message,
+              threadMeta: msg.threadMeta,
+            };
+            deltaListeners.forEach((cb) => cb(delta));
+          } else if (msg.type === 'profile_badge_delta' && msg.userId && msg.badgeTier) {
+            const delta: CloudDeltaEvent = {
+              type: 'profile_badge_delta',
+              userId: msg.userId,
+              badgeTier: msg.badgeTier,
+            };
+            deltaListeners.forEach((cb) => cb(delta));
           } else if (msg.type === 'watch_party_update' && msg.roomId && msg.state) {
             const handlers = watchPartyListeners.get(msg.roomId);
             handlers?.forEach((cb) => cb(msg.state!));
@@ -4133,7 +4846,7 @@ function ensureWebSocketConnected(): void {
       };
       ws.onclose = () => {
         socketInstance = null;
-        if (syncListeners.size > 0 || watchPartyListeners.size > 0) {
+        if (syncListeners.size > 0 || deltaListeners.size > 0 || watchPartyListeners.size > 0) {
           if (reconnectTimer) window.clearTimeout(reconnectTimer);
           reconnectTimer = window.setTimeout(() => ensureWebSocketConnected(), 2500);
         }
@@ -4144,54 +4857,234 @@ function ensureWebSocketConnected(): void {
   });
 }
 
-export function connectCloudSocket(onSync: (scope: string) => void): () => void {
+let activeReconnectRealtimeFn: (() => void) | null = null;
+
+export function reconnectCloudRealtime(): void {
+  activeReconnectRealtimeFn?.();
+}
+
+export function connectCloudSocket(
+  onSync: (scope: string) => void,
+  onDelta?: (delta: CloudDeltaEvent) => void
+): () => void {
   syncListeners.add(onSync);
+  if (onDelta) deltaListeners.add(onDelta);
   ensureWebSocketConnected();
 
   let cancelled = false;
   let sbChannel: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
   let chatLiveChan: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
+  let subscribingChatLive = false;
+  let subscribingGlobalPg = false;
 
-  if (isSupabaseConfigured && supabase) {
-    chatLiveChan = supabase
-      .channel('synq-chat-live', { config: { broadcast: { self: false } } })
-      .on('broadcast', { event: 'chat_sync' }, ({ payload }) => {
-        const scope = String((payload as { scope?: string } | undefined)?.scope || 'chats');
-        onSync(scope);
+  const subscribeChatLive = async () => {
+    if (cancelled || subscribingChatLive || !isSupabaseConfigured || !supabase) return;
+    subscribingChatLive = true;
+    try {
+      if (chatLiveChan) {
+        const old = chatLiveChan;
+        chatLiveChan = null;
+        if (activeChatLiveChannel === old) activeChatLiveChannel = null;
+        await safeRemoveCloudChannel(old);
+      }
+      if (cancelled || !supabase) return;
+      const leftover = supabase.getChannels().find((c) => c.topic === 'realtime:synq-chat-live');
+      if (leftover && (leftover.state === 'closed' || leftover.state === 'errored')) {
+        await safeRemoveCloudChannel(leftover);
+      }
+      if (cancelled || !supabase) return;
+
+      chatLiveChan = supabase
+        .channel('synq-chat-live', { config: { broadcast: { self: false } } })
+        .on('broadcast', { event: 'chat_sync' }, ({ payload }) => {
+          const scope = String((payload as { scope?: string } | undefined)?.scope || 'chats');
+          onSync(scope);
+        })
+        .on('broadcast', { event: 'chat_message_delta' }, ({ payload }) => {
+          const p = payload as {
+            chatId?: string;
+            message?: ChatMessage;
+            threadMeta?: {
+              isGroup?: boolean;
+              isOfficial?: boolean;
+              ownerId?: string;
+              participantIds?: string[];
+              title?: string;
+              senderHandle?: string;
+              senderAvatar?: string;
+            };
+          } | undefined;
+          if (p?.chatId && p?.message && onDelta) {
+            const msg = p.message;
+            const chatId = p.chatId;
+            const meta = p.threadMeta;
+            if (isE2eeCiphertext(msg.text)) {
+              void (async () => {
+                const myUserId = await resolveActiveUserId();
+                const dec = await decryptCloudChatMessage(
+                  myUserId,
+                  chatId,
+                  msg.senderId,
+                  msg.text,
+                  meta?.participantIds,
+                  undefined,
+                  Boolean(meta?.isGroup || meta?.isOfficial)
+                );
+                if (cancelled) return;
+                onDelta({
+                  type: 'chat_message_delta',
+                  chatId,
+                  message: {
+                    ...msg,
+                    text: dec.text,
+                    encrypted: dec.encrypted,
+                    status: 'sent',
+                  },
+                  threadMeta: meta,
+                });
+              })();
+            } else {
+              onDelta({
+                type: 'chat_message_delta',
+                chatId,
+                message: {
+                  ...msg,
+                  status: 'sent',
+                },
+                threadMeta: meta,
+              });
+            }
+          }
+        })
+        .on('broadcast', { event: 'profile_badge_delta' }, ({ payload }) => {
+          const p = payload as { userId?: string; badgeTier?: VerificationTier } | undefined;
+          if (p?.userId && p?.badgeTier && onDelta) {
+            onDelta({
+              type: 'profile_badge_delta',
+              userId: p.userId,
+              badgeTier: p.badgeTier,
+            });
+          }
+        })
+        .subscribe();
+      activeChatLiveChannel = chatLiveChan;
+    } finally {
+      subscribingChatLive = false;
+    }
+  };
+
+  const subscribeGlobalPg = () => {
+    if (cancelled || subscribingGlobalPg) return;
+    subscribingGlobalPg = true;
+    void isSupabaseSchemaReady()
+      .then(async (ready) => {
+        if (cancelled || !ready || !supabase) return;
+        if (sbChannel) {
+          const old = sbChannel;
+          sbChannel = null;
+          if (activeGlobalSyncChannel === old) activeGlobalSyncChannel = null;
+          await safeRemoveCloudChannel(old);
+        }
+        if (cancelled || !supabase) return;
+        sbChannel = supabase
+          .channel('synq-global-sync')
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () => onSync('profiles'))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'posts' }, () => onSync('posts'))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'likes' }, () => onSync('posts'))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'comments' }, () => onSync('posts'))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'stories' }, () => onSync('stories'))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'highlights' }, () => onSync('highlights'))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'chat_notes' }, () => onSync('notes'))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'chats' }, () => onSync('chats'))
+          .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'chat_messages' }, (payload) => {
+            const rec = payload.new as Record<string, unknown> | undefined;
+            if (!rec?.id || !rec?.chat_id) return;
+            void (async () => {
+              const myUserId = await resolveActiveUserId();
+              const chatId = String(rec.chat_id);
+              const senderId = String(rec.sender_id || '');
+              const rawText = String(rec.text || '');
+              const dec = isE2eeCiphertext(rawText)
+                ? await decryptCloudChatMessage(myUserId, chatId, senderId, rawText)
+                : { text: rawText, encrypted: false };
+              if (cancelled) return;
+              const message: ChatMessage = {
+                id: String(rec.id),
+                senderId,
+                senderName: String(rec.sender_name || ''),
+                text: dec.text,
+                media: (rec.media as PreparedMedia | undefined) || undefined,
+                encrypted: dec.encrypted,
+                status: 'sent',
+                createdAt: new Date(String(rec.created_at || Date.now())).getTime(),
+              };
+              if (onDelta) {
+                onDelta({
+                  type: 'chat_message_delta',
+                  chatId,
+                  message,
+                });
+              } else {
+                onSync('chats');
+              }
+            })();
+          })
+          .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'chat_messages' }, () => onSync('chats'))
+          .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'chat_messages' }, () => onSync('chats'))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'notifications' }, () => onSync('notifications'))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'community_requests' }, () => onSync('requests'))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'official_announcements' }, () => onSync('announcements'))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'reports' }, () => onSync('reports'))
+          .subscribe();
+        activeGlobalSyncChannel = sbChannel;
       })
-      .subscribe();
-    activeChatLiveChannel = chatLiveChan;
-  }
+      .finally(() => {
+        subscribingGlobalPg = false;
+      });
+  };
 
-  void isSupabaseSchemaReady().then((ready) => {
-    if (cancelled || !ready || !supabase) return;
-    sbChannel = supabase
-      .channel('synq-global-sync')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () => onSync('profiles'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'posts' }, () => onSync('posts'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'likes' }, () => onSync('posts'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'comments' }, () => onSync('posts'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'stories' }, () => onSync('stories'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'highlights' }, () => onSync('highlights'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'chat_notes' }, () => onSync('notes'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'chats' }, () => onSync('chats'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'chat_messages' }, () => onSync('chats'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'notifications' }, () => onSync('notifications'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'community_requests' }, () => onSync('requests'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'official_announcements' }, () => onSync('announcements'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'reports' }, () => onSync('reports'))
-      .subscribe();
-  });
+  void subscribeChatLive();
+  subscribeGlobalPg();
+
+  const handleReconnect = () => {
+    if (cancelled || !isSupabaseConfigured || !supabase) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    if (!subscribingChatLive && (!chatLiveChan || (chatLiveChan.state !== 'joined' && chatLiveChan.state !== 'joining'))) {
+      void subscribeChatLive();
+    }
+    if (!subscribingGlobalPg && (!sbChannel || (sbChannel.state !== 'joined' && sbChannel.state !== 'joining'))) {
+      subscribeGlobalPg();
+    }
+  };
+  activeReconnectRealtimeFn = handleReconnect;
+
+  const onVisibilityOrOnline = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    handleReconnect();
+  };
+  if (typeof window !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityOrOnline);
+    window.addEventListener('online', onVisibilityOrOnline);
+  }
 
   return () => {
     cancelled = true;
-    syncListeners.delete(onSync);
-    if (chatLiveChan && supabase) {
-      if (activeChatLiveChannel === chatLiveChan) activeChatLiveChannel = null;
-      void supabase.removeChannel(chatLiveChan);
+    if (activeReconnectRealtimeFn === handleReconnect) {
+      activeReconnectRealtimeFn = null;
     }
-    if (sbChannel && supabase) {
-      void supabase.removeChannel(sbChannel);
+    if (typeof window !== 'undefined') {
+      document.removeEventListener('visibilitychange', onVisibilityOrOnline);
+      window.removeEventListener('online', onVisibilityOrOnline);
+    }
+    syncListeners.delete(onSync);
+    if (onDelta) deltaListeners.delete(onDelta);
+    if (chatLiveChan) {
+      if (activeChatLiveChannel === chatLiveChan) activeChatLiveChannel = null;
+      void safeRemoveCloudChannel(chatLiveChan);
+    }
+    if (sbChannel) {
+      if (activeGlobalSyncChannel === sbChannel) activeGlobalSyncChannel = null;
+      void safeRemoveCloudChannel(sbChannel);
     }
   };
 }
@@ -4211,66 +5104,140 @@ export function subscribeWatchParty(
   let cancelled = false;
   let sbChannel: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
   let broadcastChan: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
+  let subscribingBroadcast = false;
+  let subscribingPg = false;
 
-  if (isSupabaseConfigured && supabase) {
-    broadcastChan = supabase
-      .channel(`watch-party-live-${roomId}`, {
-        config: { broadcast: { self: false } },
-      })
-      .on('broadcast', { event: 'wp_state' }, (msg) => {
-        const payload = msg.payload as { senderClientId?: string; state?: WatchPartyState } | undefined;
-        if (!payload?.state || payload.senderClientId === WATCH_PARTY_CLIENT_ID) return;
-        onUpdate(payload.state);
-      })
-      .subscribe();
-    activeWatchPartyChannels.set(roomId, broadcastChan);
-  }
-
-  void isSupabaseSchemaReady().then((ready) => {
-    if (cancelled || !ready || !supabase) return;
-    sbChannel = supabase
-      .channel(`watch-party-${roomId}`)
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'watch_party_rooms',
-          filter: `room_id=eq.${roomId}`,
-        },
-        (payload) => {
-          const row = payload.new as Record<string, unknown> | undefined;
-          if (!row) return;
-          onUpdate({
-            roomId: String(row.room_id || roomId),
-            videoUrl: String(row.video_url || ''),
-            title: String(row.title || 'Sala Cinema SYNQ'),
-            playing: Boolean(row.playing),
-            currentTime: Number(row.playback_time || 0),
-            updatedAt: new Date(String(row.updated_at || Date.now())).getTime(),
-            roomShutdown: Boolean(row.room_shutdown),
-            messages: Array.isArray(row.messages) ? row.messages : [],
-          });
+  const subscribeBroadcast = async () => {
+    if (cancelled || subscribingBroadcast || !isSupabaseConfigured || !supabase) return;
+    subscribingBroadcast = true;
+    try {
+      if (broadcastChan) {
+        const old = broadcastChan;
+        broadcastChan = null;
+        if (activeWatchPartyChannels.get(roomId) === old) {
+          activeWatchPartyChannels.delete(roomId);
         }
-      )
-      .subscribe();
-  });
+        await safeRemoveCloudChannel(old);
+      }
+      if (cancelled || !supabase) return;
+      const chan = supabase
+        .channel(`watch-party-live-${roomId}`, {
+          config: { broadcast: { self: false } },
+        })
+        .on('broadcast', { event: 'wp_state' }, (msg) => {
+          const payload = msg.payload as { senderClientId?: string; state?: WatchPartyState } | undefined;
+          if (!payload?.state || payload.senderClientId === WATCH_PARTY_CLIENT_ID) return;
+          onUpdate({
+            ...payload.state,
+            messages: normalizeWatchPartyMessages(payload.state.messages),
+          });
+        })
+        .subscribe((status) => {
+          if (status === 'SUBSCRIBED') {
+            const queued = pendingWatchPartyBroadcasts.get(roomId);
+            if (queued) {
+              pendingWatchPartyBroadcasts.delete(roomId);
+              void chan.send({
+                type: 'broadcast',
+                event: 'wp_state',
+                payload: { senderClientId: WATCH_PARTY_CLIENT_ID, state: queued },
+              });
+            }
+          }
+        });
+      broadcastChan = chan;
+      activeWatchPartyChannels.set(roomId, chan);
+    } finally {
+      subscribingBroadcast = false;
+    }
+  };
+
+  const subscribePg = () => {
+    if (cancelled || subscribingPg) return;
+    subscribingPg = true;
+    void isSupabaseSchemaReady()
+      .then(async (ready) => {
+        if (cancelled || !ready || !supabase) return;
+        if (sbChannel) {
+          const old = sbChannel;
+          sbChannel = null;
+          await safeRemoveCloudChannel(old);
+        }
+        if (cancelled || !supabase) return;
+        sbChannel = supabase
+          .channel(`watch-party-${roomId}`)
+          .on(
+            'postgres_changes',
+            {
+              event: '*',
+              schema: 'public',
+              table: 'watch_party_rooms',
+              filter: `room_id=eq.${roomId}`,
+            },
+            (payload) => {
+              const row = payload.new as Record<string, unknown> | undefined;
+              if (!row) return;
+              onUpdate({
+                roomId: String(row.room_id || roomId),
+                videoUrl: String(row.video_url || ''),
+                title: String(row.title || 'Sala Cinema SYNQ'),
+                playing: Boolean(row.playing),
+                currentTime: Number(row.playback_time || 0),
+                updatedAt: new Date(String(row.updated_at || Date.now())).getTime(),
+                roomShutdown: Boolean(row.room_shutdown),
+                messages: normalizeWatchPartyMessages(row.messages),
+              });
+            }
+          )
+          .subscribe();
+      })
+      .finally(() => {
+        subscribingPg = false;
+      });
+  };
+
+  void subscribeBroadcast();
+  subscribePg();
+
+  const handleWake = () => {
+    if (cancelled || !isSupabaseConfigured || !supabase) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    if (!subscribingBroadcast && (!broadcastChan || (broadcastChan.state !== 'joined' && broadcastChan.state !== 'joining'))) {
+      void subscribeBroadcast();
+    }
+    if (!subscribingPg && (!sbChannel || (sbChannel.state !== 'joined' && sbChannel.state !== 'joining'))) {
+      subscribePg();
+    }
+    void cloudFetchWatchParty(roomId).then((remote) => {
+      if (!cancelled && remote) onUpdate(remote);
+    });
+  };
+
+  if (typeof window !== 'undefined') {
+    document.addEventListener('visibilitychange', handleWake);
+    window.addEventListener('online', handleWake);
+  }
 
   return () => {
     cancelled = true;
+    pendingWatchPartyBroadcasts.delete(roomId);
+    if (typeof window !== 'undefined') {
+      document.removeEventListener('visibilitychange', handleWake);
+      window.removeEventListener('online', handleWake);
+    }
     const existing = watchPartyListeners.get(roomId);
     existing?.delete(onUpdate);
     if (existing && existing.size === 0) {
       watchPartyListeners.delete(roomId);
     }
-    if (broadcastChan && supabase) {
+    if (broadcastChan) {
       if (activeWatchPartyChannels.get(roomId) === broadcastChan) {
         activeWatchPartyChannels.delete(roomId);
       }
-      void supabase.removeChannel(broadcastChan);
+      void safeRemoveCloudChannel(broadcastChan);
     }
-    if (sbChannel && supabase) {
-      void supabase.removeChannel(sbChannel);
+    if (sbChannel) {
+      void safeRemoveCloudChannel(sbChannel);
     }
   };
 }

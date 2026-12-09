@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   Bell,
   BellOff,
+  Check,
+  Clock,
   Film,
   Image as ImageIcon,
   Info,
+  Lock,
   Music2,
   Pause,
   Phone,
@@ -49,6 +53,7 @@ import type { ConnectionPlatform } from '@/store';
 import type { ActiveCallSession } from '@/components/CallOverlay';
 import type { ReportTarget } from '@/components/ReportModal';
 import { ambientPlayer } from '@/utils/audio';
+import { unlockCallAudioInGesture } from '@/utils/callAudio';
 import {
   getDeviceNotificationPermission,
   isDeviceNotificationSupported,
@@ -773,6 +778,14 @@ export function ChatView({
                         holderHandle={activePeer.handle}
                       />
                     )}
+                    {!activeThread.isGroup && activePeer?.e2eePublicKey && (
+                      <span
+                        title="Criptografia de ponta a ponta (ECDH + AES-GCM) ativa"
+                        className="inline-flex items-center text-up/90"
+                      >
+                        <Lock size={11} />
+                      </span>
+                    )}
                     {activeThread.muted && <BellOff size={12} className="shrink-0 text-text-3" />}
                   </div>
                   <div className="truncate text-[11px] text-text-3">
@@ -808,6 +821,7 @@ export function ChatView({
               <button
                 type="button"
                 onClick={() => {
+                  unlockCallAudioInGesture();
                   const targets = activeThread.participantIds.filter((id) => id !== user.id);
                   const primaryPeerId = activePeer?.id || targets[0] || activeThread.peerId;
                   onStartCall({
@@ -833,6 +847,7 @@ export function ChatView({
               <button
                 type="button"
                 onClick={() => {
+                  unlockCallAudioInGesture();
                   const targets = activeThread.participantIds.filter((id) => id !== user.id);
                   const primaryPeerId = activePeer?.id || targets[0] || activeThread.peerId;
                   onStartCall({
@@ -918,7 +933,47 @@ export function ChatView({
                     </div>
                   )}
                   <div className="mt-0.5 flex items-center gap-1.5 px-1">
+                    {msg.encrypted && (
+                      <span
+                        title="Protegida com criptografia de ponta a ponta (E2EE)"
+                        className="inline-flex items-center text-up/80"
+                      >
+                        <Lock size={9} />
+                      </span>
+                    )}
                     <span className="text-[10px] text-text-3">{timeAgo(msg.createdAt)}</span>
+                    {mine && (
+                      <span
+                        className={`inline-flex items-center gap-0.5 text-[10px] ${
+                          msg.status === 'error'
+                            ? 'text-down'
+                            : msg.status === 'sending'
+                              ? 'text-amber-300/90'
+                              : 'text-up/90'
+                        }`}
+                        title={
+                          msg.status === 'error'
+                            ? 'Falha ao enviar para a nuvem'
+                            : msg.status === 'sending'
+                              ? 'Enviando em tempo real…'
+                              : 'Enviada'
+                        }
+                      >
+                        {msg.status === 'error' ? (
+                          <>
+                            <AlertCircle size={10} />
+                            <span>Falha</span>
+                          </>
+                        ) : msg.status === 'sending' ? (
+                          <>
+                            <Clock size={10} />
+                            <span>Enviando…</span>
+                          </>
+                        ) : (
+                          <Check size={10} />
+                        )}
+                      </span>
+                    )}
                     {canDeleteMsg && (
                       <button
                         type="button"

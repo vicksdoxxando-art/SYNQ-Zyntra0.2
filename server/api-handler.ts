@@ -1636,6 +1636,8 @@ function checkApiRateLimit(
 }
 
 function getCallerToken(req: ServerlessReq): string {
+  const sbToken = String(req.headers['x-supabase-token'] || '').trim();
+  if (sbToken) return sbToken;
   const authHeader = String(req.headers.authorization || '');
   return authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
 }
@@ -2207,8 +2209,7 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
   }
 
   if (pathname === '/api/auth/me') {
-    const authHeader = String(req.headers.authorization || '');
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const token = getCallerToken(req);
     if (!token) {
       sendJson(res, 401, { user: null });
       return;
@@ -2879,8 +2880,7 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
   // Delete own account (or Founder deleting a non-founder account)
   if (pathname.startsWith('/api/profiles/') && method === 'DELETE') {
     const targetId = decodeURIComponent(pathname.slice('/api/profiles/'.length).replace(/\/+$/, ''));
-    const authHeader = String(req.headers.authorization || '');
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const token = getCallerToken(req);
     if (!token) {
       sendJson(res, 401, { error: 'Sessão inválida para excluir conta.' });
       return;

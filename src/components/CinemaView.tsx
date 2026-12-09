@@ -10,6 +10,7 @@ import {
   Home,
   Languages,
   Layers,
+  Lock,
   Package,
   Play,
   Plus,
@@ -21,7 +22,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { type AuthUser, updateUserSettings } from '@/store';
+import { canAccessCinemaTab, type AuthUser, updateUserSettings } from '@/store';
 import { fetchDirectCinemaCatalogFallback } from '@/services/cinemaClientFallback';
 import {
   sanitizeRenderText,
@@ -274,6 +275,30 @@ function StremioCatalogRow({
 }
 
 export function CinemaView({ user, onOpenWatchParty }: CinemaViewProps) {
+  if (!canAccessCinemaTab(user)) {
+    return (
+      <div className="flex min-h-[calc(100dvh-4rem)] flex-col items-center justify-center px-6 py-16 text-center">
+        <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-surface-1 text-text-2 hairline">
+          <Lock size={26} />
+        </div>
+        <div className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-surface-2 px-3 py-1 text-[11px] font-semibold text-up hairline">
+          <Film size={12} />
+          <span>Em breve</span>
+        </div>
+        <h1 className="mt-3 text-xl font-bold tracking-tight text-white">
+          Cinema SYNQ — Em breve
+        </h1>
+        <p className="mt-2 max-w-sm text-sm leading-relaxed text-text-3">
+          A aba de Cinema e Watch Party está em fase interna de ajustes para desenvolvedores e administração. Em breve será liberada para toda a comunidade.
+        </p>
+      </div>
+    );
+  }
+
+  return <CinemaWorkspace user={user} onOpenWatchParty={onOpenWatchParty} />;
+}
+
+function CinemaWorkspace({ user, onOpenWatchParty }: CinemaViewProps) {
   const [localAddons, setLocalAddons] = useState<LocalAddonEntry[]>(() => readLocalAddons());
   const [addonDisclaimerAccepted, setAddonDisclaimerAccepted] = useState<boolean>(() =>
     readLocalAddonDisclaimerAccepted()

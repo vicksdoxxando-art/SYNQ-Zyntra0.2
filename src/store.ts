@@ -43,6 +43,7 @@ import {
   cloudUpdateProfile,
   cloudUpsertNote,
   cloudUpvoteRequest,
+  isChatLocallyDeleted,
   cloudViewStory,
   makeDmChatId,
 } from '@/services/cloudSync';
@@ -190,6 +191,7 @@ export interface AuthUser {
   warningMessage?: string;
   warningAt?: number;
   lastSessionIp?: string;
+  e2eePublicKey?: string;
   settings?: UserSettings;
   security?: UserSecurity;
   createdAt: number;
@@ -263,6 +265,8 @@ export interface ChatMessage {
   senderName?: string;
   text: string;
   media?: PreparedMedia;
+  encrypted?: boolean;
+  status?: 'sending' | 'sent' | 'error';
   createdAt: number;
 }
 
@@ -1307,6 +1311,14 @@ export function canModerateCinema(user: AuthUser | null | undefined): boolean {
   return canAccessFounderDashboard(user);
 }
 
+export function canAccessCinemaTab(user: AuthUser | null | undefined): boolean {
+  if (!user || user.suspended || user.banned) return false;
+  if (isFounderUser(user) || user.role === 'owner' || user.role === 'moderator' || Boolean(user.isOfficial)) {
+    return true;
+  }
+  return canAccessFounderDashboard(user);
+}
+
 export function resolveBadgeTier(user: Pick<AuthUser, 'badgeTier' | 'verified' | 'email' | 'isOfficial' | 'isFounder' | 'id'>): VerificationTier {
   if (user.isFounder || isFounderEmail(user.email) || (user.isOfficial && isOfficialAccountId(user.id))) {
     return 'platinum';
@@ -1919,6 +1931,69 @@ export function setUserBadgeTier(
     writeJson(STORAGE_KEYS.STORIES, stories);
   }
   return next;
+}
+
+export function applyProfileBadgeDelta(
+  targetUserId: string,
+  badgeTier: VerificationTier
+): boolean {
+  if (!targetUserId) return false;
+  const accounts = getAccounts();
+  let changed = false;
+  const safeTier: VerificationTier = badgeTier === 'platinum' ? 'gold' : badgeTier;
+
+  const nextAccounts = accounts.map((a) => {
+    if (a.id !== targetUserId) return a;
+    if (isFounderUser(a) || a.isOfficial) return a;
+    const resolved = enforceRoleInvariant({
+      ...a,
+      badgeTier: safeTier,
+      verified: safeTier !== 'none',
+    });
+    if (resolved.badgeTier !== a.badgeTier || resolved.verified !== a.verified) {
+      changed = true;
+    }
+    return resolved;
+  });
+
+  if (changed) {
+    saveAccounts(nextAccounts);
+  }
+
+  const target = nextAccounts.find((a) => a.id === targetUserId);
+  if (target) {
+    const posts = getPosts().map((p) => ({
+      ...(p.authorId === target.id
+        ? {
+            ...p,
+            authorVerified: target.badgeTier !== 'none',
+            authorBadgeTier: target.badgeTier,
+          }
+        : p),
+      comments: (p.comments || []).map((c) =>
+        c.authorId === target.id
+          ? {
+              ...c,
+              authorVerified: target.badgeTier !== 'none',
+              authorBadgeTier: target.badgeTier,
+            }
+          : c
+      ),
+    }));
+    writeJson(STORAGE_KEYS.POSTS, posts);
+
+    const stories = getStories().map((s) =>
+      s.authorId === target.id
+        ? {
+            ...s,
+            authorVerified: target.badgeTier !== 'none',
+            authorBadgeTier: target.badgeTier,
+          }
+        : s
+    );
+    writeJson(STORAGE_KEYS.STORIES, stories);
+  }
+  return changed;
 }
 
 export function setUserRole(
@@ -3339,6 +3414,41 @@ export function createGroupThread(input: {
   return created;
 }
 
+export function updateChatMessageStatus(
+  chatId: string,
+  msgId: string,
+  status: 'sending' | 'sent' | 'error',
+  patch?: { encrypted?: boolean; text?: string }
+): void {
+  const current = getChats();
+  let changed = false;
+  const next = current.map((c) => {
+    if (c.id !== chatId) return c;
+    const updatedMessages = c.messages.map((m) => {
+      if (m.id !== msgId) return m;
+      const nextEncrypted = patch?.encrypted !== undefined ? patch.encrypted : m.encrypted;
+      const nextText = patch?.text !== undefined ? patch.text : m.text;
+      if (m.status === status && m.encrypted === nextEncrypted && m.text === nextText) {
+        return m;
+      }
+      changed = true;
+      return {
+        ...m,
+        status,
+        encrypted: nextEncrypted,
+        text: nextText,
+      };
+    });
+    return changed ? { ...c, messages: updatedMessages } : c;
+  });
+  if (changed) {
+    writeJson(STORAGE_KEYS.CHATS, next);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('synq:chats-updated'));
+    }
+  }
+}
+
 export function sendChatMessage(
   chatId: string,
   senderId: string,
@@ -3350,14 +3460,19 @@ export function sendChatMessage(
   const cleanText = sanitizeTextInput(text, 4000);
   if (!cleanText.trim() && !media) return getChats();
   const msgId = `msg-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+  const accounts = getAccounts();
   const chats = getChats().map((c) => {
     if (c.id !== chatId) return c;
+    const isDm = !c.isGroup && !c.isOfficial && c.id !== 'thread-official';
+    const peerAcct = isDm ? accounts.find((a) => a.id === c.peerId) : undefined;
     const msg: ChatMessage = {
       id: msgId,
       senderId,
       senderName,
       text: cleanText,
       media,
+      encrypted: Boolean(isDm && peerAcct?.e2eePublicKey && cleanText.trim()),
+      status: 'sending',
       createdAt: Date.now(),
     };
     return {
@@ -3369,6 +3484,123 @@ export function sendChatMessage(
   writeJson(STORAGE_KEYS.CHATS, chats);
   void cloudSendMessage(chatId, senderId, senderName, cleanText, media, msgId);
   return chats;
+}
+
+export function applyIncomingChatMessageDelta(input: {
+  chatId: string;
+  message: ChatMessage;
+  threadMeta?: {
+    isGroup?: boolean;
+    isOfficial?: boolean;
+    ownerId?: string;
+    participantIds?: string[];
+    title?: string;
+    senderHandle?: string;
+    senderAvatar?: string;
+  };
+  currentUserId?: string;
+  activeOpenChatId?: string | null;
+}): boolean {
+  const { chatId, message, threadMeta, currentUserId, activeOpenChatId } = input;
+  if (!chatId || !message?.id) return false;
+  if (isChatLocallyDeleted(chatId, currentUserId, message.createdAt, threadMeta?.isOfficial)) {
+    return false;
+  }
+
+  const participants = Array.isArray(threadMeta?.participantIds) ? threadMeta.participantIds : [];
+  if (
+    currentUserId &&
+    !threadMeta?.isOfficial &&
+    chatId !== 'thread-official' &&
+    participants.length > 0 &&
+    !participants.includes(currentUserId) &&
+    threadMeta?.ownerId !== currentUserId
+  ) {
+    return false;
+  }
+
+  const normalizedMessage: ChatMessage = {
+    ...message,
+    encrypted: Boolean(message.encrypted),
+    status: message.status ?? 'sent',
+  };
+
+  const accounts = getAccounts();
+  const existing = getChats();
+  const idx = existing.findIndex((c) => c.id === chatId);
+  const fromPeer = Boolean(currentUserId && normalizedMessage.senderId !== currentUserId);
+  const isCurrentlyViewing = Boolean(activeOpenChatId && activeOpenChatId === chatId);
+
+  if (idx >= 0) {
+    const target = existing[idx];
+    const existingMsg = target.messages.find((m) => m.id === normalizedMessage.id);
+    if (existingMsg) {
+      if (existingMsg.status === 'sending') {
+        const confirmed = target.messages.map((m) =>
+          m.id === normalizedMessage.id
+            ? { ...m, status: 'sent' as const, encrypted: existingMsg.encrypted || normalizedMessage.encrypted }
+            : m
+        );
+        const nextChats = existing.map((c, i) => (i === idx ? { ...c, messages: confirmed } : c));
+        writeJson(STORAGE_KEYS.CHATS, dedupeChatThreads(nextChats, currentUserId, accounts));
+        return true;
+      }
+      return false;
+    }
+    const nextMessages = [...target.messages, normalizedMessage].sort((a, b) => a.createdAt - b.createdAt);
+    const nextChats = existing.map((c, i) =>
+      i === idx
+        ? {
+            ...c,
+            unread: fromPeer && !isCurrentlyViewing ? (c.unread || 0) + 1 : c.unread,
+            messages: nextMessages,
+          }
+        : c
+    );
+    writeJson(STORAGE_KEYS.CHATS, dedupeChatThreads(nextChats, currentUserId, accounts));
+    return true;
+  }
+
+  // Create thread on the fly if recipient doesn't have it cached yet
+  if (
+    currentUserId &&
+    !threadMeta?.isOfficial &&
+    chatId !== 'thread-official' &&
+    participants.length === 0 &&
+    !chatId.includes(currentUserId)
+  ) {
+    return false;
+  }
+
+  const senderAcc = accounts.find((a) => a.id === message.senderId);
+  const otherId = participants.find((pid) => pid !== currentUserId) || message.senderId;
+  const peerAcc = !threadMeta?.isGroup ? accounts.find((a) => a.id === otherId) || senderAcc : undefined;
+  const created: ChatThread = {
+    id: chatId,
+    isGroup: Boolean(threadMeta?.isGroup),
+    isOfficial: Boolean(threadMeta?.isOfficial),
+    ownerId: threadMeta?.ownerId || message.senderId,
+    participantIds:
+      participants.length > 0
+        ? participants
+        : currentUserId && currentUserId !== message.senderId
+          ? [currentUserId, message.senderId].sort()
+          : [message.senderId],
+    peerId: threadMeta?.isGroup ? chatId : peerAcc?.id || otherId,
+    peerName: threadMeta?.isGroup
+      ? threadMeta?.title || 'Grupo Watch Party'
+      : peerAcc?.name || message.senderName || 'Usuário SYNQ',
+    peerHandle: threadMeta?.isGroup
+      ? `${Math.max(1, participants.length)} membros`
+      : peerAcc?.handle || threadMeta?.senderHandle || '@synq',
+    peerAvatar: threadMeta?.isGroup ? undefined : peerAcc?.avatar || threadMeta?.senderAvatar,
+    statusText: threadMeta?.isGroup ? 'Sala em Grupo' : 'Mensagem Direta',
+    unread: fromPeer && !isCurrentlyViewing ? 1 : 0,
+    messages: [normalizedMessage],
+  };
+
+  writeJson(STORAGE_KEYS.CHATS, dedupeChatThreads([...existing, created], currentUserId, accounts));
+  return true;
 }
 
 export function updateChatDetails(
@@ -3709,7 +3941,7 @@ export function getWatchParty(roomId: string): WatchPartyState {
     title: `Sala Cinema ${getBrandName()}`,
     playing: false,
     currentTime: 0,
-    updatedAt: Date.now(),
+    updatedAt: 0,
     messages: [],
   });
 }
@@ -3717,7 +3949,9 @@ export function getWatchParty(roomId: string): WatchPartyState {
 export function saveWatchParty(state: WatchPartyState): void {
   const key = `${STORAGE_KEYS.WATCH_PARTY}_${state.roomId}`;
   writeJson(key, state);
-  void cloudSaveWatchParty(state);
+  if (!state.videoUrl.startsWith('blob:')) {
+    void cloudSaveWatchParty(state);
+  }
 }
 
 const CRITICAL_CSAM_PATTERNS: RegExp[] = [

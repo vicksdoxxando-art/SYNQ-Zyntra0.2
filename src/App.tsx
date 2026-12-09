@@ -26,7 +26,10 @@ import {
   DEFAULT_CONNECTIONS,
   EMPTY_SPOTIFY_ACTIVITY,
   acknowledgeAccountWarning,
+  applyIncomingChatMessageDelta,
+  applyProfileBadgeDelta,
   buildNewUser,
+  canAccessCinemaTab,
   canModerateUsers,
   createChatThread,
   deleteChatMessage,
@@ -52,6 +55,7 @@ import {
   isFounderUser,
   isOfficialAccountId,
   markChatRead,
+  resolveBadgeTier,
   returnFromOfficialAccount,
   saveCryptoAssets,
   sendChatMessage,
@@ -85,8 +89,14 @@ import {
   connectCloudSocket,
   getDeviceVaultAccounts,
   onAccountDeletedByAdmin,
+  reconnectCloudRealtime,
   restoreCloudSession,
+  setSupabaseAuthToken,
+  syncChatsFromCloud,
+  syncOwnE2eePublicKey,
+  syncProfilesFromCloud,
   upsertDeviceVaultEntry,
+  type CloudDeltaEvent,
 } from '@/services/cloudSync';
 import { fetchDirectLiveCryptoMarkets } from '@/services/cryptoClientFallback';
 import {
@@ -113,6 +123,7 @@ import { ReportModal, type ReportTarget } from '@/components/ReportModal';
 import { WatchPartyModal } from '@/components/WatchPartyModal';
 import { CallOverlay, type ActiveCallSession } from '@/components/CallOverlay';
 import { Avatar } from '@/components/Avatar';
+import { VerifiedBadge } from '@/components/VerifiedBadge';
 import { sendCallSignal, subscribeCallInbox } from '@/services/callSignaling';
 import { NotificationsSheet } from '@/components/NotificationsSheet';
 import { AppLockScreen } from '@/components/AppLockScreen';
@@ -123,6 +134,7 @@ import {
   StoryComposerSheet,
   StoryViewerModal,
 } from '@/components/StoryModals';
+import { unlockCallAudioInGesture } from '@/utils/callAudio';
 import {
   installNotificationAudioUnlockListeners,
   playNotificationChime,
@@ -232,6 +244,7 @@ export default function App() {
   const watchedUserIdRef = useRef<string | null>(null);
   const seenMessageIdsRef = useRef<Set<string> | null>(null);
   const seenNotifIdsRef = useRef<Set<string> | null>(null);
+  const dismissedCallIdsRef = useRef<Map<string, number>>(new Map());
 
   // Track user-initiated tab transitions for mobile hardware Back button history
   useEffect(() => {
@@ -367,8 +380,16 @@ export default function App() {
       refreshAll();
     });
 
+    const handleChatsUpdated = () => {
+      if (active) setChats(getChats());
+    };
+    window.addEventListener('synq:chats-updated', handleChatsUpdated);
+
     const authSub = supabase?.auth.onAuthStateChange((event, session) => {
       if (!active) return;
+      if (session?.access_token) {
+        setSupabaseAuthToken(session.access_token);
+      }
       if (event === 'PASSWORD_RECOVERY') {
         setRecoveryOpen(true);
       } else if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') {
@@ -380,31 +401,74 @@ export default function App() {
               refreshToken: session.refresh_token || undefined,
             });
           }
+          void syncOwnE2eePublicKey(session.user.id);
         }
         void bootstrapFromCloud().then(() => {
           if (active) refreshAll();
         });
+      } else if (event === 'SIGNED_OUT') {
+        setSupabaseAuthToken(null);
       }
     });
 
-    const disconnect = connectCloudSocket(() => {
+    const handleRealtimeDelta = (delta: CloudDeltaEvent) => {
+      if (!active) return;
+      if (delta.type === 'chat_message_delta') {
+        const changed = applyIncomingChatMessageDelta({
+          chatId: delta.chatId,
+          message: delta.message,
+          threadMeta: delta.threadMeta,
+          currentUserId: getCurrentUserId() ?? undefined,
+          activeOpenChatId: openChatThreadRef.current,
+        });
+        if (changed) {
+          setChats(getChats());
+        }
+      } else if (delta.type === 'profile_badge_delta') {
+        const changed = applyProfileBadgeDelta(delta.userId, delta.badgeTier);
+        if (changed) {
+          setAccounts(getAccounts());
+          setUser(getCurrentUser());
+          setPosts(getPosts());
+          setStories(getStories());
+        }
+      }
+    };
+
+    const disconnect = connectCloudSocket((scope) => {
       if (syncTimer !== null) window.clearTimeout(syncTimer);
       syncTimer = window.setTimeout(() => {
         syncTimer = null;
+        if (scope === 'chats') {
+          void syncChatsFromCloud().then((changed) => {
+            if (active && changed) setChats(getChats());
+          });
+          return;
+        }
+        if (scope === 'profiles') {
+          void syncProfilesFromCloud().then((changed) => {
+            if (active && changed) refreshAll();
+          });
+          return;
+        }
         void bootstrapFromCloud()
           .then(() => hydratePostsFromMediaVault())
           .then(() => {
             if (active) refreshAll();
           });
-      }, 250);
-    });
+      }, 180);
+    }, handleRealtimeDelta);
 
     let lastFocusSyncAt = 0;
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === 'hidden') return;
+      reconnectCloudRealtime();
       const now = Date.now();
-      if (now - lastFocusSyncAt < 4000) return;
+      if (now - lastFocusSyncAt < 2500) return;
       lastFocusSyncAt = now;
+      void syncChatsFromCloud().then((changed) => {
+        if (active && changed) setChats(getChats());
+      });
       void bootstrapFromCloud()
         .then(() => hydratePostsFromMediaVault())
         .then(() => {
@@ -412,12 +476,15 @@ export default function App() {
         });
     };
     window.addEventListener('focus', handleVisibilityOrFocus);
+    window.addEventListener('online', handleVisibilityOrFocus);
     document.addEventListener('visibilitychange', handleVisibilityOrFocus);
 
     return () => {
       active = false;
       if (syncTimer !== null) window.clearTimeout(syncTimer);
+      window.removeEventListener('synq:chats-updated', handleChatsUpdated);
       window.removeEventListener('focus', handleVisibilityOrFocus);
+      window.removeEventListener('online', handleVisibilityOrFocus);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       unsubDeleted();
       authSub?.data.subscription.unsubscribe();
@@ -630,38 +697,18 @@ export default function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  // Periodic sync + immediate wake-up sync so PC <-> Mobile messages, Reels & notes converge seamlessly
+  // Unlock notification audio & guarantee local E2EE keypair is published for active account (zero polling)
   useEffect(() => {
     const cleanupAudioUnlock = installNotificationAudioUnlockListeners();
-    if (!user?.id) {
-      return () => cleanupAudioUnlock();
+    if (user?.id) {
+      void syncOwnE2eePublicKey(user.id);
     }
-    let active = true;
-    const runSync = () => {
-      if (document.visibilityState === 'hidden') return;
-      void bootstrapFromCloud()
-        .then(() => hydratePostsFromMediaVault())
-        .then(() => {
-          if (active) refreshAll();
-        });
-    };
-    const intervalMs = tab === 'chat' ? 6000 : 15000;
-    const timer = window.setInterval(runSync, intervalMs);
-    const onWake = () => {
-      if (document.visibilityState === 'visible') runSync();
-    };
-    document.addEventListener('visibilitychange', onWake);
-    window.addEventListener('focus', onWake);
     return () => {
-      active = false;
       cleanupAudioUnlock();
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', onWake);
-      window.removeEventListener('focus', onWake);
     };
-  }, [user?.id, tab]);
+  }, [user?.id]);
 
-  // Global listener for incoming WebRTC voice / video calls
+  // Global listener for incoming WebRTC voice / video calls via Supabase Realtime broadcast
   useEffect(() => {
     if (!user?.id || user.suspended || user.banned) return;
 
@@ -669,6 +716,13 @@ export default function App() {
       if (sig.fromId === user.id) return;
 
       if (sig.type === 'call:invite') {
+        const now = Date.now();
+        for (const [cid, dismissedAt] of dismissedCallIdsRef.current.entries()) {
+          if (now - dismissedAt > 25_000) dismissedCallIdsRef.current.delete(cid);
+        }
+        if (dismissedCallIdsRef.current.has(sig.callId)) {
+          return;
+        }
         const currentCallId = activeCallIdRef.current;
         if (currentCallId && currentCallId !== sig.callId) {
           void sendCallSignal(
@@ -707,6 +761,7 @@ export default function App() {
           }
         );
       } else if (sig.type === 'call:end') {
+        dismissedCallIdsRef.current.set(sig.callId, Date.now());
         setIncomingCall((prev) => (prev && prev.callId === sig.callId ? null : prev));
       }
     });
@@ -1386,14 +1441,19 @@ export default function App() {
             <button
               type="button"
               onClick={() => setTab('cinema')}
-              className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
+              className={`flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-sm font-medium transition ${
                 tab === 'cinema'
                   ? 'bg-surface-2 text-white hairline'
                   : 'text-text-2 hover:bg-surface-1 hover:text-white'
               }`}
             >
-              <Clapperboard size={19} strokeWidth={tab === 'cinema' ? 2.2 : 1.75} />
-              <span>Cinema</span>
+              <span className="flex items-center gap-3">
+                <Clapperboard size={19} strokeWidth={tab === 'cinema' ? 2.2 : 1.75} />
+                <span>Cinema</span>
+              </span>
+              {!canAccessCinemaTab(user) && (
+                <span className="text-[10px] font-medium text-text-3">Em breve</span>
+              )}
             </button>
 
             <button
@@ -1477,17 +1537,33 @@ export default function App() {
 
         <div className="border-t border-white/[0.06] pt-3">
           <div className="flex items-center gap-1.5 rounded-xl bg-surface-1 p-1.5 hairline">
-            <button
-              type="button"
+            <div
+              role="button"
+              tabIndex={0}
               onClick={() => setTab('profile')}
-              className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-1.5 py-1 text-left transition hover:bg-surface-2"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setTab('profile');
+                }
+              }}
+              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-lg px-1.5 py-1 text-left transition hover:bg-surface-2"
             >
               <Avatar name={user.name} src={user.avatar} size={34} />
               <div className="min-w-0 flex-1">
-                <div className="truncate text-xs font-semibold text-white">{user.name}</div>
+                <div className="flex items-center gap-1">
+                  <span className="truncate text-xs font-semibold text-white">{user.name}</span>
+                  <VerifiedBadge
+                    tier={resolveBadgeTier(user)}
+                    verified={user.verified}
+                    isOfficial={user.isOfficial}
+                    size={13}
+                    holderHandle={user.handle}
+                  />
+                </div>
                 <div className="truncate text-[11px] text-text-3">{user.handle}</div>
               </div>
-            </button>
+            </div>
             <button
               type="button"
               onClick={() => setAccountSwitcherOpen(true)}
@@ -1549,6 +1625,7 @@ export default function App() {
             <div className="md:mx-auto md:min-h-dvh md:max-w-md md:border-x md:border-white/[0.06]">
             <ReelsView
               user={user}
+              accounts={accounts}
               reels={reels}
               initialReelId={targetReelId}
               onToggleLike={handleToggleLike}
@@ -2039,6 +2116,11 @@ export default function App() {
                 avatar: a.avatar,
               }));
           })()}
+          onNotifyChat={
+            !watchParty.isPublicRoom && watchParty.roomId && watchParty.roomId !== 'cinema'
+              ? (msgText) => handleSendChat(watchParty.roomId, msgText)
+              : undefined
+          }
           onSentinelaTriggered={refreshAll}
           onClose={() => setWatchParty((w) => ({ ...w, open: false }))}
         />
@@ -2063,6 +2145,7 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     const pending = incomingCall;
+                    dismissedCallIdsRef.current.set(pending.callId, Date.now());
                     setIncomingCall(null);
                     void sendCallSignal(
                       { callId: pending.callId, inboxUserId: pending.fromId },
@@ -2083,6 +2166,7 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     unlockNotificationAudio();
+                    unlockCallAudioInGesture();
                     const pending = incomingCall;
                     setIncomingCall(null);
                     setActiveCall({

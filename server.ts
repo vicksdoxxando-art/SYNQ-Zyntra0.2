@@ -835,9 +835,10 @@ const supabaseTokenVerifyCache = new Map<string, { userId: string; exp: number }
 async function resolveCallerOrSupabase(req: Request): Promise<ServerAccountRecord | { id: string; isExternalSupabase: true } | null> {
   const { user } = getRequestAuth(req);
   if (user) return user;
+  const xSupabase = String(req.headers['x-supabase-token'] || '').trim();
   const authHeader = req.headers.authorization || '';
-  if (!authHeader.startsWith('Bearer ')) return null;
-  const rawToken = authHeader.slice(7).trim();
+  const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const rawToken = xSupabase || bearer;
   if (!rawToken || !SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) return null;
   const cached = supabaseTokenVerifyCache.get(rawToken);
   if (cached && cached.exp > Date.now()) {
@@ -860,6 +861,116 @@ async function resolveCallerOrSupabase(req: Request): Promise<ServerAccountRecor
   } catch {
     return null;
   }
+}
+
+async function syncAdminActionToSupabase(
+  req: Request,
+  action: string,
+  payload?: Record<string, unknown>
+): Promise<{ attempted: boolean; persisted: boolean }> {
+  if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) {
+    return { attempted: false, persisted: false };
+  }
+  const targetId = payload?.targetUserId ? String(payload.targetUserId).trim() : '';
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetId)) {
+    return { attempted: false, persisted: false };
+  }
+  const serviceKey =
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_SECRET_KEY ||
+    '';
+  const xSbToken = String(req.headers['x-supabase-token'] || '').trim();
+  const authHeader = String(req.headers.authorization || '');
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const writeToken = serviceKey || xSbToken || (bearerToken.includes('.') && bearerToken.length > 80 ? bearerToken : '');
+  const writeKey = serviceKey || SUPABASE_PUBLISHABLE_KEY;
+  if (!writeToken) {
+    return { attempted: false, persisted: false };
+  }
+
+  const headers = {
+    apikey: writeKey,
+    Authorization: `Bearer ${writeToken}`,
+    'Content-Type': 'application/json',
+    Prefer: 'return=representation',
+  };
+
+  try {
+    if (action === 'set_badge') {
+      const rawTier = String(payload?.tier || 'none');
+      const safeTier =
+        rawTier === 'blue' || rawTier === 'monochrome' || rawTier === 'gold'
+          ? rawTier
+          : rawTier === 'platinum'
+            ? 'gold'
+            : 'none';
+      const rpcRes = await fetch(`${SUPABASE_URL}/rest/v1/rpc/admin_set_badge_tier`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ target_user_id: targetId, new_tier: safeTier }),
+      }).catch(() => null);
+      if (rpcRes?.ok) {
+        return { attempted: true, persisted: true };
+      }
+      const patchRes = await fetch(
+        `${SUPABASE_URL}/rest/v1/profiles?id=eq.${encodeURIComponent(targetId)}&is_founder=eq.false`,
+        {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify({ badge_tier: safeTier, is_verified: safeTier !== 'none' }),
+        }
+      ).catch(() => null);
+      if (patchRes?.ok) {
+        const rows = (await patchRes.json().catch(() => [])) as unknown[];
+        return { attempted: true, persisted: Array.isArray(rows) ? rows.length > 0 : true };
+      }
+      return { attempted: true, persisted: false };
+    }
+
+    if (action === 'set_role') {
+      const nextRole = payload?.role === 'moderator' ? 'moderator' : 'user';
+      const rpcRes = await fetch(`${SUPABASE_URL}/rest/v1/rpc/admin_set_user_role`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ target_user_id: targetId, new_role: nextRole }),
+      }).catch(() => null);
+      if (rpcRes?.ok) return { attempted: true, persisted: true };
+      const patchRes = await fetch(
+        `${SUPABASE_URL}/rest/v1/profiles?id=eq.${encodeURIComponent(targetId)}&is_founder=eq.false`,
+        {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify({ role: nextRole }),
+        }
+      ).catch(() => null);
+      return { attempted: true, persisted: Boolean(patchRes?.ok) };
+    }
+
+    if (action === 'suspend_user' || action === 'ban_user' || action === 'warn_user' || action === 'delete_user') {
+      const modType =
+        action === 'ban_user'
+          ? 'ban'
+          : action === 'warn_user'
+            ? 'warn'
+            : action === 'delete_user'
+              ? 'delete'
+              : payload?.suspended
+                ? 'suspend'
+                : 'unsuspend';
+      const modReason = String(payload?.reason || '');
+      const rpcRes = await fetch(`${SUPABASE_URL}/rest/v1/rpc/admin_moderate_user`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ target_user_id: targetId, action_type: modType, reason: modReason }),
+      }).catch(() => null);
+      if (rpcRes?.ok) return { attempted: true, persisted: true };
+      return { attempted: true, persisted: false };
+    }
+  } catch {
+    return { attempted: true, persisted: false };
+  }
+
+  return { attempted: false, persisted: false };
 }
 
 const wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
@@ -2407,6 +2518,20 @@ async function startServer() {
       return { ...c, unread: 0, messages: [...msgs, msg] };
     });
     persistDb();
+    broadcastWs({
+      type: 'chat_message_delta',
+      chatId,
+      message: msg,
+      threadMeta: {
+        isGroup: Boolean(targetChat.isGroup),
+        isOfficial: Boolean(targetChat.isOfficial || chatId === 'thread-official'),
+        ownerId: targetChat.ownerId,
+        participantIds: Array.isArray(targetChat.participantIds) ? targetChat.participantIds : [],
+        title: targetChat.isGroup ? targetChat.peerName : undefined,
+        senderHandle: authUser.handle,
+        senderAvatar: authUser.avatar,
+      },
+    });
     broadcastWs({ type: 'sync_state', scope: 'chats', chatId });
     res.json({ chats: filterChatsForCaller(db.chats, authUser.id), message: msg });
   });
@@ -2878,8 +3003,14 @@ async function startServer() {
         );
       }
       persistDb();
+      const supaSync = await syncAdminActionToSupabase(req, action, payload);
+      broadcastWs({ type: 'profile_badge_delta', userId: targetId, badgeTier: safeTier });
       broadcastWs({ type: 'sync_state', scope: 'profiles' });
-      res.json({ accounts: db.accounts.map((a) => sanitizeAccountForClient(a)), persistedCloud: true });
+      res.json({
+        accounts: db.accounts.map((a) => sanitizeAccountForClient(a)),
+        supabasePersisted: supaSync.persisted,
+        persistedCloud: supaSync.attempted ? supaSync.persisted : true,
+      });
       return;
     }
 
@@ -2892,8 +3023,13 @@ async function startServer() {
         return enforceAccountInvariant({ ...a, role });
       });
       persistDb();
+      const supaSync = await syncAdminActionToSupabase(req, action, payload);
       broadcastWs({ type: 'sync_state', scope: 'profiles' });
-      res.json({ accounts: db.accounts.map((a) => sanitizeAccountForClient(a)), persistedCloud: true });
+      res.json({
+        accounts: db.accounts.map((a) => sanitizeAccountForClient(a)),
+        supabasePersisted: supaSync.persisted,
+        persistedCloud: supaSync.attempted ? supaSync.persisted : true,
+      });
       return;
     }
 
@@ -2917,8 +3053,13 @@ async function startServer() {
           : a
       );
       persistDb();
+      const supaSync = await syncAdminActionToSupabase(req, action, payload);
       broadcastWs({ type: 'sync_state', scope: 'profiles' });
-      res.json({ accounts: db.accounts.map((a) => sanitizeAccountForClient(a)), persistedCloud: true });
+      res.json({
+        accounts: db.accounts.map((a) => sanitizeAccountForClient(a)),
+        supabasePersisted: supaSync.persisted,
+        persistedCloud: supaSync.attempted ? supaSync.persisted : true,
+      });
       return;
     }
 
@@ -2941,8 +3082,13 @@ async function startServer() {
           : a
       );
       persistDb();
+      const supaSync = await syncAdminActionToSupabase(req, action, payload);
       broadcastWs({ type: 'sync_state', scope: 'profiles' });
-      res.json({ accounts: db.accounts.map((a) => sanitizeAccountForClient(a)), persistedCloud: true });
+      res.json({
+        accounts: db.accounts.map((a) => sanitizeAccountForClient(a)),
+        supabasePersisted: supaSync.persisted,
+        persistedCloud: supaSync.attempted ? supaSync.persisted : true,
+      });
       return;
     }
 
@@ -2964,8 +3110,13 @@ async function startServer() {
           : a
       );
       persistDb();
+      const supaSync = await syncAdminActionToSupabase(req, action, payload);
       broadcastWs({ type: 'sync_state', scope: 'profiles' });
-      res.json({ accounts: db.accounts.map((a) => sanitizeAccountForClient(a)), persistedCloud: true });
+      res.json({
+        accounts: db.accounts.map((a) => sanitizeAccountForClient(a)),
+        supabasePersisted: supaSync.persisted,
+        persistedCloud: supaSync.attempted ? supaSync.persisted : true,
+      });
       return;
     }
 
@@ -3002,8 +3153,13 @@ async function startServer() {
             : [],
         }));
       persistDb();
+      const supaSync = await syncAdminActionToSupabase(req, action, payload);
       broadcastWs({ type: 'sync_state', scope: 'all' });
-      res.json({ accounts: db.accounts.map((a) => sanitizeAccountForClient(a)), persistedCloud: true });
+      res.json({
+        accounts: db.accounts.map((a) => sanitizeAccountForClient(a)),
+        supabasePersisted: supaSync.persisted,
+        persistedCloud: supaSync.attempted ? supaSync.persisted : true,
+      });
       return;
     }
 
@@ -3259,13 +3415,24 @@ export class ErrorOverlay {}
       server: {
         middlewareMode: true,
         hmr: hmrEnabled ? { server } : false,
+        ws: hmrEnabled ? undefined : false,
       },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   }
 
+  wss.on('error', () => {
+    // prevent unhandled WebSocketServer errors from crashing dev server
+  });
+  viteHmrNoopWss.on('error', () => {
+    // ignore noop HMR socket errors
+  });
+
   server.on('upgrade', (req, socket, head) => {
+    socket.on('error', () => {
+      // ignore client upgrade socket resets
+    });
     const pathname = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`).pathname;
     const wsProtocol = String(req.headers['sec-websocket-protocol'] || '');
     if (pathname === '/ws') {
@@ -3274,6 +3441,9 @@ export class ErrorOverlay {}
       });
     } else if (!isProd && !hmrEnabled && wsProtocol.includes('vite-hmr')) {
       viteHmrNoopWss.handleUpgrade(req, socket, head, (ws) => {
+        ws.on('error', () => {
+          // ignore client reset
+        });
         try {
           ws.send(JSON.stringify({ type: 'connected' }));
         } catch {
@@ -3296,7 +3466,14 @@ export class ErrorOverlay {}
   });
 
   wss.on('connection', (ws) => {
-    ws.send(JSON.stringify({ type: 'connected', ts: Date.now() }));
+    ws.on('error', () => {
+      // prevent ECONNRESET from killing Node dev process
+    });
+    try {
+      ws.send(JSON.stringify({ type: 'connected', ts: Date.now() }));
+    } catch {
+      // ignore
+    }
     ws.on('message', (raw) => {
       try {
         const parsed = stripUnsafeObjectKeys(
@@ -3325,9 +3502,15 @@ export class ErrorOverlay {}
     });
   });
 
+  server.on('error', (err) => {
+    console.error('SYNQ HTTP server error:', err);
+  });
+
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`SYNQ server running on http://0.0.0.0:${PORT}`);
   });
 }
 
-void startServer();
+void startServer().catch((err) => {
+  console.error('SYNQ failed to start:', err);
+});
