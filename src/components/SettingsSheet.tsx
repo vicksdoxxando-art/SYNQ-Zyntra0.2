@@ -15,6 +15,7 @@ import {
   Lock,
   LogOut,
   MonitorSmartphone,
+  Moon,
   Music,
   Pencil,
   Phone,
@@ -24,12 +25,14 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sliders,
+  Sun,
   Trash2,
   UserCheck,
   Volume2,
   X,
 } from 'lucide-react';
 import {
+  applyDocumentTheme,
   canAccessFounderDashboard,
   canModerateUsers,
   clearLoginActivity,
@@ -41,6 +44,7 @@ import {
   getChats,
   getOriginalCallerAccount,
   getReturnOwnerId,
+  getStoredThemeMode,
   isFounderUser,
   OFFICIAL_AVATAR,
   setUserPasscode,
@@ -63,7 +67,7 @@ import { Avatar } from '@/components/Avatar';
 import { VerifiedBadge } from '@/components/VerifiedBadge';
 import { PWAInstallButton } from '@/components/PWAInstallButton';
 import { AnimatedIcon } from '@/components/AnimatedIcon';
-import { buildSafeUserExport, evaluateSecurityScore } from '@/utils/security';
+import { buildSafeUserExport, evaluateSecurityScore, isWeakPin } from '@/utils/security';
 import { timeAgo } from '@/utils/format';
 import {
   getDeviceNotificationPermission,
@@ -114,7 +118,7 @@ function ToggleRow({
   return (
     <div className="flex items-center justify-between gap-3 py-2.5">
       <div className="min-w-0 flex-1">
-        <div className="text-xs font-medium text-white">{label}</div>
+        <div className="text-xs font-medium text-text">{label}</div>
         {description && <div className="text-[11px] leading-snug text-text-3">{description}</div>}
       </div>
       <button
@@ -127,7 +131,7 @@ function ToggleRow({
         }`}
       >
         <span
-          className={`absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-white transition-transform ${
+          className={`absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${
             checked ? 'translate-x-5' : 'translate-x-0'
           }`}
         />
@@ -150,7 +154,7 @@ function AudienceSelector({
   return (
     <div className="space-y-2 py-2.5">
       <div>
-        <div className="text-xs font-medium text-white">{label}</div>
+        <div className="text-xs font-medium text-text">{label}</div>
         {description && <div className="text-[11px] leading-snug text-text-3">{description}</div>}
       </div>
       <div className="grid grid-cols-3 gap-1.5">
@@ -165,10 +169,10 @@ function AudienceSelector({
             key={opt.id}
             type="button"
             onClick={() => onChange(opt.id)}
-            className={`rounded-xl py-1.5 text-[11px] font-semibold transition ${
+            className={`rounded-full py-1.5 text-[11px] font-semibold transition ${
               value === opt.id
-                ? 'bg-white text-[#132133]'
-                : 'liquid-glass-btn text-[#526B7E] hover:text-white'
+                ? 'liquid-glass-light shadow-sm'
+                : 'liquid-glass-pill text-text-3 hover:text-text'
             }`}
           >
             {opt.label}
@@ -267,6 +271,7 @@ export function SettingsSheet({
   const [deleteBusy, setDeleteBusy] = useState(false);
 
   const settings: UserSettings = { ...DEFAULT_USER_SETTINGS, ...(user.settings ?? {}) };
+  const activeTheme = settings.themeMode ?? getStoredThemeMode();
   const hasPinHash = Boolean(user.security?.pinHash);
   const hasPinActive = Boolean(
     hasPinHash && (settings.appLockEnabled || settings.protectChatCryptoWithPin)
@@ -383,6 +388,10 @@ export function SettingsSheet({
       setPinError('Digite um PIN numérico exato de 4 dígitos.');
       return;
     }
+    if (isWeakPin(pinDraft.trim())) {
+      setPinError('Escolha um PIN mais forte (evite sequências como 1234 ou dígitos repetidos).');
+      return;
+    }
     const enableAppLock =
       defaultScope === 'app_lock'
         ? true
@@ -402,7 +411,7 @@ export function SettingsSheet({
     });
     setPinDraft('');
     setCurrentPinDraft('');
-    setPinMsg('PIN de 4 dígitos salvo com hash SHA-256 (Web Crypto).');
+    setPinMsg('PIN de 4 dígitos protegido com PBKDF2-HMAC-SHA256.');
     onSettingsUpdated();
   };
 
@@ -546,46 +555,52 @@ export function SettingsSheet({
     >
       <div className="space-y-4 p-4 pb-10">
         {/* Main Mode Switcher: Geral | Privacidade & Defesa | Avançados */}
-        <div className="grid grid-cols-3 gap-1 rounded-xl bg-surface-2 p-1 hairline">
+        <div className="liquid-glass grid grid-cols-3 gap-1 rounded-full p-1">
           <button
             type="button"
             onClick={() => setTab('basic')}
-            className={`flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[11px] font-semibold transition ${
-              tab === 'basic' ? 'bg-white text-[#132133]' : 'text-[#526B7E] hover:text-white'
+            className={`flex items-center justify-center gap-1 rounded-full px-2 py-2 text-[11px] font-semibold transition ${
+              tab === 'basic'
+                ? 'liquid-glass-light shadow-sm'
+                : 'text-text-3 hover:text-text'
             }`}
           >
             <AnimatedIcon
               icon={Sliders}
               size={13}
-              className={tab === 'basic' ? 'text-[#132133]' : 'text-[#526B7E]'}
+              className={tab === 'basic' ? 'text-current' : 'text-text-3'}
             />
             Geral
           </button>
           <button
             type="button"
             onClick={() => setTab('defense')}
-            className={`flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[11px] font-semibold transition ${
-              tab === 'defense' ? 'bg-white text-[#132133]' : 'text-[#526B7E] hover:text-white'
+            className={`flex items-center justify-center gap-1 rounded-full px-2 py-2 text-[11px] font-semibold transition ${
+              tab === 'defense'
+                ? 'liquid-glass-light shadow-sm'
+                : 'text-text-3 hover:text-text'
             }`}
           >
             <AnimatedIcon
               icon={Shield}
               size={13}
-              className={tab === 'defense' ? 'text-[#2C647E]' : 'text-[#526B7E]'}
+              className={tab === 'defense' ? 'text-current' : 'text-text-3'}
             />
             Defesa
           </button>
           <button
             type="button"
             onClick={() => setTab('advanced')}
-            className={`flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[11px] font-semibold transition ${
-              tab === 'advanced' ? 'bg-white text-[#132133]' : 'text-[#526B7E] hover:text-white'
+            className={`flex items-center justify-center gap-1 rounded-full px-2 py-2 text-[11px] font-semibold transition ${
+              tab === 'advanced'
+                ? 'liquid-glass-light shadow-sm'
+                : 'text-text-3 hover:text-text'
             }`}
           >
             <AnimatedIcon
               icon={ShieldCheck}
               size={13}
-              className={tab === 'advanced' ? 'text-[#132133]' : 'text-[#526B7E]'}
+              className={tab === 'advanced' ? 'text-current' : 'text-text-3'}
             />
             Conta ({securityEval.score}%)
           </button>
@@ -600,14 +615,14 @@ export function SettingsSheet({
               className="liquid-glass-accent flex w-full items-center justify-between gap-3 rounded-2xl px-4 py-3.5 text-left transition active:scale-[0.99]"
             >
               <div className="flex min-w-0 items-center gap-3">
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/15 text-[#FFFFFF]">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/18 text-[#FFFFFF]">
                   <AnimatedIcon icon={ShieldCheck} size={18} className="text-[#FFFFFF]" />
                 </span>
                 <div className="min-w-0">
                   <div className="truncate text-xs font-bold text-[#FFFFFF]">
                     Privacidade, Segurança e Defesa
                   </div>
-                  <div className="truncate text-[11px] text-white/80">
+                  <div className="truncate text-[11px] text-white/85">
                     PIN Chat/Cripto · Status · Sessões · Anti-Phishing · Bloqueios
                   </div>
                 </div>
@@ -617,8 +632,57 @@ export function SettingsSheet({
               </span>
             </button>
 
+            {/* Aparência & Tema do App (Modo Claro padrão / Modo Escuro opcional) */}
+            <div className="space-y-2.5 rounded-2xl bg-surface-2 p-4 hairline">
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-1.5 text-xs font-semibold text-text">
+                  <AnimatedIcon
+                    icon={activeTheme === 'dark' ? Moon : Sun}
+                    size={14}
+                    className="text-accent"
+                  />
+                  Aparência · Tema do App
+                </span>
+                <span className="text-[10px] font-semibold text-accent">
+                  {activeTheme === 'dark' ? 'Modo Escuro' : 'Claro (Gelo)'}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    patchSetting('themeMode', 'light');
+                    applyDocumentTheme('light');
+                  }}
+                  className={`flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-semibold transition ${
+                    activeTheme === 'light'
+                      ? 'liquid-glass-light'
+                      : 'liquid-glass-btn text-text-3 hover:text-text'
+                  }`}
+                >
+                  <Sun size={14} strokeWidth={1.5} />
+                  Claro (Padrão)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    patchSetting('themeMode', 'dark');
+                    applyDocumentTheme('dark');
+                  }}
+                  className={`flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-semibold transition ${
+                    activeTheme === 'dark'
+                      ? 'liquid-glass-light'
+                      : 'liquid-glass-btn text-text-3 hover:text-text'
+                  }`}
+                >
+                  <Moon size={14} strokeWidth={1.5} />
+                  Modo Escuro
+                </button>
+              </div>
+            </div>
+
             {/* Quick Account Actions */}
-            <div className="divide-y divide-white/[0.06] overflow-hidden rounded-2xl bg-surface-2 hairline">
+            <div className="divide-y divide-hairline overflow-hidden rounded-2xl bg-surface-2 hairline">
               {canModerate && (
                 <button
                   type="button"
@@ -626,7 +690,7 @@ export function SettingsSheet({
                     onClose();
                     onOpenOwnerPanel();
                   }}
-                  className="flex w-full items-center justify-between px-4 py-3.5 text-left text-sm font-semibold text-white hover:bg-white/5"
+                  className="flex w-full items-center justify-between px-4 py-3.5 text-left text-sm font-semibold text-text hover:bg-surface-3/45"
                 >
                   <span className="flex items-center gap-2.5">
                     <AnimatedIcon icon={Shield} size={16} className="text-up" />
@@ -643,7 +707,7 @@ export function SettingsSheet({
                     onClose();
                     onReturnPersonalOwner?.();
                   }}
-                  className="flex w-full items-center justify-between px-4 py-3.5 text-left text-sm font-semibold text-up hover:bg-white/5"
+                  className="flex w-full items-center justify-between px-4 py-3.5 text-left text-sm font-semibold text-up hover:bg-surface-3/45"
                 >
                   <span className="flex items-center gap-2.5">
                     <AnimatedIcon icon={ArrowLeftRight} size={16} />
@@ -659,10 +723,10 @@ export function SettingsSheet({
                     onClose();
                     onOpenAccountSwitcher();
                   }}
-                  className="flex w-full items-center justify-between px-4 py-3.5 text-left text-sm font-medium text-white hover:bg-white/5"
+                  className="flex w-full items-center justify-between px-4 py-3.5 text-left text-sm font-medium text-text hover:bg-surface-3/45"
                 >
                   <span className="flex items-center gap-2.5">
-                    <AnimatedIcon icon={ArrowLeftRight} size={16} className="text-up" />
+                    <AnimatedIcon icon={ArrowLeftRight} size={16} className="text-accent" />
                     Trocar de Perfil / Contas
                   </span>
                   <span className="text-xs text-text-3">{user.handle}</span>
@@ -675,9 +739,9 @@ export function SettingsSheet({
                   onClose();
                   onEditProfile();
                 }}
-                className="flex w-full items-center gap-2.5 px-4 py-3.5 text-left text-sm font-medium text-white hover:bg-white/5"
+                className="flex w-full items-center gap-2.5 px-4 py-3.5 text-left text-sm font-medium text-text hover:bg-surface-3/45"
               >
-                <AnimatedIcon icon={Pencil} size={16} className="text-[#526B7E]" />
+                <AnimatedIcon icon={Pencil} size={16} className="text-text-3" />
                 Editar Perfil
               </button>
 
@@ -687,10 +751,10 @@ export function SettingsSheet({
                   onClose();
                   onOpenConnections();
                 }}
-                className="flex w-full items-center justify-between px-4 py-3.5 text-left text-sm font-medium text-white hover:bg-white/5"
+                className="flex w-full items-center justify-between px-4 py-3.5 text-left text-sm font-medium text-text hover:bg-surface-3/45"
               >
                 <span className="flex items-center gap-2.5">
-                  <AnimatedIcon icon={Link2} size={16} className="text-up" />
+                  <AnimatedIcon icon={Link2} size={16} className="text-accent" />
                   Conexões (Spotify, Games)
                 </span>
                 <span className="text-xs text-text-3">{connectedCount} conectadas</span>
@@ -702,10 +766,10 @@ export function SettingsSheet({
                   onClose();
                   onOpenQrShare();
                 }}
-                className="flex w-full items-center justify-between px-4 py-3.5 text-left text-sm font-medium text-white hover:bg-white/5"
+                className="flex w-full items-center justify-between px-4 py-3.5 text-left text-sm font-medium text-text hover:bg-surface-3/45"
               >
                 <span className="flex items-center gap-2.5">
-                  <AnimatedIcon icon={QrCode} size={16} className="text-[#526B7E]" />
+                  <AnimatedIcon icon={QrCode} size={16} className="text-text-3" />
                   Compartilhar Perfil &amp; QR Code
                 </span>
                 <span className="text-xs text-text-3">{user.handle}</span>
@@ -718,8 +782,8 @@ export function SettingsSheet({
             {accessibleOfficials.length > 0 && (
               <div className="space-y-2.5 rounded-2xl bg-surface-2 p-4 hairline">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-white">Contas Oficiais SYNQ</span>
-                  <span className="text-[10px] text-up">
+                  <span className="text-xs font-semibold text-text">Contas Oficiais SYNQ</span>
+                  <span className="text-[10px] text-accent">
                     {isFounder ? 'Acesso Total (Fundador)' : 'Permissão Concedida'}
                   </span>
                 </div>
@@ -729,13 +793,13 @@ export function SettingsSheet({
                     return (
                       <div
                         key={off.id}
-                        className="flex items-center justify-between gap-2.5 rounded-xl bg-[#0B0B0D] px-3 py-2.5 hairline"
+                        className="flex items-center justify-between gap-2.5 rounded-xl bg-surface-1 px-3 py-2.5 hairline"
                       >
                         <div className="flex min-w-0 items-center gap-2.5">
                           <Avatar name={off.name} src={off.avatar || OFFICIAL_AVATAR} size={34} ring />
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5">
-                              <span className="truncate text-xs font-bold text-white">{off.name}</span>
+                              <span className="truncate text-xs font-bold text-text">{off.name}</span>
                               <VerifiedBadge
                                 tier="platinum"
                                 isOfficial
@@ -761,7 +825,7 @@ export function SettingsSheet({
                             }
                           }}
                           className={`rounded-full px-3 py-1 text-[11px] font-semibold whitespace-nowrap shrink-0 ${
-                            active ? 'bg-up/15 text-up' : 'bg-white text-black'
+                            active ? 'bg-up/15 text-up' : 'bg-cta text-cta-text'
                           }`}
                         >
                           {active ? 'Voltar' : 'Entrar'}
@@ -785,11 +849,11 @@ export function SettingsSheet({
 
             {/* Basic Preferences: Notifications */}
             <div className="rounded-2xl bg-surface-2 px-4 py-3 hairline">
-              <div className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-white">
-                <AnimatedIcon icon={Bell} variant="ring" size={13} className="text-up" />
+              <div className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-text">
+                <AnimatedIcon icon={Bell} variant="ring" size={13} className="text-accent" />
                 Notificações
               </div>
-              <div className="divide-y divide-white/[0.06]">
+              <div className="divide-y divide-hairline">
                 <ToggleRow
                   label="Alertas no aplicativo"
                   description="Seguidores, comentários, mensagens e ligações"
@@ -804,7 +868,7 @@ export function SettingsSheet({
                 {isDeviceNotificationSupported() && (
                   <div className="flex items-center justify-between gap-3 py-2.5">
                     <div className="min-w-0 flex-1">
-                      <div className="text-xs font-medium text-white">Notificações no dispositivo</div>
+                      <div className="text-xs font-medium text-text">Notificações no dispositivo</div>
                       <div className="text-[11px] leading-snug text-text-3">
                         {devicePerm === 'granted'
                           ? 'Ativadas para mensagens e ligações neste aparelho'
@@ -824,7 +888,7 @@ export function SettingsSheet({
                             tag: 'synq-test',
                           });
                         }}
-                        className="shrink-0 rounded-full bg-surface-3 px-3 py-1 text-[11px] font-semibold text-white hover:bg-white/15"
+                        className="liquid-glass-btn shrink-0 rounded-full px-3 py-1 text-[11px] font-semibold"
                       >
                         Testar alerta
                       </button>
@@ -838,7 +902,7 @@ export function SettingsSheet({
                             playNotificationChime();
                           }
                         }}
-                        className="shrink-0 rounded-full bg-white px-3 py-1 text-[11px] font-semibold text-black"
+                        className="shrink-0 rounded-full bg-cta px-3 py-1 text-[11px] font-semibold text-cta-text"
                       >
                         Ativar
                       </button>
@@ -863,11 +927,11 @@ export function SettingsSheet({
 
             {/* Basic Preferences: Media & Playback */}
             <div className="rounded-2xl bg-surface-2 px-4 py-3 hairline">
-              <div className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-white">
-                <AnimatedIcon icon={Volume2} size={13} className="text-up" />
+              <div className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-text">
+                <AnimatedIcon icon={Volume2} size={13} className="text-accent" />
                 Mídia &amp; Reprodução
               </div>
-              <div className="divide-y divide-white/[0.06]">
+              <div className="divide-y divide-hairline">
                 <ToggleRow
                   label="Autoplay em Takes"
                   description="Reproduzir vídeos automaticamente ao rolar"
@@ -892,7 +956,7 @@ export function SettingsSheet({
                   onChange={(v) => patchSetting('dataSaverMode', v)}
                 />
                 <ToggleRow
-                  label="Reduzir animações (Modo OLED)"
+                  label="Reduzir animações (Modo Econômico)"
                   checked={settings.reducedMotion}
                   onChange={(v) => patchSetting('reducedMotion', v)}
                 />
@@ -900,7 +964,7 @@ export function SettingsSheet({
             </div>
 
             {/* Support & Session */}
-            <div className="divide-y divide-white/[0.06] overflow-hidden rounded-2xl bg-surface-2 hairline">
+            <div className="divide-y divide-hairline overflow-hidden rounded-2xl bg-surface-2 hairline">
               {onOpenLegal && (
                 <button
                   type="button"
@@ -908,10 +972,10 @@ export function SettingsSheet({
                     onClose();
                     onOpenLegal();
                   }}
-                  className="flex w-full items-center justify-between gap-2.5 px-4 py-3.5 text-left text-sm font-medium text-white hover:bg-white/5"
+                  className="flex w-full items-center justify-between gap-2.5 px-4 py-3.5 text-left text-sm font-medium text-text hover:bg-surface-3/45"
                 >
                   <span className="flex items-center gap-2.5">
-                    <AnimatedIcon icon={ShieldCheck} size={16} className="text-up" />
+                    <AnimatedIcon icon={ShieldCheck} size={16} className="text-accent" />
                     Privacidade, Termos &amp; Cookies
                   </span>
                   <span className="text-[10px] font-semibold text-text-3">GESTOR OF · M2 DIGITAN</span>
@@ -930,9 +994,9 @@ export function SettingsSheet({
                     contentPreview: user.bio || user.name,
                   });
                 }}
-                className="flex w-full items-center gap-2.5 px-4 py-3.5 text-left text-sm font-medium text-white hover:bg-white/5"
+                className="flex w-full items-center gap-2.5 px-4 py-3.5 text-left text-sm font-medium text-text hover:bg-surface-3/45"
               >
-                <AnimatedIcon icon={Flag} size={16} className="text-[#526B7E]" />
+                <AnimatedIcon icon={Flag} size={16} className="text-text-3" />
                 Denunciar Problema
               </button>
 
@@ -942,7 +1006,7 @@ export function SettingsSheet({
                   onClose();
                   onLogout();
                 }}
-                className="flex w-full items-center gap-2.5 px-4 py-3.5 text-left text-sm font-medium text-down hover:bg-white/5"
+                className="flex w-full items-center gap-2.5 px-4 py-3.5 text-left text-sm font-medium text-down hover:bg-surface-3/45"
               >
                 <AnimatedIcon icon={LogOut} size={16} />
                 Sair da Conta
@@ -954,14 +1018,14 @@ export function SettingsSheet({
             {/* 1. PRIVACIDADE GRANULAR (Telegram / VK) */}
             <div className="space-y-1 rounded-2xl bg-surface-2 px-4 py-3.5 hairline">
               <div className="mb-1 flex items-center justify-between">
-                <span className="flex items-center gap-1.5 text-xs font-bold text-white">
-                  <AnimatedIcon icon={UserCheck} size={14} className="text-[#2C647E]" />
+                <span className="flex items-center gap-1.5 text-xs font-bold text-text">
+                  <AnimatedIcon icon={UserCheck} size={14} className="text-accent" />
                   Privacidade Granular
                 </span>
-                <span className="text-[10px] font-medium text-[#526B7E]">Telegram · VK</span>
+                <span className="text-[10px] font-medium text-text-3">Telegram · VK</span>
               </div>
 
-              <div className="divide-y divide-white/[0.06]">
+              <div className="divide-y divide-hairline">
                 <AudienceSelector
                   label="Quem vê meu status online / visto por último"
                   description="Controla exibição ao vivo no Chat e perfil"
@@ -1001,8 +1065,8 @@ export function SettingsSheet({
             {/* 2. SEGURANÇA DA CONTA (Signal / Proton) */}
             <div className="space-y-3 rounded-2xl bg-surface-2 p-4 hairline">
               <div className="flex items-center justify-between">
-                <span className="flex items-center gap-1.5 text-xs font-bold text-white">
-                  <AnimatedIcon icon={Lock} size={14} className="text-[#2C647E]" />
+                <span className="flex items-center gap-1.5 text-xs font-bold text-text">
+                  <AnimatedIcon icon={Lock} size={14} className="text-accent" />
                   Segurança da Conta &amp; PIN
                 </span>
                 <span className={`text-[11px] font-semibold ${hasPinActive ? 'text-up' : 'text-text-3'}`}>
@@ -1019,7 +1083,7 @@ export function SettingsSheet({
                     value={currentPinDraft}
                     onChange={(e) => setCurrentPinDraft(e.target.value)}
                     placeholder="PIN atual (para alterar ou desativar)"
-                    className="w-full rounded-xl bg-surface-3 px-3 py-2 text-xs text-white outline-none placeholder:text-text-3"
+                    className="w-full rounded-xl bg-surface-1 px-3 py-2 text-xs text-text outline-none hairline placeholder:text-text-3"
                   />
                 )}
                 <div className="flex gap-2">
@@ -1030,7 +1094,7 @@ export function SettingsSheet({
                     value={pinDraft}
                     onChange={(e) => setPinDraft(e.target.value.replace(/\D/g, '').slice(0, 4))}
                     placeholder={hasPinHash ? 'Novo PIN (4 dígitos)' : 'Criar PIN de 4 dígitos'}
-                    className="flex-1 rounded-xl bg-surface-3 px-3 py-2 text-xs tracking-widest text-white outline-none placeholder:tracking-normal placeholder:text-text-3"
+                    className="flex-1 rounded-xl bg-surface-1 px-3 py-2 text-xs tracking-widest text-text outline-none hairline placeholder:tracking-normal placeholder:text-text-3"
                   />
                   <button
                     type="submit"
@@ -1042,7 +1106,7 @@ export function SettingsSheet({
               </form>
 
               {hasPinHash && (
-                <div className="divide-y divide-white/[0.06] pt-1">
+                <div className="divide-y divide-hairline pt-1">
                   <ToggleRow
                     label="Proteger abas Chat e Cripto com PIN"
                     description="Exige o PIN de 4 dígitos ao abrir mensagens ou carteira cripto"
@@ -1066,7 +1130,7 @@ export function SettingsSheet({
                       onClose();
                       onLockNow();
                     }}
-                    className="liquid-glass-btn flex-1 rounded-xl py-2 text-xs font-semibold text-[#FFFFFF]"
+                    className="liquid-glass-btn flex-1 rounded-xl py-2 text-xs font-semibold"
                   >
                     Bloquear App Agora
                   </button>
@@ -1084,10 +1148,10 @@ export function SettingsSheet({
               {pinMsg && <p className="text-[11px] text-up">{pinMsg}</p>}
 
               {/* Gerenciador de Sessões */}
-              <div className="space-y-2.5 border-t border-white/[0.06] pt-3">
+              <div className="space-y-2.5 border-t border-hairline pt-3">
                 <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-1.5 text-xs font-semibold text-white">
-                    <AnimatedIcon icon={MonitorSmartphone} size={14} className="text-[#2C647E]" />
+                  <span className="flex items-center gap-1.5 text-xs font-semibold text-text">
+                    <AnimatedIcon icon={MonitorSmartphone} size={14} className="text-accent" />
                     Gerenciador de Sessões
                   </span>
                   <span className="rounded-full bg-up/15 px-2 py-0.5 text-[10px] font-semibold text-up">
@@ -1095,12 +1159,12 @@ export function SettingsSheet({
                   </span>
                 </div>
 
-                <div className="rounded-xl bg-[#0B0B0D] p-3 text-[11px] hairline">
+                <div className="rounded-xl bg-surface-1 p-3 text-[11px] hairline">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="truncate font-semibold text-white">
+                    <span className="truncate font-semibold text-text">
                       {summarizeDeviceLabel()}
                     </span>
-                    <span className="shrink-0 text-[10px] text-up">
+                    <span className="shrink-0 text-[10px] font-semibold text-up">
                       {sessionInfo?.provider || 'AUTENTICADO'}
                     </span>
                   </div>
@@ -1118,13 +1182,13 @@ export function SettingsSheet({
                   type="button"
                   disabled={revokingOthers}
                   onClick={() => void handleRevokeOtherSessions()}
-                  className="liquid-glass-btn flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold text-[#FFFFFF] disabled:opacity-50"
+                  className="liquid-glass-btn flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold disabled:opacity-50"
                 >
                   <AnimatedIcon
                     icon={RefreshCw}
                     variant="spin"
                     size={13}
-                    className={revokingOthers ? 'animate-spin text-[#FFFFFF]' : 'text-[#FFFFFF]'}
+                    className={revokingOthers ? 'animate-spin' : ''}
                   />
                   {revokingOthers ? 'Encerrando outras sessões…' : 'Encerrar outras sessões'}
                 </button>
@@ -1137,25 +1201,31 @@ export function SettingsSheet({
             {/* 3. DEFESA ATIVA E PROTEÇÃO DO USUÁRIO */}
             <div className="space-y-3 rounded-2xl bg-surface-2 p-4 hairline">
               <div className="flex items-center justify-between">
-                <span className="flex items-center gap-1.5 text-xs font-bold text-white">
-                  <AnimatedIcon icon={ShieldAlert} size={14} className="text-[#2C647E]" />
+                <span className="flex items-center gap-1.5 text-xs font-bold text-text">
+                  <AnimatedIcon icon={ShieldAlert} size={14} className="text-accent" />
                   Defesa Ativa &amp; Contas Bloqueadas
                 </span>
                 <span className="text-[10px] font-medium text-up">Escudo Ativo</span>
               </div>
 
-              <div className="divide-y divide-white/[0.06]">
+              <div className="divide-y divide-hairline">
                 <ToggleRow
                   label="Escudo Anti-Phishing e Links Externos"
                   description="Detecta links encurtados ou suspeitos no Chat e exige confirmação antes de abrir"
                   checked={settings.confirmExternalLinks}
                   onChange={(v) => patchSetting('confirmExternalLinks', v)}
                 />
+                <ToggleRow
+                  label="Cortina de privacidade em 2º plano"
+                  description="Oculta a tela do SYNQ automaticamente ao trocar de aba ou minimizar o aplicativo"
+                  checked={settings.privacyScreenBlur}
+                  onChange={(v) => patchSetting('privacyScreenBlur', v)}
+                />
               </div>
 
               {/* Usuários Bloqueados */}
-              <div className="space-y-2 border-t border-white/[0.06] pt-2.5">
-                <div className="flex items-center justify-between text-xs font-medium text-white">
+              <div className="space-y-2 border-t border-hairline pt-2.5">
+                <div className="flex items-center justify-between text-xs font-medium text-text">
                   <span className="flex items-center gap-1.5">
                     <AnimatedIcon icon={Ban} size={13} className="text-down" />
                     Usuários Bloqueados ({blockedIds.length})
@@ -1173,12 +1243,12 @@ export function SettingsSheet({
                       return (
                         <div
                           key={uid}
-                          className="flex items-center justify-between gap-2 rounded-xl bg-[#0B0B0D] px-3 py-2 hairline"
+                          className="flex items-center justify-between gap-2 rounded-xl bg-surface-1 px-3 py-2 hairline"
                         >
                           <div className="flex min-w-0 items-center gap-2">
                             <Avatar name={label} src={acct?.avatar || chat?.peerAvatar} size={28} />
                             <div className="min-w-0">
-                              <div className="truncate text-xs font-semibold text-white">{label}</div>
+                              <div className="truncate text-xs font-semibold text-text">{label}</div>
                               <div className="truncate text-[10px] text-text-3">{handle}</div>
                             </div>
                           </div>
@@ -1188,7 +1258,7 @@ export function SettingsSheet({
                               toggleBlockedUser(user.id, uid);
                               onSettingsUpdated();
                             }}
-                            className="liquid-glass-btn shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-[#FFFFFF]"
+                            className="liquid-glass-btn shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
                           >
                             Desbloquear
                           </button>
@@ -1200,10 +1270,10 @@ export function SettingsSheet({
               </div>
 
               {/* Usuários Silenciados */}
-              <div className="space-y-2 border-t border-white/[0.06] pt-2.5">
-                <div className="flex items-center justify-between text-xs font-medium text-white">
+              <div className="space-y-2 border-t border-hairline pt-2.5">
+                <div className="flex items-center justify-between text-xs font-medium text-text">
                   <span className="flex items-center gap-1.5">
-                    <AnimatedIcon icon={BellOff} size={13} className="text-[#526B7E]" />
+                    <AnimatedIcon icon={BellOff} size={13} className="text-text-3" />
                     Conversas &amp; Usuários Silenciados ({mutedIds.length})
                   </span>
                 </div>
@@ -1219,12 +1289,12 @@ export function SettingsSheet({
                       return (
                         <div
                           key={uid}
-                          className="flex items-center justify-between gap-2 rounded-xl bg-[#0B0B0D] px-3 py-2 hairline"
+                          className="flex items-center justify-between gap-2 rounded-xl bg-surface-1 px-3 py-2 hairline"
                         >
                           <div className="flex min-w-0 items-center gap-2">
                             <Avatar name={label} src={acct?.avatar || chat?.peerAvatar} size={28} />
                             <div className="min-w-0">
-                              <div className="truncate text-xs font-semibold text-white">{label}</div>
+                              <div className="truncate text-xs font-semibold text-text">{label}</div>
                               <div className="truncate text-[10px] text-text-3">{handle}</div>
                             </div>
                           </div>
@@ -1234,7 +1304,7 @@ export function SettingsSheet({
                               toggleMutedUser(user.id, uid);
                               onSettingsUpdated();
                             }}
-                            className="liquid-glass-btn shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-[#FFFFFF]"
+                            className="liquid-glass-btn shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
                           >
                             Reativar som
                           </button>
@@ -1246,8 +1316,8 @@ export function SettingsSheet({
               </div>
 
               {/* Note highlighting Music & Call defense compatibility */}
-              <div className="flex items-center gap-2 rounded-xl bg-[#0B0B0D] px-3 py-2 text-[11px] text-text-3 hairline">
-                <AnimatedIcon icon={Phone} size={12} className="text-[#2C647E]" />
+              <div className="flex items-center gap-2 rounded-xl bg-surface-1 px-3 py-2 text-[11px] text-text-3 hairline">
+                <AnimatedIcon icon={Phone} size={12} className="text-accent" />
                 <span>Ligações e widget musical respeitam automaticamente suas regras acima.</span>
               </div>
             </div>
@@ -1259,14 +1329,14 @@ export function SettingsSheet({
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <AnimatedIcon icon={ShieldCheck} size={16} className="text-up" />
-                  <span className="text-xs font-bold text-white">Nível de Segurança</span>
+                  <span className="text-xs font-bold text-text">Nível de Segurança</span>
                 </div>
                 <span
                   className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
                     securityEval.score >= 80
                       ? 'bg-up/15 text-up'
                       : securityEval.score >= 45
-                        ? 'bg-white/15 text-white'
+                        ? 'bg-accent/15 text-accent'
                         : 'bg-down/15 text-down'
                   }`}
                 >
@@ -1286,7 +1356,7 @@ export function SettingsSheet({
                   <div
                     key={c.id}
                     className={`flex items-center gap-1.5 text-[11px] ${
-                      c.passed ? 'text-white' : 'text-text-3'
+                      c.passed ? 'text-text' : 'text-text-3'
                     }`}
                   >
                     <Check
@@ -1303,8 +1373,8 @@ export function SettingsSheet({
             {/* App Lock PIN (SHA-256) */}
             <div className="space-y-3 rounded-2xl bg-surface-2 p-4 hairline">
               <div className="flex items-center justify-between">
-                <span className="flex items-center gap-1.5 text-xs font-semibold text-white">
-                  <AnimatedIcon icon={Lock} size={14} className="text-up" />
+                <span className="flex items-center gap-1.5 text-xs font-semibold text-text">
+                  <AnimatedIcon icon={Lock} size={14} className="text-accent" />
                   Bloqueio por PIN (SHA-256)
                 </span>
                 <span className={`text-[11px] font-medium ${hasPinActive ? 'text-up' : 'text-text-3'}`}>
@@ -1321,7 +1391,7 @@ export function SettingsSheet({
                     value={currentPinDraft}
                     onChange={(e) => setCurrentPinDraft(e.target.value)}
                     placeholder="PIN atual (para alterar ou desativar)"
-                    className="w-full rounded-xl bg-surface-3 px-3 py-2 text-xs text-white outline-none placeholder:text-text-3"
+                    className="w-full rounded-xl bg-surface-1 px-3 py-2 text-xs text-text outline-none hairline placeholder:text-text-3"
                   />
                 )}
                 <div className="flex gap-2">
@@ -1332,11 +1402,11 @@ export function SettingsSheet({
                     value={pinDraft}
                     onChange={(e) => setPinDraft(e.target.value.replace(/\D/g, '').slice(0, 4))}
                     placeholder={hasPinHash ? 'Novo PIN (4 dígitos)' : 'Definir PIN (4 dígitos)'}
-                    className="flex-1 rounded-xl bg-surface-3 px-3 py-2 text-xs text-white outline-none placeholder:text-text-3"
+                    className="flex-1 rounded-xl bg-surface-1 px-3 py-2 text-xs text-text outline-none hairline placeholder:text-text-3"
                   />
                   <button
                     type="submit"
-                    className="rounded-xl bg-white px-3.5 py-2 text-xs font-semibold text-black shrink-0"
+                    className="liquid-glass-light shrink-0 rounded-xl px-3.5 py-2 text-xs font-semibold"
                   >
                     {hasPinHash ? 'Alterar PIN' : 'Ativar PIN'}
                   </button>
@@ -1361,8 +1431,8 @@ export function SettingsSheet({
                           onClick={() => patchSetting('appLockTimeoutSec', opt.val)}
                           className={`rounded-lg px-2 py-1 text-[10px] font-medium ${
                             settings.appLockTimeoutSec === opt.val
-                              ? 'bg-white text-black'
-                              : 'bg-surface-3 text-text-2'
+                              ? 'bg-cta text-cta-text'
+                              : 'bg-surface-1 text-text-2 hairline'
                           }`}
                         >
                           {opt.label}
@@ -1378,7 +1448,7 @@ export function SettingsSheet({
                         onClose();
                         onLockNow();
                       }}
-                      className="flex-1 rounded-xl bg-surface-3 py-2 text-xs font-semibold text-white hover:bg-white/10"
+                      className="liquid-glass-btn flex-1 rounded-xl py-2 text-xs font-semibold"
                     >
                       Bloquear App Agora
                     </button>
@@ -1400,8 +1470,8 @@ export function SettingsSheet({
             {/* Account Passcode + 2FA Recovery Codes */}
             <div className="space-y-3 rounded-2xl bg-surface-2 p-4 hairline">
               <div className="flex items-center justify-between">
-                <span className="flex items-center gap-1.5 text-xs font-semibold text-white">
-                  <AnimatedIcon icon={KeyRound} size={14} className="text-up" />
+                <span className="flex items-center gap-1.5 text-xs font-semibold text-text">
+                  <AnimatedIcon icon={KeyRound} size={14} className="text-accent" />
                   Senha de Login &amp; 2FA
                 </span>
                 <span
@@ -1417,11 +1487,11 @@ export function SettingsSheet({
                   value={passcodeDraft}
                   onChange={(e) => setPasscodeDraft(e.target.value)}
                   placeholder={hasPasscode ? 'Nova senha de login…' : 'Criar senha de login…'}
-                  className="flex-1 rounded-xl bg-surface-3 px-3 py-2 text-xs text-white outline-none placeholder:text-text-3"
+                  className="flex-1 rounded-xl bg-surface-1 px-3 py-2 text-xs text-text outline-none hairline placeholder:text-text-3"
                 />
                 <button
                   type="submit"
-                  className="rounded-xl bg-white px-3.5 py-2 text-xs font-semibold text-black shrink-0"
+                  className="liquid-glass-light shrink-0 rounded-xl px-3.5 py-2 text-xs font-semibold"
                 >
                   Salvar
                 </button>
@@ -1429,7 +1499,7 @@ export function SettingsSheet({
                   <button
                     type="button"
                     onClick={handleClearPasscode}
-                    className="rounded-xl bg-surface-3 px-2.5 py-2 text-xs text-down"
+                    className="rounded-xl bg-surface-1 px-2.5 py-2 text-xs text-down hairline"
                   >
                     Remover
                   </button>
@@ -1440,7 +1510,7 @@ export function SettingsSheet({
               <div className="space-y-2 pt-2 hairline-t">
                 <div className="flex items-center justify-between">
                   <div>
-                    <div className="text-xs font-medium text-white">
+                    <div className="text-xs font-medium text-text">
                       Códigos de Recuperação 2FA
                     </div>
                     <div className="text-[11px] text-text-3">
@@ -1452,14 +1522,14 @@ export function SettingsSheet({
                   <button
                     type="button"
                     onClick={handleGenerate2fa}
-                    className="rounded-xl bg-white px-3 py-1.5 text-[11px] font-semibold text-black shrink-0"
+                    className="liquid-glass-light shrink-0 rounded-xl px-3 py-1.5 text-[11px] font-semibold"
                   >
                     {remainingRecoveryCount > 0 ? 'Regerar' : 'Gerar 2FA'}
                   </button>
                 </div>
 
                 {recoveryCodes && (
-                  <div className="space-y-2 rounded-xl bg-[#0B0B0D] p-3 hairline">
+                  <div className="space-y-2 rounded-xl bg-surface-1 p-3 hairline">
                     <div className="flex items-center justify-between text-[11px] text-up">
                       <span>Guarde em local seguro (exibido apenas agora)</span>
                       <button
@@ -1468,13 +1538,13 @@ export function SettingsSheet({
                           void navigator.clipboard?.writeText(recoveryCodes.join('\n'));
                           setCopiedCodes(true);
                         }}
-                        className="flex items-center gap-1 text-white hover:text-up"
+                        className="flex items-center gap-1 text-text hover:text-accent"
                       >
                         {copiedCodes ? <Check size={12} strokeWidth={1.5} /> : <Copy size={12} strokeWidth={1.5} />}
                         {copiedCodes ? 'Copiado' : 'Copiar'}
                       </button>
                     </div>
-                    <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px] text-white">
+                    <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px] text-text">
                       {recoveryCodes.map((c) => (
                         <div key={c} className="rounded bg-surface-2 px-2 py-1 text-center">
                           {c}
@@ -1489,8 +1559,8 @@ export function SettingsSheet({
             {/* Anti-OSINT & Content Filtering */}
             <div className="space-y-3 rounded-2xl bg-surface-2 px-4 py-3 hairline">
               <div className="flex items-center justify-between">
-                <span className="flex items-center gap-1.5 text-xs font-semibold text-white">
-                  <AnimatedIcon icon={EyeOff} size={13} className="text-up" />
+                <span className="flex items-center gap-1.5 text-xs font-semibold text-text">
+                  <AnimatedIcon icon={EyeOff} size={13} className="text-accent" />
                   Anti-OSINT &amp; Filtros de Segurança
                 </span>
                 <span className="text-[10px] font-medium text-up">
@@ -1498,7 +1568,7 @@ export function SettingsSheet({
                 </span>
               </div>
 
-              <div className="divide-y divide-white/[0.06]">
+              <div className="divide-y divide-hairline">
                 <ToggleRow
                   label="Confirmação de leitura"
                   checked={settings.readReceipts}
@@ -1513,7 +1583,7 @@ export function SettingsSheet({
               </div>
 
               <div className="space-y-2 pt-2 hairline-t">
-                <div className="text-xs font-medium text-white">
+                <div className="text-xs font-medium text-text">
                   Palavras-chave silenciadas no Feed/Explore
                 </div>
                 <form onSubmit={handleAddKeyword} className="flex gap-2">
@@ -1521,11 +1591,11 @@ export function SettingsSheet({
                     value={keywordDraft}
                     onChange={(e) => setKeywordDraft(e.target.value)}
                     placeholder="Ex: spoiler, aposta, spam…"
-                    className="flex-1 rounded-xl bg-surface-3 px-3 py-1.5 text-xs text-white outline-none placeholder:text-text-3"
+                    className="flex-1 rounded-xl bg-surface-1 px-3 py-1.5 text-xs text-text outline-none hairline placeholder:text-text-3"
                   />
                   <button
                     type="submit"
-                    className="rounded-xl bg-white px-3 py-1.5 text-xs font-semibold text-black"
+                    className="liquid-glass-light rounded-xl px-3 py-1.5 text-xs font-semibold"
                   >
                     Bloquear
                   </button>
@@ -1535,7 +1605,7 @@ export function SettingsSheet({
                     {settings.mutedKeywords.map((kw) => (
                       <span
                         key={kw}
-                        className="inline-flex items-center gap-1 rounded-full bg-surface-3 px-2.5 py-1 text-[11px] text-white"
+                        className="inline-flex items-center gap-1 rounded-full bg-surface-1 px-2.5 py-1 text-[11px] text-text hairline"
                       >
                         {kw}
                         <button
@@ -1561,13 +1631,13 @@ export function SettingsSheet({
             {/* Session Audit & Data Export */}
             <div className="space-y-3 rounded-2xl bg-surface-2 p-4 hairline">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-white">
+                <span className="text-xs font-semibold text-text">
                   Logs &amp; Backup Local
                 </span>
                 <button
                   type="button"
                   onClick={handleExportJson}
-                  className="flex items-center gap-1 rounded-lg bg-surface-3 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-white/10"
+                  className="liquid-glass-btn flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium"
                 >
                   <AnimatedIcon icon={Download} size={11} />
                   Exportar JSON
@@ -1612,7 +1682,7 @@ export function SettingsSheet({
 
             {/* Danger Zone: Delete Account */}
             <div className="space-y-2.5 rounded-2xl bg-surface-2 p-4 hairline">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-text">
                 <AnimatedIcon icon={ShieldAlert} size={14} className="text-down" />
                 Zona de Perigo
               </div>
@@ -1627,7 +1697,7 @@ export function SettingsSheet({
                     Apagar Minha Conta
                   </button>
                 ) : (
-                  <div className="space-y-2.5 rounded-xl border border-down/35 bg-[#0B0B0D] p-3">
+                  <div className="space-y-2.5 rounded-xl border border-down/35 bg-surface-1 p-3">
                     <p className="text-xs leading-relaxed text-text-2">
                       Tem certeza? Isso apagará permanentemente sua conta ({user.handle}), posts,
                       momentos e destaques.
@@ -1640,7 +1710,7 @@ export function SettingsSheet({
                         value={deletePinCheck}
                         onChange={(e) => setDeletePinCheck(e.target.value)}
                         placeholder="Confirme seu PIN atual"
-                        className="w-full rounded-lg bg-surface-2 px-3 py-2 text-xs text-white outline-none hairline"
+                        className="w-full rounded-lg bg-surface-2 px-3 py-2 text-xs text-text outline-none hairline"
                       />
                     )}
                     {deleteError && <p className="text-xs font-medium text-down">{deleteError}</p>}
@@ -1653,7 +1723,7 @@ export function SettingsSheet({
                           setDeletePinCheck('');
                           setDeleteError('');
                         }}
-                        className="min-h-[44px] flex-1 rounded-xl bg-surface-3 py-2 text-xs font-medium text-white touch-manipulation disabled:opacity-50"
+                        className="liquid-glass-btn min-h-[44px] flex-1 rounded-xl py-2 text-xs font-medium touch-manipulation disabled:opacity-50"
                       >
                         Cancelar
                       </button>
@@ -1661,7 +1731,7 @@ export function SettingsSheet({
                         type="button"
                         disabled={deleteBusy}
                         onClick={() => void handleDeleteOwnAccount()}
-                        className="min-h-[44px] flex-1 rounded-xl bg-down py-2 text-xs font-bold text-white touch-manipulation disabled:opacity-50"
+                        className="min-h-[44px] flex-1 rounded-xl bg-down py-2 text-xs font-bold text-[#FFFFFF] touch-manipulation disabled:opacity-50"
                       >
                         {deleteBusy ? 'Excluindo...' : 'Confirmar Exclusão'}
                       </button>

@@ -1220,7 +1220,7 @@ export function MediaCaptureEditor({
                   type="button"
                   onClick={() => setMusic(undefined)}
                   aria-label="Remover música"
-                  className="text-text-3 hover:text-down"
+                  className="text-white/65 hover:text-down"
                 >
                   <X size={14} />
                 </button>
@@ -1231,12 +1231,12 @@ export function MediaCaptureEditor({
           {/* Ferramentas do Editor */}
           <div className="space-y-2.5 bg-black px-4 pb-6 pt-3">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex gap-1 rounded-xl bg-surface-2 p-1 hairline">
+              <div className="flex gap-1 rounded-xl border border-white/12 bg-[#16161B] p-1">
                 <button
                   type="button"
                   onClick={() => setEditorTool('filters')}
                   className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap shrink-0 ${
-                    editorTool === 'filters' ? 'bg-white text-black' : 'text-text-2'
+                    editorTool === 'filters' ? 'bg-white text-[#132133]' : 'text-white/70 hover:text-white'
                   }`}
                 >
                   <SlidersHorizontal size={12} strokeWidth={1.5} /> Filtros
@@ -1245,10 +1245,10 @@ export function MediaCaptureEditor({
                   type="button"
                   onClick={() => setEditorTool('adjust')}
                   className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap shrink-0 ${
-                    editorTool === 'adjust' ? 'bg-white text-black' : 'text-text-2'
+                    editorTool === 'adjust' ? 'bg-white text-[#132133]' : 'text-white/70 hover:text-white'
                   }`}
                 >
-                  <SlidersHorizontal size={12} /> Luz & Cor
+                  <SlidersHorizontal size={12} strokeWidth={1.5} /> Luz & Cor
                 </button>
                 <button
                   type="button"
@@ -1257,20 +1257,20 @@ export function MediaCaptureEditor({
                     setAddingText(true);
                   }}
                   className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap shrink-0 ${
-                    editorTool === 'text' ? 'bg-white text-black' : 'text-text-2'
+                    editorTool === 'text' ? 'bg-white text-[#132133]' : 'text-white/70 hover:text-white'
                   }`}
                 >
-                  <Type size={12} /> Texto
+                  <Type size={12} strokeWidth={1.5} /> Texto
                 </button>
                 {draftMedia.kind === 'image' && (
                   <button
                     type="button"
                     onClick={() => setEditorTool('draw')}
                     className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap shrink-0 ${
-                      editorTool === 'draw' ? 'bg-white text-black' : 'text-text-2'
+                      editorTool === 'draw' ? 'bg-white text-[#132133]' : 'text-white/70 hover:text-white'
                     }`}
                   >
-                    <Brush size={12} /> Pincel
+                    <Brush size={12} strokeWidth={1.5} /> Pincel
                   </button>
                 )}
               </div>
@@ -1283,10 +1283,10 @@ export function MediaCaptureEditor({
                     key={preset.id}
                     type="button"
                     onClick={() => setFilterId(preset.id)}
-                    className={`shrink-0 rounded-xl px-3 py-1.5 text-xs font-medium transition hairline ${
+                    className={`shrink-0 rounded-xl border border-white/12 px-3 py-1.5 text-xs font-medium transition ${
                       filterId === preset.id
-                        ? 'bg-white text-black'
-                        : 'bg-surface-2 text-text-2 hover:text-white'
+                        ? 'bg-white text-[#132133]'
+                        : 'bg-[#16161B] text-white/70 hover:text-white'
                     }`}
                   >
                     {preset.label}
@@ -1296,8 +1296,8 @@ export function MediaCaptureEditor({
             )}
 
             {editorTool === 'adjust' && (
-              <div className="space-y-2 rounded-xl bg-surface-2 p-3 hairline">
-                <div className="flex items-center justify-between text-xs text-text-2">
+              <div className="space-y-2 rounded-xl border border-white/12 bg-[#16161B] p-3">
+                <div className="flex items-center justify-between text-xs text-white/70">
                   <span>Brilho</span>
                   <span className="font-mono tabular-nums text-white">{brightness}%</span>
                 </div>
@@ -1309,7 +1309,7 @@ export function MediaCaptureEditor({
                   onChange={(e) => setBrightness(Number(e.target.value))}
                   className="w-full accent-white"
                 />
-                <div className="flex items-center justify-between text-xs text-text-2">
+                <div className="flex items-center justify-between text-xs text-white/70">
                   <span>Contraste</span>
                   <span className="font-mono tabular-nums text-white">{contrast}%</span>
                 </div>
@@ -1321,7 +1321,7 @@ export function MediaCaptureEditor({
                   onChange={(e) => setContrast(Number(e.target.value))}
                   className="w-full accent-white"
                 />
-                <div className="flex items-center justify-between text-xs text-text-2">
+                <div className="flex items-center justify-between text-xs text-white/70">
                   <span>Saturação</span>
                   <span className="font-mono tabular-nums text-white">{saturation}%</span>
                 </div>
@@ -1337,7 +1337,7 @@ export function MediaCaptureEditor({
             )}
 
             {editorTool === 'text' && (
-              <div className="space-y-2 rounded-xl bg-surface-2 p-3 hairline">
+              <div className="space-y-2 rounded-xl border border-white/12 bg-[#16161B] p-3">
                 {addingText ? (
                   <div className="space-y-2">
                     <div className="flex gap-2">
@@ -1346,12 +1346,12 @@ export function MediaCaptureEditor({
                         onChange={(e) => setTextDraft(e.target.value)}
                         placeholder="Digite o texto (arraste na imagem)…"
                         maxLength={45}
-                        className="flex-1 rounded-lg bg-surface-3 px-3 py-2 text-xs text-white outline-none"
+                        className="flex-1 rounded-lg border border-white/10 bg-white/10 px-3 py-2 text-xs text-white placeholder:text-white/45 outline-none"
                       />
                       <button
                         type="button"
                         onClick={addTextOverlay}
-                        className="rounded-lg bg-white px-3 py-2 text-xs font-semibold text-black"
+                        className="rounded-lg bg-white px-3 py-2 text-xs font-semibold text-[#132133]"
                       >
                         Adicionar
                       </button>
@@ -1375,7 +1375,7 @@ export function MediaCaptureEditor({
                   <button
                     type="button"
                     onClick={() => setAddingText(true)}
-                    className="w-full rounded-lg bg-surface-3 py-2 text-xs font-medium text-white"
+                    className="w-full rounded-lg bg-white/10 py-2 text-xs font-medium text-white hover:bg-white/15"
                   >
                     + Adicionar Texto (Aa)
                   </button>
@@ -1386,14 +1386,14 @@ export function MediaCaptureEditor({
                     {overlays.map((ov) => (
                       <span
                         key={ov.id}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-surface-3 px-2.5 py-1 text-[11px] text-white"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1 text-[11px] text-white"
                       >
                         {ov.text}
                         <button
                           type="button"
                           onClick={() => setOverlays((p) => p.filter((x) => x.id !== ov.id))}
                           aria-label="Excluir texto"
-                          className="text-text-3 hover:text-down"
+                          className="text-white/55 hover:text-down"
                         >
                           <Trash2 size={11} />
                         </button>
@@ -1405,7 +1405,7 @@ export function MediaCaptureEditor({
             )}
 
             {editorTool === 'draw' && draftMedia.kind === 'image' && (
-              <div className="space-y-2.5 rounded-xl bg-surface-2 p-3 hairline">
+              <div className="space-y-2.5 rounded-xl border border-white/12 bg-[#16161B] p-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     {OVERLAY_COLORS.map((c) => (
@@ -1426,7 +1426,7 @@ export function MediaCaptureEditor({
                       type="button"
                       onClick={() => setStrokes((p) => p.slice(0, -1))}
                       disabled={strokes.length === 0}
-                      className="rounded-lg bg-surface-3 px-2.5 py-1.5 text-[11px] font-medium text-white disabled:opacity-40"
+                      className="rounded-lg bg-white/10 px-2.5 py-1.5 text-[11px] font-medium text-white disabled:opacity-40"
                     >
                       Desfazer
                     </button>
@@ -1434,13 +1434,13 @@ export function MediaCaptureEditor({
                       type="button"
                       onClick={() => setStrokes([])}
                       disabled={strokes.length === 0}
-                      className="rounded-lg bg-surface-3 px-2.5 py-1.5 text-[11px] font-medium text-down disabled:opacity-40"
+                      className="rounded-lg bg-white/10 px-2.5 py-1.5 text-[11px] font-medium text-down disabled:opacity-40"
                     >
                       Limpar
                     </button>
                   </div>
                 </div>
-                <div className="flex items-center gap-2 text-[11px] text-text-2">
+                <div className="flex items-center gap-2 text-[11px] text-white/70">
                   <span>Espessura:</span>
                   {([4, 8, 14] as const).map((w) => (
                     <button
@@ -1448,13 +1448,13 @@ export function MediaCaptureEditor({
                       type="button"
                       onClick={() => setBrushWidth(w)}
                       className={`rounded-md px-2.5 py-1 font-medium ${
-                        brushWidth === w ? 'bg-white text-black' : 'bg-surface-3 text-white'
+                        brushWidth === w ? 'bg-white text-[#132133]' : 'bg-white/10 text-white'
                       }`}
                     >
                       {w === 4 ? 'Fino' : w === 8 ? 'Médio' : 'Grosso'}
                     </button>
                   ))}
-                  <span className="ml-auto text-text-3">Desenhe na foto</span>
+                  <span className="ml-auto text-white/55">Desenhe na foto</span>
                 </div>
               </div>
             )}
@@ -1463,7 +1463,7 @@ export function MediaCaptureEditor({
               type="button"
               onClick={bakeAndConfirm}
               disabled={busy}
-              className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-full bg-white py-3 text-sm font-semibold text-black disabled:opacity-40"
+              className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-full bg-white py-3 text-sm font-semibold text-[#132133] disabled:opacity-40"
             >
               <Check size={16} />
               {busy ? 'Processando…' : confirmLabel}
@@ -1543,7 +1543,7 @@ export function MediaCaptureEditor({
             <button
               type="button"
               onClick={() => setCreateTextOpen(false)}
-              className="min-h-[44px] rounded-full bg-surface-2 px-5 text-xs font-semibold text-white"
+              className="min-h-[44px] rounded-full bg-white/15 px-5 text-xs font-semibold text-white hover:bg-white/25"
             >
               Cancelar
             </button>
@@ -1551,7 +1551,7 @@ export function MediaCaptureEditor({
               type="button"
               onClick={generateTextCard}
               disabled={!createTextBody.trim()}
-              className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-full bg-white px-5 text-sm font-semibold text-black disabled:opacity-40"
+              className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-full bg-white px-5 text-sm font-semibold text-[#132133] disabled:opacity-40"
             >
               <Check size={16} />
               Continuar com Texto
@@ -1600,13 +1600,13 @@ export function MediaCaptureEditor({
           >
             {camError ? (
               <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-                <Camera size={36} className="text-text-3" />
-                <p className="text-sm text-text-2">{camError}</p>
+                <Camera size={36} strokeWidth={1.4} className="text-white/60" />
+                <p className="text-sm text-white/80">{camError}</p>
                 <div className="flex gap-2">
                   <button
                     type="button"
                     onClick={() => fileRef.current?.click()}
-                    className="min-h-[44px] rounded-full bg-white px-5 py-2.5 text-xs font-semibold text-black"
+                    className="min-h-[44px] rounded-full bg-white px-5 py-2.5 text-xs font-semibold text-[#132133]"
                   >
                     Abrir Galeria
                   </button>
@@ -1616,7 +1616,7 @@ export function MediaCaptureEditor({
                       setCamError('');
                       setDeviceIndex(-1);
                     }}
-                    className="min-h-[44px] rounded-full bg-surface-2 px-4 py-2.5 text-xs font-semibold text-white"
+                    className="min-h-[44px] rounded-full bg-white/15 px-4 py-2.5 text-xs font-semibold text-white hover:bg-white/25"
                   >
                     Tentar de novo
                   </button>
@@ -2439,17 +2439,17 @@ export function MediaCaptureEditor({
         <button
           type="button"
           onClick={() => setSourceTab('camera')}
-          className="flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold text-text-2 transition hover:text-white"
+          className="flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold text-text-2 transition hover:text-text"
         >
-          <Camera size={14} />
+          <Camera size={14} strokeWidth={1.5} />
           Câmera (Tela Inteira)
         </button>
         <button
           type="button"
           onClick={() => setSourceTab('gallery')}
-          className="flex items-center justify-center gap-1.5 rounded-lg bg-white py-2 text-xs font-semibold text-black transition"
+          className="flex items-center justify-center gap-1.5 rounded-lg bg-cta py-2 text-xs font-semibold text-cta-text shadow-sm transition"
         >
-          <ImageIcon size={14} />
+          <ImageIcon size={14} strokeWidth={1.5} />
           Galeria
         </button>
       </div>
@@ -2461,14 +2461,14 @@ export function MediaCaptureEditor({
         className="flex w-full flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-hairline bg-surface-2 py-14 text-text-2 transition hover:bg-surface-3 disabled:opacity-50"
       >
         <div className="flex gap-3 text-text-2">
-          <ImageIcon size={22} />
-          <Film size={22} />
+          <ImageIcon size={22} strokeWidth={1.5} />
+          <Film size={22} strokeWidth={1.5} />
         </div>
-        <span className="text-sm font-medium text-white">
+        <span className="text-sm font-medium text-text">
           {busy ? 'Limpando EXIF e carregando…' : 'Escolher foto, GIF ou vídeo da Galeria'}
         </span>
         <span className="flex items-center gap-1 text-[11px] text-text-3">
-          <ShieldCheck size={12} className="text-up" />
+          <ShieldCheck size={12} strokeWidth={1.5} className="text-up" />
           Metadados EXIF e GPS removidos automaticamente
         </span>
       </button>

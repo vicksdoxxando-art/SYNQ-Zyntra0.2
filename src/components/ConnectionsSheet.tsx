@@ -183,7 +183,7 @@ export function ConnectionsSheet({ open, onClose, user, onSaved }: ConnectionsSh
                     <PlatformIcon platform={conn.platform} size={20} />
                   </span>
                   <div className="min-w-0">
-                    <div className="text-sm font-semibold text-white">{meta.label}</div>
+                    <div className="text-sm font-semibold text-text">{meta.label}</div>
                     <div className="truncate text-[11px] text-text-3">
                       {conn.connected
                         ? conn.username?.trim() || 'Conta vinculada'
@@ -203,15 +203,15 @@ export function ConnectionsSheet({ open, onClose, user, onSaved }: ConnectionsSh
                       Desvincular
                     </button>
                   ) : (
-                    <button
-                      type="button"
-                      disabled={spotifyBusy || !spotifyConfigured}
-                      onClick={handleConnectSpotify}
-                      className="flex items-center gap-1.5 rounded-full border border-white/15 bg-[#16161B] px-3.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-[#22222A] disabled:opacity-45 whitespace-nowrap shrink-0"
-                    >
-                      <Link2 size={12} />
-                      {spotifyBusy ? 'Conectando…' : 'Vincular'}
-                    </button>
+                      <button
+                        type="button"
+                        disabled={spotifyBusy || !spotifyConfigured}
+                        onClick={handleConnectSpotify}
+                        className="liquid-glass-btn flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[11px] font-semibold disabled:opacity-45 whitespace-nowrap shrink-0"
+                      >
+                        <Link2 size={12} strokeWidth={1.5} />
+                        {spotifyBusy ? 'Conectando…' : 'Vincular'}
+                      </button>
                   )
                 ) : (
                   <button
@@ -226,10 +226,10 @@ export function ConnectionsSheet({ open, onClose, user, onSaved }: ConnectionsSh
                     className={
                       conn.connected
                         ? 'flex items-center gap-1.5 rounded-full bg-surface-2 px-3.5 py-1.5 text-[11px] font-semibold text-text-2 hairline transition hover:border-down/40 hover:text-down whitespace-nowrap shrink-0'
-                        : 'flex items-center gap-1.5 rounded-full border border-white/15 bg-[#16161B] px-3.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-[#22222A] whitespace-nowrap shrink-0'
+                        : 'liquid-glass-btn flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[11px] font-semibold whitespace-nowrap shrink-0'
                     }
                   >
-                    {conn.connected ? <Unlink size={12} /> : <Link2 size={12} />}
+                    {conn.connected ? <Unlink size={12} strokeWidth={1.5} /> : <Link2 size={12} strokeWidth={1.5} />}
                     {conn.connected ? 'Desvincular' : 'Vincular'}
                   </button>
                 )}
@@ -238,7 +238,7 @@ export function ConnectionsSheet({ open, onClose, user, onSaved }: ConnectionsSh
               {isSpotify && !spotifyConfigured && !conn.connected && (
                 <p className="rounded-xl bg-surface-2 px-3 py-2 text-[11px] leading-relaxed text-text-3 hairline">
                   Integração oficial via Spotify Web API OAuth aguarda a variável{' '}
-                  <code className="font-mono text-white">VITE_SPOTIFY_CLIENT_ID</code> no ambiente.
+                  <code className="font-mono text-text">VITE_SPOTIFY_CLIENT_ID</code> no ambiente.
                 </p>
               )}
 
@@ -268,7 +268,7 @@ export function ConnectionsSheet({ open, onClose, user, onSaved }: ConnectionsSh
                           />
                         )}
                         <div className="min-w-0">
-                          <div className="truncate text-xs font-semibold text-white">
+                          <div className="truncate text-xs font-semibold text-text">
                             {spotifyActivity.title}
                           </div>
                           <div className="truncate text-[11px] text-text-2">
@@ -293,9 +293,9 @@ export function ConnectionsSheet({ open, onClose, user, onSaved }: ConnectionsSh
                             target="_blank"
                             rel="noopener noreferrer"
                             aria-label="Abrir no Spotify"
-                            className="flex h-8 w-8 items-center justify-center rounded-lg bg-surface-3 text-text-2 hover:text-white"
+                            className="flex h-8 w-8 items-center justify-center rounded-lg bg-surface-3 text-text-2 hover:text-text"
                           >
-                            <ExternalLink size={13} />
+                            <ExternalLink size={13} strokeWidth={1.5} />
                           </a>
                         ) : null;
                       })()}
@@ -303,9 +303,9 @@ export function ConnectionsSheet({ open, onClose, user, onSaved }: ConnectionsSh
                         type="button"
                         disabled={spotifyBusy}
                         onClick={handleSyncSpotifyNow}
-                        className="flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#16161B] px-2.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-[#22222A] disabled:opacity-50"
+                        className="liquid-glass-btn flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold disabled:opacity-50"
                       >
-                        <RefreshCw size={12} className={spotifyBusy ? 'animate-spin' : ''} />
+                        <RefreshCw size={12} strokeWidth={1.5} className={spotifyBusy ? 'animate-spin' : ''} />
                         Sincronizar agora
                       </button>
                     </div>
@@ -331,7 +331,7 @@ export function ConnectionsSheet({ open, onClose, user, onSaved }: ConnectionsSh
                     value={conn.username}
                     onChange={(e) => patchConn(conn.platform, { username: e.target.value })}
                     placeholder={meta.placeholder}
-                    className="w-full rounded-xl bg-surface-2 px-3 py-2 text-xs text-white outline-none hairline placeholder:text-text-3 focus:border-white/25"
+                    className="w-full rounded-xl bg-surface-2 px-3 py-2 text-xs text-text outline-none hairline placeholder:text-text-3 focus:border-accent/40"
                   />
 
                   <div className="flex items-center gap-2">
@@ -341,7 +341,7 @@ export function ConnectionsSheet({ open, onClose, user, onSaved }: ConnectionsSh
                         patchConn(conn.platform, { currentGame: e.target.value })
                       }
                       placeholder="Jogo atual (ex: Valorant, Elden Ring, CS2)"
-                      className="flex-1 rounded-xl bg-surface-2 px-3 py-2 text-xs text-white outline-none hairline placeholder:text-text-3 focus:border-white/25"
+                      className="flex-1 rounded-xl bg-surface-2 px-3 py-2 text-xs text-text outline-none hairline placeholder:text-text-3 focus:border-accent/40"
                     />
                     <button
                       type="button"
@@ -354,8 +354,8 @@ export function ConnectionsSheet({ open, onClose, user, onSaved }: ConnectionsSh
                       }}
                       className={`rounded-xl px-3 py-2 text-[11px] font-semibold whitespace-nowrap shrink-0 transition ${
                         conn.playingNow
-                          ? 'bg-up text-black'
-                          : 'border border-white/15 bg-[#16161B] text-white hover:bg-[#22222A]'
+                          ? 'bg-up text-white'
+                          : 'liquid-glass-btn'
                       }`}
                     >
                       {conn.playingNow ? 'Jogando Agora' : 'Ativar Status'}
@@ -382,9 +382,9 @@ export function ConnectionsSheet({ open, onClose, user, onSaved }: ConnectionsSh
         <button
           type="button"
           onClick={saveAll}
-          className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-full bg-white py-3 text-sm font-semibold text-black transition active:scale-[0.99]"
+          className="liquid-glass-light flex min-h-[46px] w-full items-center justify-center gap-2 rounded-full py-3 text-sm font-semibold transition active:scale-[0.99]"
         >
-          <Check size={16} />
+          <Check size={16} strokeWidth={1.5} />
           Salvar Conexões
         </button>
       </div>

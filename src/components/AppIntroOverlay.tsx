@@ -36,7 +36,7 @@ export function AppIntroOverlay({ reducedMotion = false, onFinish }: AppIntroOve
     <div
       role="status"
       aria-label={`Iniciando ${brand}`}
-      className={`fixed inset-0 z-[120] flex flex-col items-center justify-center bg-[#0B0B0D] px-6 transition-opacity duration-300 ease-out ${
+      className={`fixed inset-0 z-[120] flex flex-col items-center justify-center bg-bg px-6 transition-opacity duration-300 ease-out ${
         phase === 'exit' ? 'pointer-events-none opacity-0' : 'opacity-100'
       }`}
     >
@@ -44,17 +44,17 @@ export function AppIntroOverlay({ reducedMotion = false, onFinish }: AppIntroOve
       <div className="relative flex flex-col items-center">
         <div className="relative flex h-28 w-28 items-center justify-center">
           <div
-            className={`absolute inset-0 rounded-full border border-white/15 transition-all duration-700 ease-out ${
+            className={`absolute inset-0 rounded-full border border-accent/25 transition-all duration-700 ease-out ${
               phase === 'enter' ? 'scale-75 opacity-0' : 'scale-100 opacity-100'
             }`}
           />
           <div
-            className={`absolute -inset-3 rounded-full border border-up/25 transition-all duration-1000 ease-out ${
+            className={`absolute -inset-3 rounded-full border border-accent-soft/35 transition-all duration-1000 ease-out ${
               phase === 'enter' ? 'scale-50 opacity-0' : 'scale-110 opacity-70'
             }`}
           />
           <div
-            className={`relative flex h-20 w-20 items-center justify-center overflow-hidden rounded-3xl bg-[#131317] shadow-2xl hairline transition-all duration-500 ease-out ${
+            className={`relative flex h-20 w-20 items-center justify-center overflow-hidden rounded-3xl bg-[#132133] shadow-2xl hairline transition-all duration-500 ease-out ${
               phase === 'enter' ? 'scale-90 opacity-0' : 'scale-100 opacity-100'
             }`}
           >
@@ -67,7 +67,7 @@ export function AppIntroOverlay({ reducedMotion = false, onFinish }: AppIntroOve
         </div>
 
         <h1
-          className={`mt-5 text-2xl font-extrabold tracking-[0.22em] text-white transition-all duration-500 ease-out ${
+          className={`mt-5 text-2xl font-extrabold tracking-[0.22em] text-text transition-all duration-500 ease-out ${
             phase === 'enter' ? 'translate-y-2 opacity-0' : 'translate-y-0 opacity-100'
           }`}
         >
@@ -82,9 +82,9 @@ export function AppIntroOverlay({ reducedMotion = false, onFinish }: AppIntroOve
         </p>
 
         {/* Subtle progress bar */}
-        <div className="mt-6 h-0.5 w-28 overflow-hidden rounded-full bg-white/10">
+        <div className="mt-6 h-0.5 w-28 overflow-hidden rounded-full bg-surface-3">
           <div
-            className={`h-full rounded-full bg-white transition-all duration-[1150ms] ease-out ${
+            className={`h-full rounded-full bg-accent transition-all duration-[1150ms] ease-out ${
               phase === 'enter' ? 'w-0' : 'w-full'
             }`}
           />
@@ -97,7 +97,7 @@ export function AppIntroOverlay({ reducedMotion = false, onFinish }: AppIntroOve
           setPhase('exit');
           window.setTimeout(() => onFinish(), 180);
         }}
-        className="mt-10 rounded-full px-4 py-1.5 text-[11px] font-medium text-text-3 transition hover:text-white"
+        className="mt-10 rounded-full px-4 py-1.5 text-[11px] font-medium text-text-3 transition hover:text-text"
       >
         Pular
       </button>

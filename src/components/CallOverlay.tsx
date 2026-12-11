@@ -1122,7 +1122,7 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
                     : 'Chamada de Voz Ao Vivo'}
             </p>
             <h2 className="mt-1 text-xl font-bold text-white">{call.peerName}</h2>
-            <p className="mt-0.5 font-mono text-xs tabular-nums text-text-2">{statusLabel}</p>
+            <p className="mt-0.5 font-mono text-xs tabular-nums text-white/75">{statusLabel}</p>
           </div>
 
           <button
@@ -1132,7 +1132,7 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
               setPipMinimized(true);
             }}
             aria-label="Minimizar chamada"
-            className="flex h-10 items-center gap-1.5 rounded-full bg-surface-2 px-3 text-xs font-medium text-white hairline hover:bg-surface-3"
+            className="flex h-10 items-center gap-1.5 rounded-full border border-white/15 bg-white/15 px-3 text-xs font-medium text-white backdrop-blur-md transition hover:bg-white/25"
           >
             <AnimatedIcon icon={Minimize2} size={14} />
             Mini-Player
@@ -1140,7 +1140,7 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
         </div>
 
         {/* Área Principal: Vídeo / Tela Remota + PiP Local */}
-        <div className="relative my-4 flex flex-1 flex-col items-center justify-center overflow-hidden rounded-3xl bg-[#0F0F13] hairline">
+        <div className="relative my-4 flex flex-1 flex-col items-center justify-center overflow-hidden rounded-3xl border border-white/10 bg-[#0F0F13]">
           {hasRemoteVideo ? (
             <video
               ref={remoteVideoRef}
@@ -1152,7 +1152,7 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
           ) : (
             <div className="flex flex-col items-center gap-4 p-6 text-center">
               <Avatar name={call.peerName} src={call.peerAvatar} size={116} ring speaking={callStatus === 'connected'} />
-              <span className="rounded-full bg-white/[0.06] px-3.5 py-1 text-xs font-medium text-text-2 hairline">
+              <span className="rounded-full border border-white/10 bg-white/[0.08] px-3.5 py-1 text-xs font-medium text-white/75">
                 {callStatus === 'calling'
                   ? `Chamando ${call.peerName}…`
                   : callStatus === 'connecting'
@@ -1185,7 +1185,7 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
                 e.stopPropagation();
                 resumeRemoteAudio();
               }}
-              className="absolute top-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 rounded-full bg-up px-4 py-2 text-xs font-bold text-black shadow-xl"
+              className="absolute top-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 rounded-full bg-up px-4 py-2 text-xs font-bold text-[#132133] shadow-xl"
             >
               <Volume2 size={14} />
               Toque para ativar o áudio
@@ -1193,7 +1193,7 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
           )}
 
           {mediaNotice && (
-            <div className="absolute bottom-3 left-1/2 max-w-[90%] -translate-x-1/2 truncate rounded-full bg-black/80 px-3.5 py-1 text-[11px] text-text-2">
+            <div className="absolute bottom-3 left-1/2 max-w-[90%] -translate-x-1/2 truncate rounded-full bg-black/80 px-3.5 py-1 text-[11px] text-white/75">
               {mediaNotice}
             </div>
           )}
@@ -1208,8 +1208,8 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
               setMuted((m) => !m);
             }}
             aria-label={muted ? 'Ativar microfone' : 'Silenciar microfone'}
-            className={`flex h-12 w-12 items-center justify-center rounded-full hairline transition md:h-13 md:w-13 ${
-              muted ? 'bg-white text-black' : 'bg-surface-2 text-white'
+            className={`flex h-12 w-12 items-center justify-center rounded-full border border-white/15 transition md:h-13 md:w-13 ${
+              muted ? 'bg-white text-[#132133]' : 'bg-white/15 text-white hover:bg-white/25'
             }`}
           >
             <AnimatedIcon icon={muted ? MicOff : Mic} size={20} />
@@ -1219,8 +1219,8 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
             type="button"
             onClick={() => void handleToggleCamera()}
             aria-label={camOn ? 'Desligar câmera' : 'Ligar câmera'}
-            className={`flex h-12 w-12 items-center justify-center rounded-full hairline transition md:h-13 md:w-13 ${
-              !camOn ? 'bg-surface-2 text-text-3' : 'bg-white text-black'
+            className={`flex h-12 w-12 items-center justify-center rounded-full border border-white/15 transition md:h-13 md:w-13 ${
+              !camOn ? 'bg-white/10 text-white/65 hover:bg-white/20' : 'bg-white text-[#132133]'
             }`}
           >
             <AnimatedIcon icon={camOn ? Video : VideoOff} size={20} />
@@ -1232,7 +1232,7 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
               onClick={() => void handleFlipCamera()}
               aria-label="Inverter câmera"
               title="Inverter câmera frontal/traseira"
-              className="flex h-12 w-12 items-center justify-center rounded-full bg-surface-2 text-white hairline transition hover:bg-surface-3 md:h-13 md:w-13"
+              className="flex h-12 w-12 items-center justify-center rounded-full border border-white/15 bg-white/15 text-white transition hover:bg-white/25 md:h-13 md:w-13"
             >
               <AnimatedIcon icon={RefreshCw} variant="spin" size={18} />
             </button>
@@ -1249,12 +1249,12 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
                   : 'Compartilhar tela'
                 : 'Compartilhar tela indisponível neste aparelho'
             }
-            className={`flex h-12 w-12 items-center justify-center rounded-full hairline transition md:h-13 md:w-13 ${
+            className={`flex h-12 w-12 items-center justify-center rounded-full border border-white/15 transition md:h-13 md:w-13 ${
               screenSharing
-                ? 'bg-up text-black'
+                ? 'bg-up text-[#132133]'
                 : !canScreenShare
-                  ? 'bg-surface-1 text-text-3 opacity-60'
-                  : 'bg-surface-2 text-white'
+                  ? 'bg-white/5 text-white/40 opacity-60'
+                  : 'bg-white/15 text-white hover:bg-white/25'
             }`}
           >
             <AnimatedIcon icon={screenSharing ? MonitorOff : Monitor} size={20} />
@@ -1274,8 +1274,8 @@ export function CallOverlay({ call, onEnd }: CallOverlayProps) {
               }
             }}
             aria-label="Alternar viva-voz"
-            className={`flex h-12 w-12 items-center justify-center rounded-full hairline transition md:h-13 md:w-13 ${
-              speaker ? 'bg-surface-2 text-white' : 'bg-surface-1 text-text-3'
+            className={`flex h-12 w-12 items-center justify-center rounded-full border border-white/15 transition md:h-13 md:w-13 ${
+              speaker ? 'bg-white/15 text-white hover:bg-white/25' : 'bg-white/5 text-white/50 hover:bg-white/15'
             }`}
           >
             <AnimatedIcon icon={speaker ? Volume2 : VolumeX} size={20} />

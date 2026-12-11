@@ -1,5 +1,5 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
-import { isSupabaseConfigured, supabase } from '@/lib/supabase';
+import { isSupabaseConfigured, supabase, supabaseAnonKey, supabaseUrl } from '@/lib/supabase';
 import {
   buildNewUser,
   DEFAULT_CONNECTIONS,
@@ -2571,16 +2571,45 @@ async function snapshotCurrentSupabaseSessionToVault(): Promise<void> {
 }
 
 export async function cloudSignInWithOAuth(provider: 'google' | 'apple'): Promise<void> {
+  const providerLabel = provider === 'google' ? 'Google' : 'Apple';
   if (!isSupabaseConfigured || !supabase) {
     throw new CloudAuthError(
-      `Login com ${provider === 'google' ? 'Google' : 'Apple'} requer Supabase Auth configurado.`,
+      `Login com ${providerLabel} requer Supabase Auth configurado.`,
       'OAUTH_NOT_CONFIGURED'
     );
   }
+
+  // Preflight check: prevent redirecting the browser to Supabase's raw JSON
+  // "Unsupported provider: provider is not enabled" page when Google/Apple isn't enabled yet.
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 3500);
+    const settingsRes = await fetch(`${supabaseUrl}/auth/v1/settings`, {
+      headers: { apikey: supabaseAnonKey },
+      signal: controller.signal,
+    }).finally(() => window.clearTimeout(timer));
+
+    if (settingsRes.ok) {
+      const settingsJson = (await settingsRes.json()) as {
+        external?: Record<string, boolean>;
+      };
+      if (settingsJson?.external && settingsJson.external[provider] === false) {
+        throw new CloudAuthError(
+          `O provedor ${providerLabel} ainda não está ativado no painel do Supabase (Authentication > Providers > ${providerLabel}). Ative o provedor lá ou entre com e-mail e senha abaixo.`,
+          'OAUTH_PROVIDER_DISABLED'
+        );
+      }
+    }
+  } catch (err) {
+    if (err instanceof CloudAuthError) throw err;
+    // If settings check times out or fails due to network, fall through to signInWithOAuth
+  }
+
   await snapshotCurrentSupabaseSessionToVault();
   const { data, error } = await supabase.auth.signInWithOAuth({
     provider,
     options: {
+      skipBrowserRedirect: true,
       redirectTo: typeof window !== 'undefined' ? window.location.origin : undefined,
       queryParams: provider === 'google' ? { prompt: 'select_account' } : undefined,
     },
@@ -2591,9 +2620,21 @@ export async function cloudSignInWithOAuth(provider: 'google' | 'apple'): Promis
   }
   if (!data?.url) {
     throw new CloudAuthError(
-      `Não foi possível iniciar o redirecionamento com ${provider === 'google' ? 'Google' : 'Apple'}.`,
+      `Não foi possível iniciar o redirecionamento com ${providerLabel}.`,
       'OAUTH_NO_URL'
     );
+  }
+
+  if (typeof window !== 'undefined') {
+    try {
+      if (window.self !== window.top && window.top) {
+        window.top.location.href = data.url;
+        return;
+      }
+    } catch {
+      // Cross-origin iframe top navigation blocked; fallback to same-window redirect
+    }
+    window.location.assign(data.url);
   }
 }
 

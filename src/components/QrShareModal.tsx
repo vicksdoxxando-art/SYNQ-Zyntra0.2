@@ -13,13 +13,13 @@ interface QrShareModalProps {
 }
 
 const THEMES = [
+  { id: 'classic', label: 'Claro', fg: '#132133', bg: '#FFFFFF' },
   { id: 'obsidian', label: 'Obsidiana', fg: '#F5F5F7', bg: '#131317' },
   { id: 'emerald', label: 'Esmeralda', fg: '#00D18F', bg: '#0B0B0D' },
-  { id: 'classic', label: 'Claro', fg: '#0B0B0D', bg: '#F5F5F7' },
 ] as const;
 
 export function QrShareModal({ open, onClose, user }: QrShareModalProps) {
-  const [themeId, setThemeId] = useState<'obsidian' | 'emerald' | 'classic'>('obsidian');
+  const [themeId, setThemeId] = useState<'obsidian' | 'emerald' | 'classic'>('classic');
   const [copied, setCopied] = useState(false);
 
   const brandName = getBrandName();
@@ -100,8 +100,8 @@ export function QrShareModal({ open, onClose, user }: QrShareModalProps) {
               onClick={() => setThemeId(t.id)}
               className={`rounded-lg px-3 py-1.5 text-xs font-medium transition hairline ${
                 themeId === t.id
-                  ? 'bg-white text-black'
-                  : 'bg-surface-2 text-text-2 hover:text-white'
+                  ? 'bg-cta text-cta-text'
+                  : 'bg-surface-2 text-text-2 hover:text-text'
               }`}
             >
               {t.label}
@@ -113,9 +113,9 @@ export function QrShareModal({ open, onClose, user }: QrShareModalProps) {
         <button
           type="button"
           onClick={copyLink}
-          className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-full bg-white py-3 text-sm font-semibold text-black transition active:scale-[0.99]"
+          className="liquid-glass-light flex min-h-[46px] w-full items-center justify-center gap-2 rounded-full py-3 text-sm font-semibold transition active:scale-[0.99]"
         >
-          {copied ? <Check size={16} /> : <Copy size={16} />}
+          {copied ? <Check size={16} strokeWidth={1.5} /> : <Copy size={16} strokeWidth={1.5} />}
           {copied ? 'Link do Perfil Copiado' : 'Copiar Link do Perfil'}
         </button>
       </div>

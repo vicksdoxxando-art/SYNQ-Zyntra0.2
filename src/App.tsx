@@ -3,21 +3,15 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   Ban,
-  Bell,
   Eye,
   EyeOff,
-  Home,
   Lock,
   LogOut,
-  MessageCircle,
   Phone,
   PhoneIncoming,
   PhoneOff,
   Plus,
-  Shield,
   SquarePen,
-  TrendingUp,
-  User,
   Video,
 } from 'lucide-react';
 import {
@@ -25,6 +19,7 @@ import {
   DEFAULT_CONNECTIONS,
   EMPTY_SPOTIFY_ACTIVITY,
   acknowledgeAccountWarning,
+  applyDocumentTheme,
   applyIncomingChatMessageDelta,
   applyProfileBadgeDelta,
   buildNewUser,
@@ -48,6 +43,7 @@ import {
   getReturnOwnerId,
   getSentinelaAlerts,
   getStarredCryptoIds,
+  getStoredThemeMode,
   getStories,
   hydratePostsFromMediaVault,
   isFounderUser,
@@ -113,8 +109,13 @@ import { Composer } from '@/components/Composer';
 import { CommentSheet } from '@/components/CommentSheet';
 import { EditProfileSheet } from '@/components/EditProfileSheet';
 import { OwnerPanelSheet } from '@/components/OwnerPanelSheet';
+import { SettingsSheet } from '@/components/SettingsSheet';
 import { ConnectionsSheet } from '@/components/ConnectionsSheet';
 import { MusicPickerSheet } from '@/components/MusicPickerSheet';
+import { MusicView } from '@/components/MusicView';
+import { MusicPlayerOverlay, SidebarMusicDock, type RepeatMode } from '@/components/MusicPlayerOverlay';
+import { getRecentPlayedTracks, recordRecentPlayedTrack } from '@/services/musicCatalog';
+import type { CatalogTrack } from '@/types/music';
 import { QrShareModal } from '@/components/QrShareModal';
 import { PhotoPostModal } from '@/components/PhotoPostModal';
 import { ReportModal, type ReportTarget } from '@/components/ReportModal';
@@ -126,6 +127,7 @@ import { NotificationsSheet } from '@/components/NotificationsSheet';
 import { AppLockScreen } from '@/components/AppLockScreen';
 import { AppIntroOverlay } from '@/components/AppIntroOverlay';
 import { AnimatedIcon } from '@/components/AnimatedIcon';
+import { GlassNavIcon } from '@/components/GlassNavIcon';
 import { UserProfileSheet } from '@/components/UserProfileSheet';
 import {
   HighlightComposerSheet,
@@ -147,25 +149,7 @@ import {
   type CookiePreferences,
 } from '@/components/LegalComplianceModal';
 
-type TabKey = 'feed' | 'reels' | 'chat' | 'crypto' | 'profile';
-
-function MinimalPlayIcon({ active }: { active: boolean }) {
-  return (
-    <svg
-      width="20"
-      height="20"
-      viewBox="0 0 24 24"
-      fill={active ? 'currentColor' : 'none'}
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M7 5.25a1 1 0 0 1 1.52-.85l10.25 6.75a1 1 0 0 1 0 1.7L8.52 19.6A1 1 0 0 1 7 18.75V5.25Z" />
-    </svg>
-  );
-}
+type TabKey = 'feed' | 'reels' | 'music' | 'chat' | 'crypto' | 'profile';
 
 export default function App() {
   const [accounts, setAccounts] = useState<AuthUser[]>(() => getAccounts());
@@ -203,6 +187,7 @@ export default function App() {
   const [storyComposerOpen, setStoryComposerOpen] = useState(false);
   const [highlightComposerOpen, setHighlightComposerOpen] = useState(false);
   const [ownerPanelOpen, setOwnerPanelOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [qrShareOpen, setQrShareOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
@@ -227,6 +212,7 @@ export default function App() {
     return Boolean(initial?.settings?.appLockEnabled && initial.security?.pinHash);
   });
   const [chatCryptoUnlocked, setChatCryptoUnlocked] = useState(false);
+  const [screenVeiled, setScreenVeiled] = useState(false);
   const [tabPinDraft, setTabPinDraft] = useState('');
   const [tabPinError, setTabPinError] = useState('');
   const [tabPinBusy, setTabPinBusy] = useState(false);
@@ -236,6 +222,20 @@ export default function App() {
     readCookiePreferences()
   );
   const [returnUserBeforeAddLogin, setReturnUserBeforeAddLogin] = useState<AuthUser | null>(null);
+
+  // Global Spotify-style Music Player State
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [currentTrack, setCurrentTrack] = useState<CatalogTrack | null>(null);
+  const [musicQueue, setMusicQueue] = useState<CatalogTrack[]>([]);
+  const [recentTracks, setRecentTracks] = useState<CatalogTrack[]>(() => getRecentPlayedTracks());
+  const [musicPlaying, setMusicPlaying] = useState(false);
+  const [musicProgressSec, setMusicProgressSec] = useState(0);
+  const [musicDurationSec, setMusicDurationSec] = useState(30);
+  const [musicShuffle, setMusicShuffle] = useState(false);
+  const [musicRepeat, setMusicRepeat] = useState<RepeatMode>('off');
+  const [musicMuted, setMusicMuted] = useState(false);
+  const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
+  const [chatThreadOpen, setChatThreadOpen] = useState(false);
 
   const tabRef = useRef<TabKey>(tab);
   tabRef.current = tab;
@@ -250,6 +250,7 @@ export default function App() {
 
   // Track user-initiated tab transitions for mobile hardware Back button history
   useEffect(() => {
+    if (tab !== 'chat') setChatThreadOpen(false);
     if (prevTrackedTabRef.current === tab) return;
     const prev = prevTrackedTabRef.current;
     prevTrackedTabRef.current = tab;
@@ -287,6 +288,28 @@ export default function App() {
       window.removeEventListener('pointerdown', unlockHandler);
     };
   }, []);
+
+  // Cortina de privacidade automática quando o usuário alterna de aba/app
+  useEffect(() => {
+    if (!user?.settings?.privacyScreenBlur) {
+      setScreenVeiled(false);
+      return;
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        setScreenVeiled(true);
+      }
+    };
+    const onBlur = () => {
+      setScreenVeiled(true);
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [user?.settings?.privacyScreenBlur]);
 
   const [recoveryOpen, setRecoveryOpen] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -493,6 +516,7 @@ export default function App() {
     legalOpen,
     recoveryOpen,
     ownerPanelOpen,
+    settingsOpen,
     reportTarget,
     storyViewerOpen: storyViewer.open,
     inspectingAuthor: Boolean(inspectingCommentAuthorState),
@@ -507,6 +531,7 @@ export default function App() {
     highlightComposerOpen,
     qrShareOpen,
     notificationsOpen,
+    nowPlayingOpen,
     hasIncomingCall: Boolean(incomingCall),
     hasActiveCall: Boolean(activeCall),
   });
@@ -516,6 +541,7 @@ export default function App() {
     legalOpen,
     recoveryOpen,
     ownerPanelOpen,
+    settingsOpen,
     reportTarget,
     storyViewerOpen: storyViewer.open,
     inspectingAuthor: Boolean(inspectingCommentAuthorState),
@@ -530,6 +556,7 @@ export default function App() {
     highlightComposerOpen,
     qrShareOpen,
     notificationsOpen,
+    nowPlayingOpen,
     hasIncomingCall: Boolean(incomingCall),
     hasActiveCall: Boolean(activeCall),
   };
@@ -576,6 +603,12 @@ export default function App() {
         return;
       }
 
+      if (s.nowPlayingOpen) {
+        setNowPlayingOpen(false);
+        pushGuard();
+        return;
+      }
+
       if (s.recoveryOpen) {
         setRecoveryOpen(false);
         pushGuard();
@@ -583,6 +616,11 @@ export default function App() {
       }
       if (s.ownerPanelOpen) {
         setOwnerPanelOpen(false);
+        pushGuard();
+        return;
+      }
+      if (s.settingsOpen) {
+        setSettingsOpen(false);
         pushGuard();
         return;
       }
@@ -1028,9 +1066,95 @@ export default function App() {
     setTabPinError('');
   }, [user?.id, user?.settings?.protectChatCryptoWithPin]);
 
+  useEffect(() => {
+    if (user?.id) {
+      applyDocumentTheme(user.settings?.themeMode ?? 'light');
+    } else {
+      applyDocumentTheme(getStoredThemeMode());
+    }
+  }, [user?.id, user?.settings?.themeMode]);
+
+  // Pause global music when entering Takes video stage or an active WebRTC call
+  useEffect(() => {
+    if ((tab === 'reels' || Boolean(activeCall)) && musicPlaying) {
+      audioRef.current?.pause();
+      setMusicPlaying(false);
+    }
+  }, [tab, activeCall, musicPlaying]);
+
+  useEffect(() => {
+    const el = audioRef.current;
+    if (!el) return;
+    el.muted = musicMuted;
+  }, [musicMuted]);
+
+  const startCatalogTrack = (track: CatalogTrack, queueList?: CatalogTrack[]) => {
+    if (queueList && queueList.length > 0) {
+      setMusicQueue(queueList);
+    } else if (!musicQueue.some((q) => q.id === track.id)) {
+      setMusicQueue((prev) => [track, ...prev]);
+    }
+    setCurrentTrack(track);
+    setRecentTracks(recordRecentPlayedTrack(track));
+    setMusicProgressSec(0);
+    setMusicDurationSec(track.durationSec || 30);
+
+    const el = audioRef.current;
+    if (el) {
+      if (el.src !== track.audioUrl) {
+        el.src = track.audioUrl;
+      }
+      el.currentTime = 0;
+      el.play()
+        .then(() => setMusicPlaying(true))
+        .catch(() => setMusicPlaying(false));
+    }
+  };
+
+  const toggleCatalogPlayPause = () => {
+    const el = audioRef.current;
+    if (!el || !currentTrack) return;
+    if (el.paused) {
+      if (!el.src) el.src = currentTrack.audioUrl;
+      el.play()
+        .then(() => setMusicPlaying(true))
+        .catch(() => setMusicPlaying(false));
+    } else {
+      el.pause();
+      setMusicPlaying(false);
+    }
+  };
+
+  const stepCatalogTrack = (dir: 1 | -1) => {
+    if (!currentTrack || musicQueue.length === 0) return;
+    if (musicRepeat === 'one' && dir === 1) {
+      const el = audioRef.current;
+      if (el) {
+        el.currentTime = 0;
+        void el.play().then(() => setMusicPlaying(true)).catch(() => undefined);
+      }
+      return;
+    }
+    if (musicShuffle && musicQueue.length > 1) {
+      const candidates = musicQueue.filter((t) => t.id !== currentTrack.id);
+      const next = candidates[Math.floor(Math.random() * candidates.length)] || musicQueue[0];
+      startCatalogTrack(next);
+      return;
+    }
+    const idx = musicQueue.findIndex((t) => t.id === currentTrack.id);
+    const baseIdx = idx >= 0 ? idx : 0;
+    const nextIdx = (baseIdx + dir + musicQueue.length) % musicQueue.length;
+    if (dir === 1 && baseIdx === musicQueue.length - 1 && musicRepeat === 'off') {
+      setMusicPlaying(false);
+      return;
+    }
+    startCatalogTrack(musicQueue[nextIdx]);
+  };
+
   const handleLogout = () => {
     const loggedOutUserId = user?.id;
     setOwnerPanelOpen(false);
+    setSettingsOpen(false);
     setAccountSwitcherOpen(false);
     setCommentPostId(null);
     setPhotoPostId(null);
@@ -1075,48 +1199,48 @@ export default function App() {
   };
 
   const recoveryModalEl = recoveryOpen ? (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 px-6 backdrop-blur-sm">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-6 backdrop-blur-sm">
       <form
         onSubmit={handleSaveRecoveredPassword}
-        className="w-full max-w-sm space-y-4 rounded-3xl bg-[#131317] p-6 text-text shadow-2xl hairline"
+        className="w-full max-w-sm space-y-4 rounded-3xl bg-surface-1 p-6 text-text shadow-2xl hairline"
       >
         <div>
-          <h2 className="text-lg font-bold text-white">Definir nova senha</h2>
+          <h2 className="text-lg font-bold text-text">Definir nova senha</h2>
           <p className="mt-1 text-xs leading-relaxed text-text-2">
             Escolha uma nova senha com pelo menos 6 caracteres para acessar sua conta.
           </p>
         </div>
 
         <div className="space-y-3">
-          <div className="flex items-center gap-2 rounded-xl bg-surface-1 px-4 py-3 hairline focus-within:border-white/25">
-            <Lock size={15} strokeWidth={1.5} className="shrink-0 text-[#526B7E]" />
+          <div className="flex items-center gap-2 rounded-xl bg-surface-2 px-4 py-3 hairline focus-within:border-accent/50">
+            <Lock size={15} strokeWidth={1.5} className="shrink-0 text-text-3" />
             <input
               type={recoveryShowPass ? 'text' : 'password'}
               value={recoveryPassword}
               onChange={(e) => setRecoveryPassword(e.target.value)}
               placeholder="Nova senha (mín. 6 caracteres)"
               autoComplete="new-password"
-              className="w-full bg-transparent text-sm text-text outline-none"
+              className="w-full bg-transparent text-sm text-text outline-none placeholder:text-text-3"
             />
             <button
               type="button"
               onClick={() => setRecoveryShowPass((v) => !v)}
               aria-label={recoveryShowPass ? 'Ocultar senha' : 'Mostrar senha'}
-              className="shrink-0 text-[#526B7E] hover:text-white"
+              className="shrink-0 text-text-3 hover:text-text"
             >
               {recoveryShowPass ? <EyeOff size={16} strokeWidth={1.5} /> : <Eye size={16} strokeWidth={1.5} />}
             </button>
           </div>
 
-          <div className="flex items-center gap-2 rounded-xl bg-surface-1 px-4 py-3 hairline focus-within:border-white/25">
-            <Lock size={15} strokeWidth={1.5} className="shrink-0 text-[#526B7E]" />
+          <div className="flex items-center gap-2 rounded-xl bg-surface-2 px-4 py-3 hairline focus-within:border-accent/50">
+            <Lock size={15} strokeWidth={1.5} className="shrink-0 text-text-3" />
             <input
               type={recoveryShowPass ? 'text' : 'password'}
               value={recoveryConfirm}
               onChange={(e) => setRecoveryConfirm(e.target.value)}
               placeholder="Confirmar nova senha"
               autoComplete="new-password"
-              className="w-full bg-transparent text-sm text-text outline-none"
+              className="w-full bg-transparent text-sm text-text outline-none placeholder:text-text-3"
             />
           </div>
         </div>
@@ -1131,14 +1255,14 @@ export default function App() {
               setRecoveryOpen(false);
               setRecoveryError('');
             }}
-            className="min-h-[44px] flex-1 rounded-full bg-surface-2 text-xs font-semibold text-text-2 hairline hover:text-white"
+            className="liquid-glass-btn min-h-[44px] flex-1 rounded-full text-xs font-semibold text-text-2 hover:text-text"
           >
             Cancelar
           </button>
           <button
             type="submit"
             disabled={recoveryBusy}
-            className="min-h-[44px] flex-1 rounded-full bg-white text-xs font-semibold text-black disabled:opacity-50"
+            className="liquid-glass-light min-h-[44px] flex-1 rounded-full text-xs font-semibold disabled:opacity-50"
           >
             {recoveryBusy ? 'Salvando…' : 'Salvar Senha'}
           </button>
@@ -1159,7 +1283,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setLegalOpen(true)}
-            className="font-semibold text-up underline underline-offset-2"
+            className="font-semibold text-accent underline underline-offset-2"
           >
             Configurar
           </button>
@@ -1172,7 +1296,7 @@ export default function App() {
                 saveCookiePreferences({ analytics: false, thirdPartyEmbeds: true })
               )
             }
-            className="liquid-glass-btn min-h-[34px] rounded-xl px-2.5 text-[11px] font-semibold text-white"
+            className="liquid-glass-btn min-h-[34px] rounded-xl px-2.5 text-[11px] font-semibold"
           >
             Essenciais
           </button>
@@ -1183,7 +1307,7 @@ export default function App() {
                 saveCookiePreferences({ analytics: true, thirdPartyEmbeds: true })
               )
             }
-            className="liquid-glass-accent min-h-[34px] rounded-xl px-3 text-[11px] font-bold text-black"
+            className="liquid-glass-accent min-h-[34px] rounded-xl px-3 text-[11px] font-bold text-[#FFFFFF]"
           >
             Aceitar
           </button>
@@ -1194,7 +1318,7 @@ export default function App() {
   // Login screen (zero fake accounts, zero PINs)
   if (!user) {
     return (
-      <div className="min-h-dvh bg-[#0B0B0D]">
+      <div className="min-h-dvh bg-bg text-text">
         {!introDone && <AppIntroOverlay onFinish={() => setIntroDone(true)} />}
         <LoginView
           externalNotice={accountDeletedNotice}
@@ -1265,11 +1389,11 @@ export default function App() {
   if (user.suspended || user.banned) {
     const isBanned = Boolean(user.banned);
     return (
-      <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col items-center justify-center bg-[#0B0B0D] px-6 text-center text-text">
+      <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col items-center justify-center bg-bg px-6 text-center text-text">
         <div className="flex h-16 w-16 items-center justify-center rounded-full bg-down/15 text-down">
           <Ban size={28} strokeWidth={1.4} />
         </div>
-        <h1 className="mt-4 text-xl font-bold text-white">
+        <h1 className="mt-4 text-xl font-bold text-text">
           {isBanned ? 'Conta Banida Permanentemente' : 'Conta Suspensa'}
         </h1>
         <p className="mt-2 text-sm text-text-2">
@@ -1287,9 +1411,9 @@ export default function App() {
           <button
             type="button"
             onClick={handleLogout}
-            className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-white text-sm font-semibold text-[#132133]"
+            className="liquid-glass-light flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full text-sm font-semibold"
           >
-            <LogOut size={16} strokeWidth={1.5} className="text-[#132133]" />
+            <LogOut size={16} strokeWidth={1.5} />
             Voltar ao Login
           </button>
         </div>
@@ -1360,7 +1484,7 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-dvh bg-[#070709] text-text md:flex">
+    <div className="min-h-dvh bg-bg text-text md:flex">
       {!introDone && (
         <AppIntroOverlay
           reducedMotion={Boolean(user?.settings?.reducedMotion)}
@@ -1370,33 +1494,29 @@ export default function App() {
       {/* Desktop / Tablet Sidebar Navigation */}
       <aside
         aria-label="Navegação lateral"
-        className="hidden md:sticky md:top-0 md:flex md:h-dvh md:w-60 md:shrink-0 md:flex-col md:justify-between md:border-r md:border-white/[0.08] md:bg-[#0B0B0D] md:px-3 md:py-5 lg:w-64"
+        className="hidden md:sticky md:top-0 md:flex md:h-dvh md:w-60 md:shrink-0 md:flex-col md:justify-between md:gap-2.5 md:border-r md:border-hairline md:bg-surface-1/85 md:backdrop-blur-xl md:px-3 md:py-4 lg:w-64"
       >
-        <div className="space-y-6">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-0.5">
           <div className="flex items-center gap-2.5 px-2.5">
             <img
               src={APP_LOGO}
               alt={getBrandName()}
-              className="h-8 w-8 rounded-xl bg-black object-cover hairline"
+              className="h-8 w-8 rounded-xl bg-surface-2 object-cover hairline"
             />
-            <span className="text-lg font-bold tracking-tight text-white">{getBrandName()}</span>
+            <span className="text-lg font-bold tracking-tight text-text">{getBrandName()}</span>
           </div>
 
           <nav className="space-y-1">
             <button
               type="button"
               onClick={() => setTab('feed')}
-              className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
+              className={`flex w-full items-center gap-3 rounded-full px-3 py-2 text-sm font-medium transition ${
                 tab === 'feed'
-                  ? 'bg-surface-2 text-[#FFFFFF] hairline'
-                  : 'text-[#526B7E] hover:bg-surface-1 hover:text-white'
+                  ? 'liquid-glass-pill font-semibold text-text'
+                  : 'text-text-2 hover:bg-surface-2/60 hover:text-text'
               }`}
             >
-              <AnimatedIcon
-                icon={Home}
-                size={19}
-                className={tab === 'feed' ? 'text-[#FFFFFF]' : 'text-[#526B7E]'}
-              />
+              <GlassNavIcon name="feed" size={24} active={tab === 'feed'} />
               <span>Feed</span>
             </button>
 
@@ -1406,35 +1526,44 @@ export default function App() {
                 setTargetReelId(null);
                 setTab('reels');
               }}
-              className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
+              className={`flex w-full items-center gap-3 rounded-full px-3 py-2 text-sm font-medium transition ${
                 tab === 'reels'
-                  ? 'bg-surface-2 text-[#FFFFFF] hairline'
-                  : 'text-[#526B7E] hover:bg-surface-1 hover:text-white'
+                  ? 'liquid-glass-pill font-semibold text-text'
+                  : 'text-text-2 hover:bg-surface-2/60 hover:text-text'
               }`}
             >
-              <MinimalPlayIcon active={tab === 'reels'} />
+              <GlassNavIcon name="takes" size={24} active={tab === 'reels'} />
               <span>Takes</span>
             </button>
 
             <button
               type="button"
+              onClick={() => setTab('music')}
+              className={`flex w-full items-center gap-3 rounded-full px-3 py-2 text-sm font-medium transition ${
+                tab === 'music'
+                  ? 'liquid-glass-pill font-semibold text-text'
+                  : 'text-text-2 hover:bg-surface-2/60 hover:text-text'
+              }`}
+            >
+              <GlassNavIcon name="music" size={24} active={tab === 'music'} />
+              <span>Músicas</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setTab('chat')}
-              className={`flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-sm font-medium transition ${
+              className={`flex w-full items-center justify-between rounded-full px-3 py-2 text-sm font-medium transition ${
                 tab === 'chat'
-                  ? 'bg-surface-2 text-[#FFFFFF] hairline'
-                  : 'text-[#526B7E] hover:bg-surface-1 hover:text-white'
+                  ? 'liquid-glass-pill font-semibold text-text'
+                  : 'text-text-2 hover:bg-surface-2/60 hover:text-text'
               }`}
             >
               <span className="flex items-center gap-3">
-                <AnimatedIcon
-                  icon={MessageCircle}
-                  size={19}
-                  className={tab === 'chat' ? 'text-[#FFFFFF]' : 'text-[#526B7E]'}
-                />
+                <GlassNavIcon name="chat" size={24} active={tab === 'chat'} />
                 <span>Chat</span>
               </span>
               {unreadTotal > 0 && (
-                <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-white px-1.5 text-[11px] font-bold text-[#132133] tabular-nums">
+                <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-cta px-1.5 text-[11px] font-bold text-cta-text tabular-nums">
                   {unreadTotal}
                 </span>
               )}
@@ -1443,66 +1572,79 @@ export default function App() {
             <button
               type="button"
               onClick={() => setTab('crypto')}
-              className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
+              className={`flex w-full items-center gap-3 rounded-full px-3 py-2 text-sm font-medium transition ${
                 tab === 'crypto'
-                  ? 'bg-surface-2 text-[#FFFFFF] hairline'
-                  : 'text-[#526B7E] hover:bg-surface-1 hover:text-white'
+                  ? 'liquid-glass-pill font-semibold text-text'
+                  : 'text-text-2 hover:bg-surface-2/60 hover:text-text'
               }`}
             >
-              <AnimatedIcon
-                icon={TrendingUp}
-                size={19}
-                className={tab === 'crypto' ? 'text-[#FFFFFF]' : 'text-[#526B7E]'}
-              />
+              <GlassNavIcon name="crypto" size={24} active={tab === 'crypto'} />
               <span>Cripto</span>
             </button>
 
             <button
               type="button"
               onClick={() => setTab('profile')}
-              className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
+              className={`flex w-full items-center gap-3 rounded-full px-3 py-2 text-sm font-medium transition ${
                 tab === 'profile'
-                  ? 'bg-surface-2 text-[#FFFFFF] hairline'
-                  : 'text-[#526B7E] hover:bg-surface-1 hover:text-white'
+                  ? 'liquid-glass-pill font-semibold text-text'
+                  : 'text-text-2 hover:bg-surface-2/60 hover:text-text'
               }`}
             >
-              <AnimatedIcon
-                icon={User}
-                size={19}
-                className={tab === 'profile' ? 'text-[#FFFFFF]' : 'text-[#526B7E]'}
-              />
+              <GlassNavIcon name="profile" size={24} active={tab === 'profile'} />
               <span>Perfil</span>
             </button>
 
             <button
               type="button"
               onClick={() => setNotificationsOpen(true)}
-              className="flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-sm font-medium text-[#526B7E] transition hover:bg-surface-1 hover:text-white"
+              className={`flex w-full items-center justify-between rounded-full px-3 py-2 text-sm font-medium transition ${
+                notificationsOpen
+                  ? 'liquid-glass-pill font-semibold text-text'
+                  : 'text-text-2 hover:bg-surface-2/60 hover:text-text'
+              }`}
             >
               <span className="flex items-center gap-3">
-                <AnimatedIcon icon={Bell} variant="ring" alert={unreadNotifs > 0} size={19} />
+                <GlassNavIcon name="notifications" size={24} active={notificationsOpen || unreadNotifs > 0} />
                 <span>Notificações</span>
               </span>
               {unreadNotifs > 0 && (
-                <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-up/20 px-1.5 text-[11px] font-bold text-up tabular-nums">
+                <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-up/15 px-1.5 text-[11px] font-bold text-up tabular-nums">
                   {unreadNotifs}
                 </span>
               )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className={`flex w-full items-center gap-3 rounded-full px-3 py-2 text-sm font-medium transition ${
+                settingsOpen
+                  ? 'liquid-glass-pill font-semibold text-text'
+                  : 'text-text-2 hover:bg-surface-2/60 hover:text-text'
+              }`}
+            >
+              <GlassNavIcon name="settings" size={24} active={settingsOpen} />
+              <span>Configurações</span>
             </button>
 
             {canModerateUsers(user) && (
               <button
                 type="button"
                 onClick={() => setOwnerPanelOpen(true)}
-                className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-amber-300 transition hover:bg-surface-1"
+                className={`flex w-full items-center gap-3 rounded-full px-3 py-2 text-sm font-medium transition ${
+                  ownerPanelOpen
+                    ? 'liquid-glass-pill font-semibold text-amber-600 dark:text-amber-300'
+                    : 'text-amber-700 dark:text-amber-300 hover:bg-surface-2/60'
+                }`}
               >
-                <AnimatedIcon icon={Shield} size={19} />
+                <GlassNavIcon name="moderation" size={24} active={ownerPanelOpen} />
                 <span>Moderação</span>
               </button>
             )}
           </nav>
 
-          <div className="space-y-2 border-t border-white/[0.06] pt-4">
+          <div className="space-y-2 border-t border-hairline pt-3">
             <button
               type="button"
               onClick={() => {
@@ -1510,25 +1652,42 @@ export default function App() {
                 setComposerNiche('');
                 setComposerOpen(true);
               }}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-white py-2.5 text-xs font-bold text-[#132133] transition hover:bg-white/90 active:scale-[0.98]"
+              className="liquid-glass-light flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-bold"
             >
-              <AnimatedIcon icon={SquarePen} size={15} className="text-[#132133]" />
+              <AnimatedIcon icon={SquarePen} size={15} />
               <span>Criar publicação</span>
             </button>
 
             <button
               type="button"
               onClick={() => setStoryComposerOpen(true)}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-surface-1 py-2 text-xs font-semibold text-text-2 hairline transition hover:bg-surface-2 hover:text-white"
+              className="liquid-glass-btn flex w-full items-center justify-center gap-2 rounded-xl py-2 text-xs font-semibold"
             >
-              <AnimatedIcon icon={Plus} size={14} className="text-[#2C647E]" />
+              <AnimatedIcon icon={Plus} size={14} className="text-accent" />
               <span>Novo Momento</span>
             </button>
           </div>
         </div>
 
-        <div className="border-t border-white/[0.06] pt-3">
-          <div className="flex items-center gap-1.5 rounded-xl bg-surface-1 p-1.5 hairline">
+        <div className="shrink-0 space-y-2 border-t border-hairline pt-2.5">
+          {tab !== 'reels' && !activeCall && !incomingCall && (
+            <SidebarMusicDock
+              currentTrack={currentTrack}
+              isPlaying={musicPlaying}
+              progressSec={musicProgressSec}
+              durationSec={musicDurationSec}
+              onOpenNowPlaying={() => setNowPlayingOpen(true)}
+              onTogglePlayPause={toggleCatalogPlayPause}
+              onNext={() => stepCatalogTrack(1)}
+              onClose={() => {
+                audioRef.current?.pause();
+                setMusicPlaying(false);
+                setCurrentTrack(null);
+                setNowPlayingOpen(false);
+              }}
+            />
+          )}
+          <div className="flex items-center gap-1.5 rounded-xl bg-surface-2/80 p-1.5 hairline">
             <div
               role="button"
               tabIndex={0}
@@ -1539,12 +1698,12 @@ export default function App() {
                   setTab('profile');
                 }
               }}
-              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-lg px-1.5 py-1 text-left transition hover:bg-surface-2"
+              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-lg px-1.5 py-1 text-left transition hover:bg-surface-3/60"
             >
               <Avatar name={user.name} src={user.avatar} size={34} />
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1">
-                  <span className="truncate text-xs font-semibold text-white">{user.name}</span>
+                  <span className="truncate text-xs font-semibold text-text">{user.name}</span>
                   <VerifiedBadge
                     tier={resolveBadgeTier(user)}
                     verified={user.verified}
@@ -1561,7 +1720,7 @@ export default function App() {
               onClick={() => setAccountSwitcherOpen(true)}
               aria-label="Trocar de perfil"
               title="Trocar de perfil"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#526B7E] transition hover:bg-surface-2 hover:text-white"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-text-3 transition hover:bg-surface-3/60 hover:text-text"
             >
               <AnimatedIcon icon={ArrowLeftRight} size={15} />
             </button>
@@ -1569,7 +1728,7 @@ export default function App() {
         </div>
       </aside>
 
-      <div className="relative mx-auto min-h-dvh w-full max-w-md bg-[#0B0B0D] sm:border-x sm:border-white/[0.06] md:mx-0 md:max-w-none md:min-w-0 md:flex-1 md:border-x-0">
+      <div className="relative mx-auto min-h-dvh w-full max-w-md bg-bg sm:border-x sm:border-hairline md:mx-0 md:max-w-none md:min-w-0 md:flex-1 md:border-x-0">
         <main
           className="min-h-dvh"
           onPointerDown={() => {
@@ -1577,7 +1736,7 @@ export default function App() {
           }}
         >
           {tab === 'feed' && (
-            <div className="md:mx-auto md:min-h-dvh md:max-w-3xl lg:max-w-4xl md:border-x md:border-white/[0.06]">
+            <div className="md:mx-auto md:min-h-dvh md:max-w-3xl lg:max-w-4xl md:border-x md:border-hairline">
             <FeedView
               user={user}
               accounts={accounts}
@@ -1604,6 +1763,7 @@ export default function App() {
               }}
               onOpenStoryComposer={() => setStoryComposerOpen(true)}
               onOpenNotifications={() => setNotificationsOpen(true)}
+              onOpenSettings={() => setSettingsOpen(true)}
               onViewStories={(items, index, title) =>
                 setStoryViewer({ open: true, items, index, title, highlightId: null })
               }
@@ -1614,7 +1774,7 @@ export default function App() {
           )}
 
           {tab === 'reels' && (
-            <div className="md:mx-auto md:min-h-dvh md:max-w-md md:border-x md:border-white/[0.06]">
+            <div className="md:mx-auto md:min-h-dvh md:max-w-md md:border-x md:border-hairline">
             <ReelsView
               user={user}
               accounts={accounts}
@@ -1651,6 +1811,30 @@ export default function App() {
             </div>
           )}
 
+          {tab === 'music' && (
+            <div className="md:mx-auto md:min-h-dvh md:max-w-4xl md:border-x md:border-hairline">
+              <MusicView
+                user={user}
+                currentTrack={currentTrack}
+                isPlaying={musicPlaying}
+                queue={musicQueue}
+                recentTracks={recentTracks}
+                onPlayTrack={(track, queueList) => startCatalogTrack(track, queueList)}
+                onTogglePlayPause={toggleCatalogPlayPause}
+                onAddToQueue={(track) => {
+                  setMusicQueue((prev) =>
+                    prev.some((t) => t.id === track.id) ? prev : [...prev, track]
+                  );
+                }}
+                onSetBioSong={(bioTrack) => {
+                  updateUser(user.id, { bioSong: bioTrack });
+                  refreshAll();
+                }}
+                onOpenNowPlaying={() => setNowPlayingOpen(true)}
+              />
+            </div>
+          )}
+
           {(tab === 'chat' || tab === 'crypto') &&
             Boolean(user.settings?.protectChatCryptoWithPin && user.security?.pinHash) &&
             !chatCryptoUnlocked && (
@@ -1675,12 +1859,12 @@ export default function App() {
                       setTabPinBusy(false);
                     }
                   }}
-                  className="w-full max-w-sm rounded-3xl bg-surface-1 p-6 text-center shadow-2xl hairline"
+                  className="liquid-glass w-full max-w-sm rounded-3xl p-6 text-center shadow-2xl"
                 >
-                  <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#2C647E]/20 text-[#2C647E] hairline">
-                    <AnimatedIcon icon={Lock} variant="tap" size={24} className="text-[#FFFFFF]" />
+                  <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-accent/15 text-accent hairline">
+                    <AnimatedIcon icon={Lock} variant="tap" size={24} className="text-accent" />
                   </div>
-                  <h2 className="mt-4 text-base font-bold text-white">
+                  <h2 className="mt-4 text-base font-bold text-text">
                     {tab === 'chat' ? 'Chat protegido por PIN' : 'Cripto protegido por PIN'}
                   </h2>
                   <p className="mt-1 text-xs leading-relaxed text-text-3">
@@ -1698,7 +1882,7 @@ export default function App() {
                       setTabPinDraft(e.target.value.replace(/\D/g, '').slice(0, 4));
                     }}
                     placeholder="••••"
-                    className="mt-4 w-full rounded-xl bg-[#0B0B0D] px-4 py-3 text-center font-mono text-lg tracking-[0.55em] text-white outline-none hairline placeholder:text-text-3"
+                    className="mt-4 w-full rounded-xl bg-surface-1 px-4 py-3 text-center font-mono text-lg tracking-[0.55em] text-text outline-none hairline placeholder:text-text-3"
                   />
 
                   {tabPinError && (
@@ -1708,7 +1892,7 @@ export default function App() {
                   <button
                     type="submit"
                     disabled={tabPinBusy || tabPinDraft.length < 4}
-                    className="liquid-glass-accent mt-4 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full text-xs font-semibold text-white disabled:opacity-45"
+                    className="liquid-glass-light mt-4 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full text-xs font-semibold disabled:opacity-45"
                   >
                     {tabPinBusy ? 'Verificando…' : 'Desbloquear acesso'}
                   </button>
@@ -1735,6 +1919,7 @@ export default function App() {
               onReport={(target) => setReportTarget(target)}
               onInspectAccount={(acct) => setInspectingCommentAuthorState(acct)}
               onThreadActiveChange={(active, chatId) => {
+                setChatThreadOpen(active);
                 openChatThreadRef.current = active ? (chatId ?? null) : null;
                 if (active) setNavVisible(false);
               }}
@@ -1766,24 +1951,19 @@ export default function App() {
               posts={posts}
               stories={stories}
               highlights={highlights}
-              loginActivity={loginActivity}
               onEditProfile={() => setEditProfileOpen(true)}
-              onOpenOwnerPanel={() => setOwnerPanelOpen(true)}
               onOpenConnections={() => setConnectionsOpen(true)}
               onOpenBioMusicPicker={() => {
                 setBioMusicPickerOpen(true);
               }}
               onOpenAccountSwitcher={() => setAccountSwitcherOpen(true)}
+              onOpenSettings={() => setSettingsOpen(true)}
               onReturnPersonalOwner={() => {
                 const owner = returnFromOfficialAccount();
                 if (owner) {
                   setUser(owner);
                   refreshAll();
                 }
-              }}
-              onSwitchedAccount={(u) => {
-                setUser(u);
-                refreshAll();
               }}
               onOpenQrShare={() => setQrShareOpen(true)}
               onOpenStoryComposer={() => setStoryComposerOpen(true)}
@@ -1804,14 +1984,7 @@ export default function App() {
                 setActiveChatId(thread.id);
                 setTab('chat');
               }}
-              onReport={(target) => setReportTarget(target)}
               onSettingsUpdated={refreshAll}
-              onLockNow={() => {
-                setChatCryptoUnlocked(false);
-                setAppLocked(true);
-              }}
-              onLogout={handleLogout}
-              onOpenLegal={() => setLegalOpen(true)}
             />
             </div>
           )}
@@ -1823,10 +1996,10 @@ export default function App() {
             type="button"
             onClick={revealNav}
             aria-label="Mostrar abas de navegação"
-            className="fixed bottom-0 left-1/2 z-40 flex h-6 w-full max-w-md -translate-x-1/2 items-center justify-center bg-gradient-to-t from-[#0B0B0D]/85 to-transparent pb-[env(safe-area-inset-bottom)] transition md:hidden"
+            className="fixed bottom-0 left-1/2 z-40 flex h-6 w-full max-w-md -translate-x-1/2 items-center justify-center bg-gradient-to-t from-bg/85 to-transparent pb-[env(safe-area-inset-bottom)] transition md:hidden"
           >
             <span className="flex items-center gap-1.5">
-              <span className="h-1 w-16 rounded-full bg-white/40 transition-all hover:w-20 hover:bg-white/75" />
+              <span className="h-1 w-16 rounded-full bg-text/30 transition-all hover:w-20 hover:bg-text/60" />
               {unreadTotal > 0 && <span className="h-1.5 w-1.5 rounded-full bg-up" />}
             </span>
           </button>
@@ -1836,7 +2009,7 @@ export default function App() {
           aria-label="Navegação principal"
           onMouseEnter={() => scheduleNavHide(4000)}
           onTouchStart={() => scheduleNavHide(4000)}
-          className={`fixed bottom-0 left-1/2 z-40 grid h-[calc(3.5rem+env(safe-area-inset-bottom))] w-full max-w-md -translate-x-1/2 grid-cols-5 items-center bg-[#0B0B0D]/95 px-1.5 pb-[env(safe-area-inset-bottom)] backdrop-blur-lg hairline-t transition-all duration-200 ease-out md:hidden ${
+          className={`fixed bottom-0 left-1/2 z-40 grid h-[calc(3.65rem+env(safe-area-inset-bottom))] w-full max-w-md -translate-x-1/2 grid-cols-6 items-center bg-surface-1/92 px-1 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl hairline-t transition-all duration-200 ease-out md:hidden ${
             navVisible
               ? 'translate-y-0 opacity-100'
               : 'pointer-events-none translate-y-full opacity-0'
@@ -1849,14 +2022,10 @@ export default function App() {
               scheduleNavHide(650);
             }}
             className={`flex min-h-[42px] flex-col items-center justify-center gap-0.5 transition whitespace-nowrap shrink-0 ${
-              tab === 'feed' ? 'text-[#FFFFFF]' : 'text-[#526B7E] hover:text-text-2'
+              tab === 'feed' ? 'text-text font-semibold' : 'text-text-3 hover:text-text-2'
             }`}
           >
-            <AnimatedIcon
-              icon={Home}
-              size={18}
-              className={tab === 'feed' ? 'text-[#FFFFFF]' : 'text-[#526B7E]'}
-            />
+            <GlassNavIcon name="feed" size={22} active={tab === 'feed'} />
             <span className="text-[10px] font-medium">Feed</span>
           </button>
 
@@ -1868,11 +2037,25 @@ export default function App() {
               scheduleNavHide(650);
             }}
             className={`flex min-h-[42px] flex-col items-center justify-center gap-0.5 transition whitespace-nowrap shrink-0 ${
-              tab === 'reels' ? 'text-[#FFFFFF]' : 'text-[#526B7E] hover:text-text-2'
+              tab === 'reels' ? 'text-text font-semibold' : 'text-text-3 hover:text-text-2'
             }`}
           >
-            <MinimalPlayIcon active={tab === 'reels'} />
+            <GlassNavIcon name="takes" size={22} active={tab === 'reels'} />
             <span className="text-[10px] font-medium">Takes</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setTab('music');
+              scheduleNavHide(650);
+            }}
+            className={`flex min-h-[42px] flex-col items-center justify-center gap-0.5 transition whitespace-nowrap shrink-0 ${
+              tab === 'music' ? 'text-text font-semibold' : 'text-text-3 hover:text-text-2'
+            }`}
+          >
+            <GlassNavIcon name="music" size={22} active={tab === 'music'} />
+            <span className="text-[10px] font-medium">Músicas</span>
           </button>
 
           <button
@@ -1882,17 +2065,13 @@ export default function App() {
               scheduleNavHide(650);
             }}
             className={`relative flex min-h-[42px] flex-col items-center justify-center gap-0.5 transition whitespace-nowrap shrink-0 ${
-              tab === 'chat' ? 'text-[#FFFFFF]' : 'text-[#526B7E] hover:text-text-2'
+              tab === 'chat' ? 'text-text font-semibold' : 'text-text-3 hover:text-text-2'
             }`}
           >
             <div className="relative">
-              <AnimatedIcon
-                icon={MessageCircle}
-                size={18}
-                className={tab === 'chat' ? 'text-[#FFFFFF]' : 'text-[#526B7E]'}
-              />
+              <GlassNavIcon name="chat" size={22} active={tab === 'chat'} />
               {unreadTotal > 0 && (
-                <span className="absolute -right-2 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-white px-1 text-[9px] font-bold text-[#132133] tabular-nums">
+                <span className="absolute -right-2 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-cta px-1 text-[9px] font-bold text-cta-text tabular-nums">
                   {unreadTotal}
                 </span>
               )}
@@ -1907,14 +2086,10 @@ export default function App() {
               scheduleNavHide(650);
             }}
             className={`flex min-h-[42px] flex-col items-center justify-center gap-0.5 transition whitespace-nowrap shrink-0 ${
-              tab === 'crypto' ? 'text-[#FFFFFF]' : 'text-[#526B7E] hover:text-text-2'
+              tab === 'crypto' ? 'text-text font-semibold' : 'text-text-3 hover:text-text-2'
             }`}
           >
-            <AnimatedIcon
-              icon={TrendingUp}
-              size={18}
-              className={tab === 'crypto' ? 'text-[#FFFFFF]' : 'text-[#526B7E]'}
-            />
+            <GlassNavIcon name="crypto" size={22} active={tab === 'crypto'} />
             <span className="text-[10px] font-medium">Cripto</span>
           </button>
 
@@ -1925,14 +2100,10 @@ export default function App() {
               scheduleNavHide(650);
             }}
             className={`flex min-h-[42px] flex-col items-center justify-center gap-0.5 transition whitespace-nowrap shrink-0 ${
-              tab === 'profile' ? 'text-[#FFFFFF]' : 'text-[#526B7E] hover:text-text-2'
+              tab === 'profile' ? 'text-text font-semibold' : 'text-text-3 hover:text-text-2'
             }`}
           >
-            <AnimatedIcon
-              icon={User}
-              size={19}
-              className={tab === 'profile' ? 'text-[#FFFFFF]' : 'text-[#526B7E]'}
-            />
+            <GlassNavIcon name="profile" size={22} active={tab === 'profile'} />
             <span className="text-[10px] font-medium">Perfil</span>
           </button>
         </nav>
@@ -2132,6 +2303,41 @@ export default function App() {
           onRefresh={refreshAll}
         />
 
+        <SettingsSheet
+          open={settingsOpen}
+          onClose={() => setSettingsOpen(false)}
+          user={user}
+          accounts={accounts}
+          chats={chats}
+          posts={posts}
+          loginActivity={loginActivity}
+          connectedCount={(user.connections || []).filter((c) => c.connected && c.showOnProfile).length}
+          onEditProfile={() => setEditProfileOpen(true)}
+          onOpenOwnerPanel={() => setOwnerPanelOpen(true)}
+          onOpenConnections={() => setConnectionsOpen(true)}
+          onOpenQrShare={() => setQrShareOpen(true)}
+          onOpenAccountSwitcher={() => setAccountSwitcherOpen(true)}
+          onReturnPersonalOwner={() => {
+            const owner = returnFromOfficialAccount();
+            if (owner) {
+              setUser(owner);
+              refreshAll();
+            }
+          }}
+          onSwitchedAccount={(u) => {
+            setUser(u);
+            refreshAll();
+          }}
+          onReport={(target) => setReportTarget(target)}
+          onSettingsUpdated={refreshAll}
+          onLockNow={() => {
+            setChatCryptoUnlocked(false);
+            setAppLocked(true);
+          }}
+          onLogout={handleLogout}
+          onOpenLegal={() => setLegalOpen(true)}
+        />
+
         <ReportModal
           open={Boolean(reportTarget)}
           target={reportTarget}
@@ -2143,8 +2349,8 @@ export default function App() {
         <CallOverlay call={activeCall} onEnd={() => setActiveCall(null)} />
 
         {incomingCall && !activeCall && (
-          <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/80 px-5 backdrop-blur-md">
-            <div className="w-full max-w-sm rounded-3xl bg-[#131317] p-6 text-center shadow-2xl hairline">
+          <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/65 px-5 backdrop-blur-md">
+            <div className="liquid-glass w-full max-w-sm rounded-3xl p-6 text-center shadow-2xl">
               <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-full ring-2 ring-up/50">
                 <Avatar name={incomingCall.fromName} src={incomingCall.fromAvatar} size={76} />
               </div>
@@ -2152,7 +2358,7 @@ export default function App() {
                 <PhoneIncoming size={12} strokeWidth={1.5} />
                 {incomingCall.video ? 'Chamada de Vídeo Recebida' : 'Chamada de Voz Recebida'}
               </div>
-              <h3 className="mt-2.5 text-lg font-bold text-white">{incomingCall.fromName}</h3>
+              <h3 className="mt-2.5 text-lg font-bold text-text">{incomingCall.fromName}</h3>
               <p className="mt-1 text-xs text-text-3">Conectando em tempo real…</p>
 
               <div className="mt-6 flex items-center justify-center gap-4">
@@ -2172,7 +2378,7 @@ export default function App() {
                       }
                     );
                   }}
-                  className="flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-full bg-down px-4 text-sm font-semibold text-white transition active:scale-95"
+                  className="flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-full bg-down px-4 text-sm font-semibold text-[#FFFFFF] transition active:scale-95"
                 >
                   <PhoneOff size={18} strokeWidth={1.5} />
                   Recusar
@@ -2208,13 +2414,13 @@ export default function App() {
         )}
 
         {user.warningMessage && (
-          <div className="fixed inset-0 z-[85] flex items-center justify-center bg-black/80 px-5 backdrop-blur-md">
-            <div className="w-full max-w-sm rounded-3xl bg-[#131317] p-6 text-center shadow-2xl hairline">
-              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-amber-500/15 text-amber-300">
+          <div className="fixed inset-0 z-[85] flex items-center justify-center bg-black/65 px-5 backdrop-blur-md">
+            <div className="w-full max-w-sm rounded-3xl bg-surface-1 p-6 text-center shadow-2xl hairline">
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-300">
                 <AlertTriangle size={26} strokeWidth={1.4} />
               </div>
-              <h3 className="mt-4 text-lg font-bold text-white">Aviso da Administração</h3>
-              <p className="mt-2 rounded-2xl bg-surface-1 px-4 py-3 text-sm leading-relaxed text-text-2 hairline">
+              <h3 className="mt-4 text-lg font-bold text-text">Aviso da Administração</h3>
+              <p className="mt-2 rounded-2xl bg-surface-2 px-4 py-3 text-sm leading-relaxed text-text-2 hairline">
                 {user.warningMessage}
               </p>
               <button
@@ -2224,7 +2430,7 @@ export default function App() {
                   if (updated) setUser(updated);
                   refreshAll();
                 }}
-                className="mt-5 flex min-h-[44px] w-full items-center justify-center rounded-full bg-white text-sm font-semibold text-black transition active:scale-[0.98]"
+                className="liquid-glass-light mt-5 flex min-h-[44px] w-full items-center justify-center rounded-full text-sm font-semibold"
               >
                 Entendi e Ciente
               </button>
@@ -2237,9 +2443,97 @@ export default function App() {
           onClose={() => setLegalOpen(false)}
           onPreferencesSaved={(prefs) => setCookiePrefs(prefs)}
         />
+        <audio
+          ref={audioRef}
+          preload="none"
+          onTimeUpdate={(e) => {
+            const el = e.currentTarget;
+            setMusicProgressSec(el.currentTime || 0);
+            if (Number.isFinite(el.duration) && el.duration > 0) {
+              setMusicDurationSec(el.duration);
+            }
+          }}
+          onLoadedMetadata={(e) => {
+            const el = e.currentTarget;
+            if (Number.isFinite(el.duration) && el.duration > 0) {
+              setMusicDurationSec(el.duration);
+            }
+          }}
+          onEnded={() => stepCatalogTrack(1)}
+        />
+        <MusicPlayerOverlay
+          currentTrack={currentTrack}
+          isPlaying={musicPlaying}
+          progressSec={musicProgressSec}
+          durationSec={musicDurationSec}
+          shuffle={musicShuffle}
+          repeatMode={musicRepeat}
+          muted={musicMuted}
+          queue={musicQueue}
+          nowPlayingOpen={nowPlayingOpen}
+          hideMiniBar={tab === 'reels' || Boolean(activeCall) || Boolean(incomingCall)}
+          hasNavVisible={navVisible}
+          dockTopOnMobile={tab === 'chat' && chatThreadOpen}
+          bioSongId={user.bioSong?.id}
+          onSetNowPlayingOpen={setNowPlayingOpen}
+          onTogglePlayPause={toggleCatalogPlayPause}
+          onPrev={() => stepCatalogTrack(-1)}
+          onNext={() => stepCatalogTrack(1)}
+          onSeek={(sec) => {
+            if (audioRef.current) {
+              audioRef.current.currentTime = sec;
+            }
+            setMusicProgressSec(sec);
+          }}
+          onToggleShuffle={() => setMusicShuffle((v) => !v)}
+          onCycleRepeat={() =>
+            setMusicRepeat((prev) => (prev === 'off' ? 'all' : prev === 'all' ? 'one' : 'off'))
+          }
+          onToggleMute={() => setMusicMuted((v) => !v)}
+          onSelectFromQueue={(trk) => startCatalogTrack(trk)}
+          onSetBioSong={(bioTrack) => {
+            updateUser(user.id, { bioSong: bioTrack });
+            refreshAll();
+          }}
+          onCloseMiniPlayer={() => {
+            audioRef.current?.pause();
+            setMusicPlaying(false);
+            setCurrentTrack(null);
+            setNowPlayingOpen(false);
+          }}
+        />
         {cookieBannerEl}
         {ownerPanelEl}
         {recoveryModalEl}
+
+        {screenVeiled && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Tela protegida"
+            onClick={() => setScreenVeiled(false)}
+            className="fixed inset-0 z-[120] flex flex-col items-center justify-center bg-bg/90 px-6 backdrop-blur-2xl"
+          >
+            <div className="liquid-glass w-full max-w-xs rounded-3xl p-6 text-center shadow-2xl">
+              <img
+                src={APP_LOGO}
+                alt={getBrandName()}
+                className="mx-auto h-14 w-14 rounded-2xl object-cover shadow-md hairline"
+              />
+              <h2 className="mt-4 text-base font-bold text-text">SYNQ Protegido</h2>
+              <p className="mt-1 text-xs leading-relaxed text-text-3">
+                Cortina de privacidade ativa enquanto a janela estava em segundo plano.
+              </p>
+              <button
+                type="button"
+                onClick={() => setScreenVeiled(false)}
+                className="liquid-glass-light mt-5 flex min-h-[42px] w-full items-center justify-center rounded-full text-xs font-semibold"
+              >
+                Toque para retomar
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

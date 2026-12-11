@@ -16,6 +16,7 @@ import { searchDirectDexScreener } from '@/services/cryptoClientFallback';
 import { Sparkline } from '@/components/Sparkline';
 import { Sheet } from '@/components/Sheet';
 import { AnimatedIcon } from '@/components/AnimatedIcon';
+import { GlassNavIcon } from '@/components/GlassNavIcon';
 import { getSupabaseAuthToken } from '@/services/cloudSync';
 import { formatPrice, sanitizeExternalUrl } from '@/utils/format';
 
@@ -327,11 +328,14 @@ export function CryptoView({
 
   return (
     <div className="pb-20">
-      <header className="sticky top-0 z-20 bg-[#0B0B0D]/95 px-4 pt-3 pb-2.5 backdrop-blur-md hairline-b">
+      <header className="sticky top-0 z-20 bg-bg/95 px-4 pt-3 pb-2.5 backdrop-blur-md hairline-b">
         <div className="flex items-center justify-between gap-2">
-          <div>
-            <h1 className="text-base font-bold tracking-tight text-white">Cripto &amp; Memecoins</h1>
-            <p className="text-[10px] text-text-3">DexScreener + Mercado Global ao Vivo</p>
+          <div className="flex items-center gap-2.5">
+            <GlassNavIcon name="crypto" size={34} />
+            <div>
+              <h1 className="text-base font-bold tracking-tight text-text">Cripto &amp; Memecoins</h1>
+              <p className="text-[10px] text-text-3">DexScreener + Mercado Global ao Vivo</p>
+            </div>
           </div>
           {onRefresh && (
             <button
@@ -339,13 +343,13 @@ export function CryptoView({
               disabled={loading}
               onClick={onRefresh}
               aria-label="Atualizar cotações"
-              className="flex h-8 items-center gap-1.5 rounded-lg bg-surface-1 px-2.5 text-[11px] font-semibold text-white hairline hover:bg-surface-2 disabled:opacity-50 shrink-0"
+              className="flex h-8 items-center gap-1.5 rounded-lg bg-surface-1 px-2.5 text-[11px] font-semibold text-text hairline hover:bg-surface-2 disabled:opacity-50 shrink-0"
             >
               <AnimatedIcon
                 icon={RefreshCw}
                 variant="spin"
                 size={12}
-                className={loading ? 'animate-spin text-[#FFFFFF]' : 'text-[#526B7E]'}
+                className={loading ? 'animate-spin text-accent' : 'text-text-3'}
               />
               Atualizar
             </button>
@@ -368,8 +372,8 @@ export function CryptoView({
               onClick={() => setFilter(tab.id)}
               className={`rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition whitespace-nowrap shrink-0 ${
                 filter === tab.id
-                  ? 'bg-white text-black'
-                  : 'bg-surface-1 text-text-2 hover:text-white hairline'
+                  ? 'bg-cta text-cta-text'
+                  : 'bg-surface-1 text-text-2 hover:text-text hairline'
               }`}
             >
               {tab.label}
@@ -379,7 +383,7 @@ export function CryptoView({
 
         {/* Real-time Search across thousands of DexScreener memecoins & coins */}
         <div className="mt-2.5 flex items-center gap-2 rounded-xl bg-surface-1 px-3 py-2 hairline">
-          <Search size={14} strokeWidth={1.5} className="shrink-0 text-[#526B7E]" />
+          <Search size={14} strokeWidth={1.5} className="shrink-0 text-text-3" />
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -387,14 +391,14 @@ export function CryptoView({
             className="w-full bg-transparent text-xs text-text outline-none placeholder:text-text-3"
           />
           {searchingRemote && (
-            <RefreshCw size={12} strokeWidth={1.5} className="shrink-0 animate-spin text-[#2C647E]" />
+            <RefreshCw size={12} strokeWidth={1.5} className="shrink-0 animate-spin text-accent" />
           )}
           {query && (
             <button
               type="button"
               onClick={() => setQuery('')}
               aria-label="Limpar busca"
-              className="text-[#526B7E] hover:text-white"
+              className="text-text-3 hover:text-text"
             >
               <AnimatedIcon icon={X} size={13} />
             </button>
@@ -407,8 +411,8 @@ export function CryptoView({
         <div className="rounded-2xl bg-surface-1 p-3.5 hairline">
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
-                <SlidersHorizontal size={14} strokeWidth={1.5} className="text-[#2C647E]" />
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-text">
+                <SlidersHorizontal size={14} strokeWidth={1.5} className="text-accent" />
                 Filtro Quantitativo · Destaque Estatístico 24h
               </div>
               <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-text-3">
@@ -431,9 +435,9 @@ export function CryptoView({
               type="button"
               disabled={aiPickLoading || visible.length === 0}
               onClick={() => void handleRunAiFilter()}
-              className="flex h-8 items-center gap-1.5 rounded-lg bg-up px-3 text-[11px] font-bold text-[#132133] transition hover:opacity-90 disabled:opacity-45 shrink-0"
+              className="liquid-glass-accent flex h-8 items-center gap-1.5 rounded-lg px-3 text-[11px] font-bold transition hover:opacity-90 disabled:opacity-45 shrink-0"
             >
-              <AnimatedIcon icon={SlidersHorizontal} size={12} className="text-[#132133]" />
+              <AnimatedIcon icon={SlidersHorizontal} size={12} />
               {aiPickLoading ? 'Processando…' : aiPick ? 'Recalcular Índice' : 'Análise Quantitativa'}
             </button>
           </div>
@@ -445,18 +449,18 @@ export function CryptoView({
           )}
 
           {aiPick && (
-            <div className="mt-3 space-y-2.5 rounded-xl bg-[#0B0B0D] p-3 hairline">
+            <div className="mt-3 space-y-2.5 rounded-xl bg-surface-2 p-3 hairline">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="inline-flex items-center gap-1 rounded bg-up/15 px-1.5 py-0.5 text-[10px] font-bold text-up">
                       <Flame size={10} strokeWidth={1.5} /> ÍNDICE QUANT {aiPick.score}/100
                     </span>
-                    <span className="text-xs font-bold text-white">
+                    <span className="text-xs font-bold text-text">
                       {aiPick.bestSymbol} · {aiPick.bestName}
                     </span>
                   </div>
-                  <p className="mt-1 text-xs font-medium text-white">{aiPick.headlinePtBr}</p>
+                  <p className="mt-1 text-xs font-medium text-text">{aiPick.headlinePtBr}</p>
                 </div>
 
                 <div className="shrink-0 text-right">
@@ -480,11 +484,11 @@ export function CryptoView({
                   </div>
                   <div>
                     <span className="text-text-3">Índice Força Compradora</span>
-                    <div className="font-mono font-bold text-white">{aiPick.quantMetrics.buyPressurePct}%</div>
+                    <div className="font-mono font-bold text-text">{aiPick.quantMetrics.buyPressurePct}%</div>
                   </div>
                   <div>
                     <span className="text-text-3">Volatilidade</span>
-                    <div className="font-mono font-bold text-white">{aiPick.quantMetrics.volatility24hPct}%</div>
+                    <div className="font-mono font-bold text-text">{aiPick.quantMetrics.volatility24hPct}%</div>
                   </div>
                   <div className="hidden sm:block">
                     <span className="text-text-3">Risco / Retorno</span>
@@ -517,7 +521,7 @@ export function CryptoView({
                         onClick={() => openAssetById(ru.assetId, ru.symbol)}
                         className="rounded-lg bg-surface-1 px-2.5 py-1.5 text-left hover:bg-surface-2 hairline"
                       >
-                        <div className="flex items-center justify-between text-[11px] font-semibold text-white">
+                        <div className="flex items-center justify-between text-[11px] font-semibold text-text">
                           <span>{ru.symbol}</span>
                           <span className="font-mono text-up">{Math.round(ru.probAltaPct)}%</span>
                         </div>
@@ -531,9 +535,9 @@ export function CryptoView({
               <button
                 type="button"
                 onClick={() => openAssetById(aiPick.bestAssetId, aiPick.bestSymbol)}
-                className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-white py-2 text-xs font-semibold text-[#132133] hover:bg-white/90"
+                className="liquid-glass-light flex w-full items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold"
               >
-                <AnimatedIcon icon={TrendingUp} size={13} className="text-[#132133]" />
+                <AnimatedIcon icon={TrendingUp} size={13} />
                 Abrir {aiPick.bestSymbol} &amp; Ver Análise Estatística
               </button>
             </div>
@@ -554,7 +558,7 @@ export function CryptoView({
               <button
                 type="button"
                 onClick={onRefresh}
-                className="rounded-full bg-white px-4 py-2 text-xs font-semibold text-black"
+                className="rounded-full bg-cta px-4 py-2 text-xs font-semibold text-cta-text"
               >
                 Tentar novamente
               </button>
@@ -567,7 +571,7 @@ export function CryptoView({
               : 'Nenhum token encontrado. Digite pelo menos 2 caracteres para buscar na DexScreener.'}
           </p>
         ) : (
-          <div className="divide-y divide-white/[0.06] md:grid md:grid-cols-2 md:gap-2.5 md:divide-y-0 md:px-4 md:pb-4 lg:grid-cols-3">
+          <div className="divide-y divide-hairline md:grid md:grid-cols-2 md:gap-2.5 md:divide-y-0 md:px-4 md:pb-4 lg:grid-cols-3">
             {visible.map((asset) => {
               const up = asset.change24h >= 0;
               const chainTag = formatChainBadge(asset.chainId);
@@ -593,13 +597,13 @@ export function CryptoView({
                           className="h-8 w-8 shrink-0 rounded-full bg-surface-2 object-cover"
                         />
                       ) : (
-                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-surface-2 text-[10px] font-bold text-white">
+                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-surface-2 text-[10px] font-bold text-text">
                           {asset.symbol.slice(0, 3)}
                         </div>
                       )}
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
-                          <span className="truncate text-sm font-semibold text-white">
+                          <span className="truncate text-sm font-semibold text-text">
                             {asset.symbol}
                           </span>
                           {chainTag && (
@@ -608,7 +612,7 @@ export function CryptoView({
                             </span>
                           )}
                           {asset.category === 'meme' && !chainTag && (
-                            <span className="rounded bg-amber-500/15 px-1 py-0.5 text-[9px] font-semibold text-amber-300">
+                            <span className="rounded bg-amber-500/15 px-1 py-0.5 text-[9px] font-semibold text-amber-600 dark:text-amber-300">
                               MEME
                             </span>
                           )}
@@ -623,7 +627,7 @@ export function CryptoView({
                     <Sparkline data={asset.sparkline} up={up} width={58} height={24} />
 
                     <div className="min-w-[80px] text-right shrink-0">
-                      <div className="font-mono text-xs font-semibold tabular-nums text-white">
+                      <div className="font-mono text-xs font-semibold tabular-nums text-text">
                         ${formatPrice(asset.price)}
                       </div>
                       <div
@@ -643,7 +647,7 @@ export function CryptoView({
                     onClick={() => onToggleStar(asset.id)}
                     aria-label={`Favoritar ${asset.symbol}`}
                     className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition ${
-                      asset.starred ? 'text-[#FFFFFF]' : 'text-[#526B7E] hover:text-white'
+                      asset.starred ? 'text-accent' : 'text-text-3 hover:text-text'
                     }`}
                   >
                     <AnimatedIcon
@@ -663,7 +667,7 @@ export function CryptoView({
 
       {/* Fixed Educational / Mathematical Financial Compliance Footer */}
       <footer className="mx-4 mt-4 rounded-2xl bg-surface-1/80 p-3.5 text-[11px] leading-relaxed text-text-3 hairline">
-        <strong className="text-white">Aviso Legal (Compliance Financeiro):</strong> Os dados, gráficos e cálculos
+        <strong className="text-text">Aviso Legal (Compliance Financeiro):</strong> Os dados, gráficos e cálculos
         estatísticos exibidos nesta seção têm caráter exclusivamente matemático, informativo e educacional. Não
         constituem recomendação de compra, venda ou aconselhamento financeiro ou de investimentos.
       </footer>
@@ -679,12 +683,12 @@ export function CryptoView({
           <div className="space-y-4 p-4 pb-8">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <div className="font-mono text-2xl font-bold tabular-nums text-white">
+                <div className="font-mono text-2xl font-bold tabular-nums text-text">
                   ${formatPrice(selected.price)}
                 </div>
                 <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-text-3">
                   {selected.chainId && (
-                    <span className="rounded bg-surface-2 px-1.5 py-0.5 font-semibold text-white uppercase hairline">
+                    <span className="rounded bg-surface-2 px-1.5 py-0.5 font-semibold text-text uppercase hairline">
                       {selected.chainId}
                     </span>
                   )}
@@ -722,15 +726,15 @@ export function CryptoView({
             {/* Quant Statistical Analysis Card */}
             <div className="space-y-3 rounded-2xl bg-surface-2 p-3.5 hairline">
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
-                  <SlidersHorizontal size={14} strokeWidth={1.5} className="text-[#2C647E]" />
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-text">
+                  <SlidersHorizontal size={14} strokeWidth={1.5} className="text-accent" />
                   Análise Quantitativa 24h
                 </div>
                 <button
                   type="button"
                   disabled={probLoading}
                   onClick={() => void handleRunProbabilities(selected)}
-                  className="rounded-lg bg-up px-3 py-1.5 text-[11px] font-bold text-[#132133] transition hover:opacity-90 disabled:opacity-45"
+                  className="liquid-glass-accent rounded-lg px-3 py-1.5 text-[11px] font-bold transition hover:opacity-90 disabled:opacity-45"
                 >
                   {probLoading
                     ? 'Calculando…'
@@ -751,7 +755,7 @@ export function CryptoView({
                   <div className="flex items-center justify-between text-[11px] text-text-3">
                     <span>Horizonte: {selectedProb.horizon}</span>
                     <span>
-                      Consistência Estatística: <strong className="text-white">{Math.round(selectedProb.confidencePct)}%</strong> · Volatilidade {selectedProb.riskLevel}
+                      Consistência Estatística: <strong className="text-text">{Math.round(selectedProb.confidencePct)}%</strong> · Volatilidade {selectedProb.riskLevel}
                     </span>
                   </div>
 
@@ -777,7 +781,7 @@ export function CryptoView({
                       </div>
                       <div className="h-2 overflow-hidden rounded-full bg-surface-3">
                         <div
-                          className="h-full rounded-full bg-white/45 transition-all"
+                          className="h-full rounded-full bg-text-3/45 transition-all"
                           style={{ width: `${Math.min(100, Math.max(0, selectedProb.probLateralPct))}%` }}
                         />
                       </div>
@@ -798,7 +802,7 @@ export function CryptoView({
                   </div>
 
                   {selectedProb.quantMetrics && (
-                    <div className="grid grid-cols-2 gap-2 rounded-xl bg-[#0B0B0D] p-2.5 text-[11px] hairline sm:grid-cols-4">
+                    <div className="grid grid-cols-2 gap-2 rounded-xl bg-surface-1 p-2.5 text-[11px] hairline sm:grid-cols-4">
                       <div>
                         <div className="text-[10px] text-text-3">Valor Esperado (EV)</div>
                         <div
@@ -812,13 +816,13 @@ export function CryptoView({
                       </div>
                       <div>
                         <div className="text-[10px] text-text-3">Volatilidade 24h</div>
-                        <div className="font-mono font-bold text-white">
+                        <div className="font-mono font-bold text-text">
                           {selectedProb.quantMetrics.volatility24hPct}%
                         </div>
                       </div>
                       <div>
                         <div className="text-[10px] text-text-3">Fluxo Bayesiano</div>
-                        <div className="font-mono font-bold text-white">
+                        <div className="font-mono font-bold text-text">
                           {selectedProb.quantMetrics.buyPressurePct}% compra
                         </div>
                       </div>
@@ -834,11 +838,11 @@ export function CryptoView({
                   <p className="text-xs leading-relaxed text-text-2">{selectedProb.rationalePtBr}</p>
 
                   <div className="grid grid-cols-1 gap-2 text-[11px] sm:grid-cols-2">
-                    <div className="rounded-xl bg-[#0B0B0D] p-2.5 hairline">
+                    <div className="rounded-xl bg-surface-1 p-2.5 hairline">
                       <div className="font-semibold text-up">Tendência Estatística Positiva</div>
                       <div className="mt-1 text-text-2">{selectedProb.bullScenarioPtBr}</div>
                     </div>
-                    <div className="rounded-xl bg-[#0B0B0D] p-2.5 hairline">
+                    <div className="rounded-xl bg-surface-1 p-2.5 hairline">
                       <div className="font-semibold text-down">Fatores de Volatilidade</div>
                       <div className="mt-1 text-text-2">{selectedProb.bearScenarioPtBr}</div>
                     </div>
@@ -876,34 +880,34 @@ export function CryptoView({
                 <div className="text-[11px] text-text-3">
                   {selected.fdvFormatted ? 'FDV / Cap.' : 'Valor de Mercado'}
                 </div>
-                <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-white">
+                <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-text">
                   {selected.fdvFormatted || selected.marketCap}
                 </div>
               </div>
               <div className="rounded-xl bg-surface-2 p-3 hairline">
                 <div className="text-[11px] text-text-3">Volume 24h</div>
-                <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-white">
+                <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-text">
                   {selected.volume24h}
                 </div>
               </div>
               {selected.liquidityFormatted ? (
                 <div className="rounded-xl bg-surface-2 p-3 hairline">
                   <div className="text-[11px] text-text-3">Liquidez DEX</div>
-                  <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-white">
+                  <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-text">
                     {selected.liquidityFormatted}
                   </div>
                 </div>
               ) : (
                 <div className="rounded-xl bg-surface-2 p-3 hairline">
                   <div className="text-[11px] text-text-3">Máxima 24h</div>
-                  <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-white">
+                  <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-text">
                     ${formatPrice(selected.high24h)}
                   </div>
                 </div>
               )}
               <div className="rounded-xl bg-surface-2 p-3 hairline">
                 <div className="text-[11px] text-text-3">Mínima 24h</div>
-                <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-white">
+                <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-text">
                   ${formatPrice(selected.low24h)}
                 </div>
               </div>
@@ -935,11 +939,11 @@ export function CryptoView({
                     min="0"
                     value={usdAmount}
                     onChange={(e) => setUsdAmount(e.target.value)}
-                    className="w-full bg-transparent font-mono text-sm tabular-nums text-white outline-none"
+                    className="w-full bg-transparent font-mono text-sm tabular-nums text-text outline-none"
                   />
                 </div>
                 <span className="text-xs text-text-3">=</span>
-                <div className="flex-1 rounded-lg bg-surface-3 px-3 py-2 text-right font-mono text-sm tabular-nums text-white">
+                <div className="flex-1 rounded-lg bg-surface-3 px-3 py-2 text-right font-mono text-sm tabular-nums text-text">
                   {(Number(usdAmount || 0) / Math.max(0.0000000001, selected.price)).toFixed(4)} {selected.symbol}
                 </div>
               </div>
@@ -952,9 +956,9 @@ export function CryptoView({
                   href={safeDexUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-full bg-white text-xs font-semibold text-[#132133] hover:bg-white/90"
+                  className="liquid-glass-light flex min-h-[42px] w-full items-center justify-center gap-2 rounded-full text-xs font-semibold"
                 >
-                  <ExternalLink size={14} strokeWidth={1.5} className="text-[#132133]" />
+                  <ExternalLink size={14} strokeWidth={1.5} />
                   Abrir par completo na DexScreener
                 </a>
               ) : null;

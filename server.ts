@@ -6,10 +6,12 @@ import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
+  fetchGlobalMusicDiscovery,
   fetchLiveMarkets,
   pushCallSignalMailbox,
   readCallSignalMailbox,
   runCryptoGeminiAnalysis,
+  searchGlobalMusic,
 } from './server/api-handler.ts';
 
 dotenv.config();
@@ -18,7 +20,7 @@ const PORT = Number(process.env.PORT || 3000);
 const FOUNDER_EMAIL = 'vandalizmu@gmail.com';
 const OFFICIAL_CHANNEL_ID = 'synq-official';
 const OFFICIAL_HANDLE = '@synq.official';
-const APP_LOGO = '/assets/aistudio/Logotipo_SYNQ_Orbital_em_Preto_e_Branco_4c90b386.png';
+const APP_LOGO = '/assets/aistudio/Logotipo_SYNQ_Neon_em_Aqua_013f438b.png';
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const DB_FILE = path.join(DATA_DIR, 'synq-cloud.json');
 const SESSION_COOKIE_NAME = 'synq_sid';
@@ -315,7 +317,13 @@ function enforceAccountInvariant(acc: ServerAccountRecord): ServerAccountRecord 
   return {
     ...acc,
     email: founder ? FOUNDER_EMAIL : (acc.email || '').trim().toLowerCase(),
-    avatar: official && (!acc.avatar || acc.avatar.includes('album_starboy')) ? APP_LOGO : acc.avatar,
+    avatar:
+      official &&
+      (!acc.avatar ||
+        acc.avatar.includes('album_starboy') ||
+        acc.avatar.includes('Logotipo_SYNQ_Orbital'))
+        ? APP_LOGO
+        : acc.avatar,
     banner: cleanBanner,
     spotifyActivity: !rawSpot || isLegacyStarboy ? EMPTY_SPOTIFY_ACTIVITY : rawSpot,
     role: founder || official ? 'owner' : acc.role === 'moderator' ? 'moderator' : 'user',
@@ -978,7 +986,7 @@ async function startServer() {
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
     res.setHeader(
       'Content-Security-Policy',
-      "base-uri 'self'; object-src 'none'; frame-ancestors 'self' https://aistudio.google.com https://*.google.com https://*.googleusercontent.com *;"
+      "base-uri 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'self' https://aistudio.google.com https://*.google.com https://*.googleusercontent.com *;"
     );
     next();
   });
@@ -1072,6 +1080,33 @@ async function startServer() {
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Serviço de cotações indisponível no momento.';
       res.status(503).json({ error: msg, assets: [] });
+    }
+  });
+
+  // Global Music Discovery & Multi-Source Search (Deezer + Audius full streams + iTunes Worldwide)
+  app.get('/api/music/discover', publicApiRateLimit, async (req, res) => {
+    const section = typeof req.query.section === 'string' ? req.query.section.slice(0, 32) : 'for_you';
+    const country = typeof req.query.country === 'string' ? req.query.country.slice(0, 12) : 'GLOBAL';
+    const genre = typeof req.query.genre === 'string' ? req.query.genre.slice(0, 40) : 'Todos';
+    try {
+      const payload = await fetchGlobalMusicDiscovery({ section, country, genre });
+      res.json(payload);
+    } catch {
+      res.status(503).json({ error: 'Catálogo musical indisponível no momento.', tracks: [] });
+    }
+  });
+
+  app.get('/api/music/search', publicApiRateLimit, async (req, res) => {
+    const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 100) : '';
+    const category = typeof req.query.category === 'string' ? req.query.category.slice(0, 24) : 'all';
+    const country = typeof req.query.country === 'string' ? req.query.country.slice(0, 12) : 'BR';
+    const rawLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : 40;
+    const limit = Number.isFinite(rawLimit) ? Math.max(10, Math.min(60, Math.trunc(rawLimit))) : 40;
+    try {
+      const payload = await searchGlobalMusic({ q, category, country, limit });
+      res.json(payload);
+    } catch {
+      res.status(503).json({ error: 'Falha ao buscar músicas no catálogo global.', tracks: [] });
     }
   });
 

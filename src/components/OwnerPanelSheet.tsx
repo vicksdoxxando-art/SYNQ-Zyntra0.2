@@ -236,7 +236,7 @@ export function OwnerPanelSheet({
           <div
             role="status"
             className={`sticky top-2 z-20 flex items-center gap-2 rounded-xl px-3.5 py-2.5 text-xs font-medium shadow-lg backdrop-blur-md hairline ${
-              adminNotice.isError ? 'bg-down/20 text-down' : 'bg-[#122620]/95 text-up'
+              adminNotice.isError ? 'bg-down/20 text-down' : 'bg-surface-1/95 text-up'
             }`}
           >
             {adminNotice.isError ? (
@@ -251,7 +251,7 @@ export function OwnerPanelSheet({
         {isFounder && (
           <form onSubmit={saveBrand} className="space-y-2 rounded-2xl bg-surface-2 p-3.5 hairline">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-white">Nome da Marca</span>
+              <span className="font-semibold text-text">Nome da Marca</span>
               <span className="text-[11px] text-text-3">Acesso exclusivo do Fundador</span>
             </div>
             <div className="flex items-center gap-2">
@@ -260,11 +260,11 @@ export function OwnerPanelSheet({
                 onChange={(e) => setBrandInput(e.target.value)}
                 maxLength={24}
                 placeholder="SYNQ"
-                className="flex-1 rounded-xl bg-surface-3 px-3 py-2 text-xs font-semibold text-white outline-none placeholder:text-text-3"
+                className="flex-1 rounded-xl bg-surface-3 px-3 py-2 text-xs font-semibold text-text outline-none placeholder:text-text-3"
               />
               <button
                 type="submit"
-                className="flex items-center gap-1 rounded-xl bg-white px-3.5 py-2 text-xs font-semibold text-black whitespace-nowrap shrink-0"
+                className="liquid-glass-light flex items-center gap-1 rounded-xl px-3.5 py-2 text-xs font-semibold whitespace-nowrap shrink-0"
               >
                 {brandSaved ? <Check size={13} /> : null}
                 {brandSaved ? 'Salvo' : 'Salvar Marca'}
@@ -285,7 +285,7 @@ export function OwnerPanelSheet({
               />
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
-                  <span className="truncate text-sm font-bold text-white">
+                  <span className="truncate text-sm font-bold text-text">
                     {currentUser.isOfficial ? currentUser.name : `${brand} Oficial`}
                   </span>
                   <VerifiedBadge
@@ -310,7 +310,7 @@ export function OwnerPanelSheet({
                   ? handleReturnToFounder()
                   : handleSwitchOfficial(OFFICIAL_CHANNEL_ID)
               }
-              className="flex items-center gap-1.5 rounded-full bg-white px-3.5 py-2 text-xs font-semibold text-black whitespace-nowrap shrink-0"
+              className="liquid-glass-light flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-semibold whitespace-nowrap shrink-0"
             >
               <ArrowLeftRight size={13} />
               {currentUser.isOfficial ? 'Voltar' : 'Entrar'}
@@ -324,10 +324,10 @@ export function OwnerPanelSheet({
             type="button"
             onClick={() => setTab('accounts')}
             className={`flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-[11px] font-semibold transition whitespace-nowrap shrink-0 touch-manipulation ${
-              tab === 'accounts' ? 'bg-white text-black' : 'text-text-2 hover:text-white'
+              tab === 'accounts' ? 'bg-cta text-cta-text' : 'text-text-2 hover:text-text'
             }`}
           >
-            <Users size={12} />
+            <Users size={12} strokeWidth={1.5} />
             Contas ({thirdPartyAccounts.length})
           </button>
           {isFounder && (
@@ -335,10 +335,10 @@ export function OwnerPanelSheet({
               type="button"
               onClick={() => setTab('official')}
               className={`flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-[11px] font-semibold transition whitespace-nowrap shrink-0 touch-manipulation ${
-                tab === 'official' ? 'bg-white text-black' : 'text-text-2 hover:text-white'
+                tab === 'official' ? 'bg-cta text-cta-text' : 'text-text-2 hover:text-text'
               }`}
             >
-              <Shield size={12} />
+              <Shield size={12} strokeWidth={1.5} />
               Oficiais ({officialAccounts.length})
             </button>
           )}
@@ -346,20 +346,20 @@ export function OwnerPanelSheet({
             type="button"
             onClick={() => setTab('sentinela')}
             className={`flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-[11px] font-semibold transition whitespace-nowrap shrink-0 touch-manipulation ${
-              tab === 'sentinela' ? 'bg-down text-white' : 'text-text-2 hover:text-white'
+              tab === 'sentinela' ? 'bg-down text-white' : 'text-text-2 hover:text-text'
             }`}
           >
-            <ShieldAlert size={12} />
+            <ShieldAlert size={12} strokeWidth={1.5} />
             Sentinela{activeSentinelaCount > 0 ? ` (${activeSentinelaCount})` : ''}
           </button>
           <button
             type="button"
             onClick={() => setTab('reports')}
             className={`flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-[11px] font-semibold transition whitespace-nowrap shrink-0 touch-manipulation ${
-              tab === 'reports' ? 'bg-white text-black' : 'text-text-2 hover:text-white'
+              tab === 'reports' ? 'bg-cta text-cta-text' : 'text-text-2 hover:text-text'
             }`}
           >
-            <Flag size={12} />
+            <Flag size={12} strokeWidth={1.5} />
             Denúncias{openReportsCount > 0 ? ` (${openReportsCount})` : ''}
           </button>
           {isFounder && (
@@ -367,7 +367,7 @@ export function OwnerPanelSheet({
               type="button"
               onClick={() => setTab('requests')}
               className={`flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-[11px] font-semibold transition whitespace-nowrap shrink-0 touch-manipulation ${
-                tab === 'requests' ? 'bg-white text-black' : 'text-text-2 hover:text-white'
+                tab === 'requests' ? 'bg-cta text-cta-text' : 'text-text-2 hover:text-text'
               }`}
             >
               <SquarePen size={12} strokeWidth={1.5} />
@@ -382,8 +382,8 @@ export function OwnerPanelSheet({
             {isFounder && (
               <form onSubmit={createAcct} className="space-y-2.5 rounded-2xl bg-surface-2 p-3.5 hairline">
               <div className="flex items-center justify-between text-xs">
-                <span className="flex items-center gap-1.5 font-semibold text-white">
-                  <UserPlus size={14} />
+                <span className="flex items-center gap-1.5 font-semibold text-text">
+                  <UserPlus size={14} strokeWidth={1.5} />
                   Criar Conta de Usuário
                 </span>
                 <span className="text-[10px] text-text-3">Cargo fixo: USUÁRIO</span>
@@ -393,22 +393,22 @@ export function OwnerPanelSheet({
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
                   placeholder="Nome de exibição"
-                  className="rounded-lg bg-surface-3 px-3 py-2 text-xs text-white outline-none placeholder:text-text-3"
+                  className="rounded-lg bg-surface-3 px-3 py-2 text-xs text-text outline-none placeholder:text-text-3"
                 />
                 <input
                   value={newHandle}
                   onChange={(e) => setNewHandle(e.target.value)}
                   placeholder="@usuario"
-                  className="rounded-lg bg-surface-3 px-3 py-2 text-xs text-white outline-none placeholder:text-text-3"
+                  className="rounded-lg bg-surface-3 px-3 py-2 text-xs text-text outline-none placeholder:text-text-3"
                 />
               </div>
               <div className="flex justify-end">
                 <button
                   type="submit"
                   disabled={!newName.trim() || !newHandle.trim()}
-                  className="flex items-center gap-1 rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-black disabled:opacity-40"
+                  className="liquid-glass-light flex items-center gap-1 rounded-full px-3.5 py-1.5 text-xs font-semibold disabled:opacity-40"
                 >
-                  <Plus size={13} />
+                  <Plus size={13} strokeWidth={1.5} />
                   Criar Usuário
                 </button>
               </div>
@@ -445,7 +445,7 @@ export function OwnerPanelSheet({
                           <Avatar name={acct.name} src={acct.avatar} size={38} />
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5">
-                              <span className="truncate text-sm font-semibold text-white">
+                              <span className="truncate text-sm font-semibold text-text">
                                 {acct.name}
                               </span>
                               <VerifiedBadge
@@ -513,7 +513,7 @@ export function OwnerPanelSheet({
                                       onRefresh();
                                     }}
                                     aria-label={`Nível de selo verificado para ${acct.handle}`}
-                                    className="min-h-[40px] rounded-lg bg-surface-3 px-2.5 py-1.5 text-xs font-medium text-white outline-none hairline touch-manipulation"
+                                    className="min-h-[40px] rounded-lg bg-surface-3 px-2.5 py-1.5 text-xs font-medium text-text outline-none hairline touch-manipulation"
                                   >
                                     <option value="none">Nenhum</option>
                                     <option value="blue">Azul - Padrão</option>
@@ -552,7 +552,7 @@ export function OwnerPanelSheet({
                                       onRefresh();
                                     }}
                                     aria-label={`Cargo de moderação para ${acct.handle}`}
-                                    className="min-h-[40px] rounded-lg bg-surface-3 px-2.5 py-1.5 text-xs font-medium text-white outline-none hairline touch-manipulation"
+                                    className="min-h-[40px] rounded-lg bg-surface-3 px-2.5 py-1.5 text-xs font-medium text-text outline-none hairline touch-manipulation"
                                   >
                                     <option value="user">Usuário</option>
                                     <option value="moderator">Moderador / Dev</option>
@@ -572,7 +572,7 @@ export function OwnerPanelSheet({
                                         : { targetId: acct.id, mode: 'warn', reason: '' }
                                     )
                                   }
-                                  className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-amber-500/15 px-3 py-2 text-xs font-semibold text-amber-200 touch-manipulation hover:bg-amber-500/25"
+                                  className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-amber-500/15 px-3 py-2 text-xs font-semibold text-amber-700 dark:text-amber-200 touch-manipulation hover:bg-amber-500/25"
                                 >
                                   <AlertTriangle size={13} />
                                   Aviso
@@ -614,7 +614,7 @@ export function OwnerPanelSheet({
                                           : { targetId: acct.id, mode: 'suspend', reason: '' }
                                       )
                                     }
-                                    className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-surface-3 px-3 py-2 text-xs font-semibold text-text-2 touch-manipulation hover:text-white"
+                                    className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-surface-3 px-3 py-2 text-xs font-semibold text-text-2 touch-manipulation hover:text-text"
                                   >
                                     <Clock size={13} />
                                     Suspender
@@ -689,7 +689,7 @@ export function OwnerPanelSheet({
                           {!isCurrent && canModerateThis && modDraft?.targetId === acct.id && (
                             <div
                               ref={modDraftRef}
-                              className="space-y-2.5 rounded-xl bg-[#0B0B0D] p-3 ring-1 ring-down/35"
+                              className="space-y-2.5 rounded-xl bg-surface-1 p-3 ring-1 ring-down/35"
                             >
                               {modDraft.mode === 'delete' ? (
                                 <p className="text-xs font-medium text-down">
@@ -708,7 +708,7 @@ export function OwnerPanelSheet({
                                       ? 'Mensagem do aviso oficial...'
                                       : 'Motivo (opcional)'
                                   }
-                                  className="min-h-[42px] w-full rounded-lg bg-surface-2 px-3 py-2 text-xs text-white outline-none placeholder:text-text-3 hairline"
+                                  className="min-h-[42px] w-full rounded-lg bg-surface-2 px-3 py-2 text-xs text-text outline-none placeholder:text-text-3 hairline"
                                 />
                               )}
                               <div className="flex gap-2">
@@ -763,7 +763,7 @@ export function OwnerPanelSheet({
                                   className={`min-h-[44px] flex-1 rounded-xl py-2 text-xs font-bold touch-manipulation disabled:opacity-40 ${
                                     modDraft.mode === 'ban' || modDraft.mode === 'delete'
                                       ? 'bg-down text-white'
-                                      : 'bg-amber-400 text-black'
+                                      : 'bg-amber-500 text-white'
                                   }`}
                                 >
                                   {modDraft.mode === 'warn'
@@ -792,8 +792,8 @@ export function OwnerPanelSheet({
           <div className="space-y-4">
             <form onSubmit={handleCreateOfficial} className="space-y-2.5 rounded-2xl bg-surface-2 p-3.5 hairline">
               <div className="flex items-center justify-between text-xs">
-                <span className="flex items-center gap-1.5 font-semibold text-white">
-                  <Plus size={14} className="text-up" />
+                <span className="flex items-center gap-1.5 font-semibold text-text">
+                  <Plus size={14} strokeWidth={1.5} className="text-up" />
                   Nova Conta Oficial SYNQ
                 </span>
                 <span className="text-[10px] text-up">Selo Platinum</span>
@@ -803,20 +803,20 @@ export function OwnerPanelSheet({
                   value={newOfficialName}
                   onChange={(e) => setNewOfficialName(e.target.value)}
                   placeholder="Nome (ex: SYNQ News)"
-                  className="rounded-lg bg-surface-3 px-3 py-2 text-xs text-white outline-none placeholder:text-text-3"
+                  className="rounded-lg bg-surface-3 px-3 py-2 text-xs text-text outline-none placeholder:text-text-3"
                 />
                 <input
                   value={newOfficialSlug}
                   onChange={(e) => setNewOfficialSlug(e.target.value)}
                   placeholder="slug (ex: news -> @synq.news)"
-                  className="rounded-lg bg-surface-3 px-3 py-2 text-xs text-white outline-none placeholder:text-text-3"
+                  className="rounded-lg bg-surface-3 px-3 py-2 text-xs text-text outline-none placeholder:text-text-3"
                 />
               </div>
               <input
                 value={newOfficialBio}
                 onChange={(e) => setNewOfficialBio(e.target.value)}
                 placeholder="Descrição oficial (opcional)"
-                className="w-full rounded-lg bg-surface-3 px-3 py-2 text-xs text-white outline-none placeholder:text-text-3"
+                className="w-full rounded-lg bg-surface-3 px-3 py-2 text-xs text-text outline-none placeholder:text-text-3"
               />
               {officialError && <p className="text-[11px] text-down">{officialError}</p>}
               <div className="flex items-center justify-between gap-2">
@@ -826,9 +826,9 @@ export function OwnerPanelSheet({
                 <button
                   type="submit"
                   disabled={!newOfficialName.trim() || !newOfficialSlug.trim()}
-                  className="flex items-center gap-1 rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-black whitespace-nowrap shrink-0 disabled:opacity-40"
+                  className="liquid-glass-light flex items-center gap-1 rounded-full px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 disabled:opacity-40"
                 >
-                  <Plus size={13} />
+                  <Plus size={13} strokeWidth={1.5} />
                   Criar Oficial
                 </button>
               </div>
@@ -849,7 +849,7 @@ export function OwnerPanelSheet({
                         <Avatar name={off.name} src={off.avatar || OFFICIAL_AVATAR} size={40} ring />
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
-                            <span className="truncate text-sm font-bold text-white">{off.name}</span>
+                            <span className="truncate text-sm font-bold text-text">{off.name}</span>
                             <VerifiedBadge
                               tier="platinum"
                               isOfficial
@@ -869,10 +869,10 @@ export function OwnerPanelSheet({
                         className={`flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold whitespace-nowrap shrink-0 ${
                           isActive
                             ? 'bg-up/15 text-up'
-                            : 'bg-white text-black'
+                            : 'liquid-glass-light'
                         }`}
                       >
-                        <ArrowLeftRight size={12} />
+                        <ArrowLeftRight size={12} strokeWidth={1.5} />
                         {isActive ? 'Voltar' : 'Acessar'}
                       </button>
                     </div>
@@ -880,9 +880,9 @@ export function OwnerPanelSheet({
                     {off.bio && <p className="text-[11px] text-text-2">{off.bio}</p>}
 
                     {/* Per-account access permission manager */}
-                    <div className="space-y-2 rounded-xl bg-[#0B0B0D] p-3 hairline">
+                    <div className="space-y-2 rounded-xl bg-surface-1 p-3 hairline">
                       <div className="flex items-center justify-between text-[11px]">
-                        <span className="font-semibold text-white">Permissões de Acesso</span>
+                        <span className="font-semibold text-text">Permissões de Acesso</span>
                         <span className="text-text-3">
                           {permittedUsers.length === 0
                             ? 'Somente Fundador'
@@ -899,7 +899,7 @@ export function OwnerPanelSheet({
                             >
                               <div className="flex min-w-0 items-center gap-2">
                                 <Avatar name={pu.name} src={pu.avatar} size={22} />
-                                <span className="truncate font-medium text-white">{pu.name}</span>
+                                <span className="truncate font-medium text-text">{pu.name}</span>
                                 <span className="truncate text-[11px] text-text-3">{pu.handle}</span>
                               </div>
                               <button
@@ -928,7 +928,7 @@ export function OwnerPanelSheet({
                               }))
                             }
                             aria-label={`Select user to authorize for ${off.handle}`}
-                            className="flex-1 rounded-lg bg-surface-2 px-2.5 py-1.5 text-[11px] text-white outline-none hairline"
+                            className="flex-1 rounded-lg bg-surface-2 px-2.5 py-1.5 text-[11px] text-text outline-none hairline"
                           >
                             {availableToGrant.map((u) => (
                               <option key={u.id} value={u.id}>
@@ -943,7 +943,7 @@ export function OwnerPanelSheet({
                               grantOfficialAccess(currentUser.id, off.id, pickedId);
                               onRefresh();
                             }}
-                            className="rounded-lg bg-up px-3 py-1.5 text-[11px] font-semibold text-black whitespace-nowrap shrink-0"
+                            className="rounded-lg bg-up px-3 py-1.5 text-[11px] font-semibold text-white whitespace-nowrap shrink-0"
                           >
                             Dar Permissão
                           </button>
@@ -968,8 +968,8 @@ export function OwnerPanelSheet({
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-2 rounded-2xl bg-surface-2 p-3.5 hairline">
               <div className="min-w-0">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-white">
-                  <ShieldAlert size={14} className="text-down" />
+                <div className="flex items-center gap-1.5 text-xs font-bold text-text">
+                  <ShieldAlert size={14} strokeWidth={1.5} className="text-down" />
                   Alertas Críticos — IA Sentinela
                 </div>
                 <p className="mt-0.5 text-[11px] text-text-3">
@@ -1007,12 +1007,12 @@ export function OwnerPanelSheet({
                     </span>
                   </div>
 
-                  <p className="text-xs text-white">{alert.reason}</p>
+                  <p className="text-xs text-text">{alert.reason}</p>
 
-                  <div className="space-y-1.5 rounded-xl bg-[#0B0B0D] p-2.5 text-[11px] hairline">
+                  <div className="space-y-1.5 rounded-xl bg-surface-1 p-2.5 text-[11px] hairline">
                     <div>
                       <span className="text-text-3">Sala:</span>{' '}
-                      <span className="font-medium text-white">
+                      <span className="font-medium text-text">
                         {alert.roomTitle} ({alert.roomId})
                       </span>
                     </div>
@@ -1030,7 +1030,7 @@ export function OwnerPanelSheet({
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     <div className="rounded-xl bg-surface-3 p-2.5 text-[11px]">
                       <div className="font-semibold text-text-2">Dono da Sala</div>
-                      <div className="mt-0.5 font-semibold text-white">
+                      <div className="mt-0.5 font-semibold text-text">
                         {alert.roomOwner.name} ({alert.roomOwner.handle})
                       </div>
                       <div className="font-mono text-[10px] text-text-3">
@@ -1043,7 +1043,7 @@ export function OwnerPanelSheet({
 
                     <div className="rounded-xl bg-surface-3 p-2.5 text-[11px]">
                       <div className="font-semibold text-down">Quem enviou o link</div>
-                      <div className="mt-0.5 font-semibold text-white">
+                      <div className="mt-0.5 font-semibold text-text">
                         {alert.uploader.name} ({alert.uploader.handle})
                       </div>
                       <div className="font-mono text-[10px] text-text-3">
@@ -1066,7 +1066,7 @@ export function OwnerPanelSheet({
                           key={p.uid}
                           className="flex flex-wrap items-center justify-between gap-1 text-[10px]"
                         >
-                          <span className="text-white">
+                          <span className="text-text">
                             {p.name} ({p.handle})
                           </span>
                           <span className="font-mono text-text-3">
@@ -1088,7 +1088,7 @@ export function OwnerPanelSheet({
                         }}
                         className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-down px-3 py-2 text-[11px] font-semibold text-white whitespace-nowrap"
                       >
-                        <Ban size={13} />
+                        <Ban size={13} strokeWidth={1.5} />
                         Banir Infrator e Dono da Sala
                       </button>
                     )}
@@ -1096,7 +1096,7 @@ export function OwnerPanelSheet({
                     <button
                       type="button"
                       onClick={() => exportDossier(alert)}
-                      className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-2 text-[11px] font-semibold text-black whitespace-nowrap"
+                      className="liquid-glass-light flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-[11px] font-semibold whitespace-nowrap"
                     >
                       {exportedAlertId === alert.id ? (
                         <Check size={13} />
@@ -1126,7 +1126,7 @@ export function OwnerPanelSheet({
                 <div key={rep.id} className="space-y-2.5 rounded-2xl bg-surface-2 p-3.5 hairline">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="text-xs font-semibold text-white">
+                      <div className="text-xs font-semibold text-text">
                         {rep.targetType.toUpperCase()} · {rep.targetHandle}
                       </div>
                       <div className="text-[11px] text-text-3">
@@ -1171,9 +1171,9 @@ export function OwnerPanelSheet({
                           resolveReportAction(rep.id, 'suspend_user', currentUser.id);
                           onRefresh();
                         }}
-                        className="flex items-center gap-1 rounded-lg bg-surface-3 px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-down/25"
+                        className="flex items-center gap-1 rounded-lg bg-surface-3 px-2.5 py-1.5 text-[11px] font-medium text-text hover:bg-down/25"
                       >
-                        <Ban size={12} />
+                        <Ban size={12} strokeWidth={1.5} />
                         Suspender Usuário
                       </button>
 
@@ -1183,7 +1183,7 @@ export function OwnerPanelSheet({
                           resolveReportAction(rep.id, 'dismiss', currentUser.id);
                           onRefresh();
                         }}
-                        className="flex items-center gap-1 rounded-lg bg-surface-3 px-2.5 py-1.5 text-[11px] font-medium text-text-2 hover:text-white"
+                        className="flex items-center gap-1 rounded-lg bg-surface-3 px-2.5 py-1.5 text-[11px] font-medium text-text-2 hover:text-text"
                       >
                         <CheckCircle2 size={12} />
                         Arquivar
@@ -1206,7 +1206,7 @@ export function OwnerPanelSheet({
                 <div key={req.id} className="space-y-2 rounded-2xl bg-surface-2 p-3.5 hairline">
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      <div className="text-sm font-semibold text-white">{req.title}</div>
+                      <div className="text-sm font-semibold text-text">{req.title}</div>
                       <div className="text-[11px] text-text-3">
                         {req.category} · {req.authorHandle} · {req.upvoterIds.length} votos
                       </div>
@@ -1228,8 +1228,8 @@ export function OwnerPanelSheet({
                         }}
                         className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
                           req.status === status
-                            ? 'bg-white text-black'
-                            : 'bg-surface-3 text-text-2 hover:text-white'
+                            ? 'bg-cta text-cta-text'
+                            : 'bg-surface-3 text-text-2 hover:text-text'
                         }`}
                       >
                         {status === 'Pending' ? 'Pendente' : status === 'Approved' ? 'Aprovado' : 'Adicionado'}

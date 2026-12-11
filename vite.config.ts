@@ -26,17 +26,19 @@ export default defineConfig(() => {
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
           'apple-touch-icon.png',
-          'assets/aistudio/Logotipo_SYNQ_Orbital_em_Preto_e_Branco_4c90b386.png',
+          'assets/aistudio/Logotipo_SYNQ_Neon_em_Aqua_013f438b.png',
         ],
         manifest: {
           id: '/',
-          name: 'SYNQ — Social, Takes, Chat & Crypto',
+          name: 'SYNQ — Social, Takes, Músicas, Chat e Cripto',
           short_name: 'SYNQ',
           description:
-            'Light-mode super-app combining social takes, momentos, live camera, music widgets, real-time messaging, Watch Party cinema, and a live crypto tracker.',
-          theme_color: '#EDF6F7',
-          background_color: '#EDF6F7',
+            'Super-app com feed social, takes, músicas globais, momentos, câmera ao vivo, mensagens E2EE em tempo real e cotações cripto.',
+          lang: 'pt-BR',
+          theme_color: '#EFF8FA',
+          background_color: '#EFF8FA',
           display: 'standalone',
+          display_override: ['standalone'],
           orientation: 'portrait',
           start_url: '/',
           scope: '/',
@@ -62,9 +64,6 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          cleanupOutdatedCaches: true,
-          skipWaiting: true,
-          clientsClaim: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           navigateFallbackDenylist: [/^\/api\//, /^\/ws/, /^\/@vite\//, /^\/\.well-known\//],
@@ -115,9 +114,9 @@ export default defineConfig(() => {
       },
     ],
     resolve: {
-      alias: {
-        '@': path.resolve(import.meta.dirname, './src'),
-      },
+      alias: [
+        { find: '@', replacement: path.resolve(import.meta.dirname, './src') },
+      ],
     },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.

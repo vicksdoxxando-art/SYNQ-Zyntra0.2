@@ -17,7 +17,7 @@ export const BADGE_TIER_META: Record<Exclude<VerificationTier, 'none'>, BadgeTie
     title: 'Verificado / Assinante',
     description:
       'Selo azul atribuído a usuários autenticados, membros verificados e assinantes VIP da plataforma SYNQ.',
-    accentClass: 'text-[#38BDF8]',
+    accentClass: 'text-[#0284C7] dark:text-[#38BDF8]',
   },
   monochrome: {
     tier: 'monochrome',
@@ -25,7 +25,7 @@ export const BADGE_TIER_META: Record<Exclude<VerificationTier, 'none'>, BadgeTie
     title: 'Influenciador / Criador',
     description:
       'Selo monocromático de alto contraste reservado para criadores de conteúdo, artistas e influenciadores reconhecidos.',
-    accentClass: 'text-white',
+    accentClass: 'text-text',
   },
   gold: {
     tier: 'gold',
@@ -33,7 +33,7 @@ export const BADGE_TIER_META: Record<Exclude<VerificationTier, 'none'>, BadgeTie
     title: 'Parceiro / Amigo do Dono',
     description:
       'Selo dourado metálico exclusivo concedido manualmente pelo Fundador a parceiros estratégicos e amigos próximos.',
-    accentClass: 'text-[#FBBF24]',
+    accentClass: 'text-[#D97706] dark:text-[#FBBF24]',
   },
   platinum: {
     tier: 'platinum',
@@ -41,7 +41,7 @@ export const BADGE_TIER_META: Record<Exclude<VerificationTier, 'none'>, BadgeTie
     title: 'Fundador / Oficial SYNQ',
     description:
       'Selo Platinum iridescente de autoridade máxima, reservado exclusivamente ao Fundador e aos canais oficiais verificados da plataforma.',
-    accentClass: 'text-[#A5F3FC]',
+    accentClass: 'text-[#0E7490] dark:text-[#A5F3FC]',
   },
 };
 
@@ -201,16 +201,16 @@ export function VerifiedBadge({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xs space-y-3 rounded-2xl bg-[#111115] p-5 text-center shadow-2xl hairline"
+            className="w-full max-w-xs space-y-3 rounded-2xl bg-surface-1 p-5 text-center shadow-2xl hairline"
           >
             <div className="flex justify-end">
               <button
                 type="button"
                 onClick={() => setOpen(false)}
                 aria-label="Close badge info"
-                className="flex h-7 w-7 items-center justify-center rounded-full bg-surface-2 text-text-3 hover:text-white"
+                className="flex h-7 w-7 items-center justify-center rounded-full bg-surface-2 text-text-3 hover:text-text"
               >
-                <X size={14} />
+                <X size={14} strokeWidth={1.5} />
               </button>
             </div>
 
@@ -230,7 +230,7 @@ export function VerifiedBadge({
             <button
               type="button"
               onClick={() => setOpen(false)}
-              className="min-h-[38px] w-full rounded-full bg-white py-2 text-xs font-semibold text-black"
+              className="liquid-glass-light min-h-[38px] w-full rounded-full py-2 text-xs font-semibold"
             >
               Entendi
             </button>

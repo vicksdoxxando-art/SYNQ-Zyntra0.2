@@ -198,14 +198,14 @@ export function MusicPickerSheet({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Pesquisar músicas, artistas…"
-              className="w-full bg-transparent text-sm text-white outline-none placeholder:text-text-3"
+              className="w-full bg-transparent text-sm text-text outline-none placeholder:text-text-3"
             />
             {query && (
               <button
                 type="button"
                 onClick={() => setQuery('')}
                 aria-label="Limpar busca"
-                className="text-text-3 hover:text-white"
+                className="text-text-3 hover:text-text"
               >
                 <X size={14} />
               </button>
@@ -229,7 +229,7 @@ export function MusicPickerSheet({
                 onClick={() => setTab(t.key)}
                 className={`py-2 text-xs font-semibold transition ${
                   tab === t.key
-                    ? 'border-b-2 border-white text-white'
+                    ? 'border-b-2 border-accent text-text'
                     : 'text-text-3 hover:text-text-2'
                 }`}
               >
@@ -245,12 +245,12 @@ export function MusicPickerSheet({
             <p className="py-10 text-center text-xs text-text-2">Buscando faixas reais…</p>
           ) : fetchError ? (
             <div className="flex flex-col items-center justify-center gap-2.5 py-12 text-center">
-              <Music size={22} strokeWidth={1.4} className="text-[#526B7E]" />
+              <Music size={22} strokeWidth={1.4} className="text-text-3" />
               <p className="text-xs text-text-3">Não foi possível carregar o catálogo agora.</p>
               <button
                 type="button"
                 onClick={() => setReloadNonce((n) => n + 1)}
-                className="inline-flex items-center gap-1.5 rounded-full bg-surface-2 px-3.5 py-1.5 text-xs font-medium text-white hairline hover:bg-surface-3"
+                className="liquid-glass-btn inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium"
               >
                 <RefreshCw size={12} strokeWidth={1.5} />
                 Tentar novamente
@@ -258,7 +258,7 @@ export function MusicPickerSheet({
             </div>
           ) : listToDisplay.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 py-12 text-center">
-              <Music size={22} strokeWidth={1.4} className="text-[#526B7E]" />
+              <Music size={22} strokeWidth={1.4} className="text-text-3" />
               <p className="text-xs text-text-3">
                 {tab === 'saved' && !query.trim()
                   ? 'Nenhuma música salva ainda. Toque no ícone de salvar em qualquer faixa.'
@@ -266,7 +266,7 @@ export function MusicPickerSheet({
               </p>
             </div>
           ) : (
-            <div className="divide-y divide-white/[0.06]">
+            <div className="divide-y divide-hairline">
               {listToDisplay.map((track) => {
                 const isSaved = savedTracks.some((s) => s.id === track.id);
                 const isPlaying = playingId === track.id;
@@ -276,7 +276,7 @@ export function MusicPickerSheet({
                   <div
                     key={track.id}
                     className={`flex items-center justify-between gap-3 py-2.5 transition ${
-                      isSelected ? 'bg-white/[0.04] -mx-2 px-2 rounded-xl' : ''
+                      isSelected ? 'bg-surface-2 -mx-2 px-2 rounded-xl' : ''
                     }`}
                   >
                     <button
@@ -308,11 +308,11 @@ export function MusicPickerSheet({
 
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
-                          <span className="truncate text-sm font-semibold text-white">
+                          <span className="truncate text-sm font-semibold text-text">
                             {track.title}
                           </span>
                           {track.explicit && (
-                            <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[3px] bg-white/20 text-[9px] font-bold text-white">
+                            <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[3px] bg-surface-3 text-[9px] font-bold text-text">
                               E
                             </span>
                           )}
@@ -326,10 +326,10 @@ export function MusicPickerSheet({
                       onClick={() => handleToggleSave(track)}
                       aria-label={isSaved ? 'Remover de Salvas' : 'Salvar faixa'}
                       className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition ${
-                        isSaved ? 'text-up' : 'text-text-3 hover:text-white'
+                        isSaved ? 'text-up' : 'text-text-3 hover:text-text'
                       }`}
                     >
-                      <Bookmark size={16} fill={isSaved ? 'currentColor' : 'none'} />
+                      <Bookmark size={16} strokeWidth={1.5} fill={isSaved ? 'currentColor' : 'none'} />
                     </button>
                   </div>
                 );
@@ -343,7 +343,7 @@ export function MusicPickerSheet({
           <div className="space-y-3 bg-surface-2 p-4 hairline-t">
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
-                <div className="truncate text-xs font-semibold text-white">
+                <div className="truncate text-xs font-semibold text-text">
                   {selectedTrack.title}
                 </div>
                 <div className="truncate text-[11px] text-text-2">
@@ -361,7 +361,7 @@ export function MusicPickerSheet({
                       if (dur === 30) setStartSec(0);
                     }}
                     className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
-                      clipDuration === dur ? 'bg-white text-black' : 'text-text-2 hover:text-white'
+                      clipDuration === dur ? 'bg-cta text-cta-text' : 'text-text-2 hover:text-text'
                     }`}
                   >
                     {dur}s
@@ -379,7 +379,7 @@ export function MusicPickerSheet({
                   <div
                     key={i}
                     className={`flex-1 rounded-full transition-colors ${
-                      inWindow ? 'bg-up' : 'bg-white/20'
+                      inWindow ? 'bg-up' : 'bg-surface-3'
                     }`}
                     style={{ height: `${Math.max(18, h * 0.36)}px` }}
                   />
@@ -407,9 +407,9 @@ export function MusicPickerSheet({
             <button
               type="button"
               onClick={confirmSnippet}
-              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-white py-2.5 text-sm font-semibold text-black"
+              className="liquid-glass-light flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full py-2.5 text-sm font-semibold"
             >
-              <Check size={16} />
+              <Check size={16} strokeWidth={1.5} />
               Confirmar ({clipDuration}s)
             </button>
           </div>

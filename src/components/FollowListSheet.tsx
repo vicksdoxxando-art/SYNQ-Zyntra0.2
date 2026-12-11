@@ -86,7 +86,7 @@ export function FollowListSheet({
             type="button"
             onClick={() => setTab('followers')}
             className={`rounded-lg py-2 text-xs font-semibold transition ${
-              tab === 'followers' ? 'bg-white text-black' : 'text-text-2 hover:text-white'
+              tab === 'followers' ? 'bg-cta text-cta-text' : 'text-text-2 hover:text-text'
             }`}
           >
             Seguidores ({followerUsers.length})
@@ -95,7 +95,7 @@ export function FollowListSheet({
             type="button"
             onClick={() => setTab('following')}
             className={`rounded-lg py-2 text-xs font-semibold transition ${
-              tab === 'following' ? 'bg-white text-black' : 'text-text-2 hover:text-white'
+              tab === 'following' ? 'bg-cta text-cta-text' : 'text-text-2 hover:text-text'
             }`}
           >
             Seguindo ({followingUsers.length})
@@ -117,7 +117,7 @@ export function FollowListSheet({
                 type="button"
                 onClick={() => setQuery('')}
                 aria-label="Limpar filtro"
-                className="text-text-3 hover:text-white"
+                className="text-text-3 hover:text-text"
               >
                 <X size={13} />
               </button>
@@ -179,7 +179,7 @@ export function FollowListSheet({
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
-                        <span className="truncate text-sm font-semibold text-white">
+                        <span className="truncate text-sm font-semibold text-text">
                           {acct.name}
                         </span>
                         <VerifiedBadge
@@ -215,7 +215,7 @@ export function FollowListSheet({
                           onToggleFollow(acct.id);
                         }}
                         className={`flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold transition whitespace-nowrap shrink-0 ${
-                          isFollowing ? 'bg-surface-3 text-white' : 'bg-white text-black'
+                          isFollowing ? 'liquid-glass-btn' : 'liquid-glass-light'
                         }`}
                       >
                         {isFollowing ? <UserCheck size={12} /> : <UserPlus size={12} />}

@@ -180,7 +180,7 @@ export function CommentSheet({
                         type="button"
                         disabled={!canInspect}
                         onClick={() => inspectTarget && onSelectAccount?.(inspectTarget)}
-                        className={`truncate text-left text-[13px] font-semibold text-white ${
+                        className={`truncate text-left text-[13px] font-semibold text-text ${
                           canInspect ? 'cursor-pointer hover:underline' : 'cursor-default'
                         }`}
                       >
@@ -209,16 +209,16 @@ export function CommentSheet({
                       <button
                         type="button"
                         onClick={() => handleReplyComment(displayHandle)}
-                        className="flex items-center gap-1 transition hover:text-white"
+                        className="flex items-center gap-1 transition hover:text-text"
                       >
-                        <CornerDownRight size={11} />
+                        <CornerDownRight size={11} strokeWidth={1.5} />
                         Responder
                       </button>
 
                       <button
                         type="button"
                         onClick={() => void handleCopyComment(c.id, c.text)}
-                        className="flex items-center gap-1 transition hover:text-white"
+                        className="flex items-center gap-1 transition hover:text-text"
                       >
                         {copiedId === c.id ? (
                           <>
@@ -284,9 +284,9 @@ export function CommentSheet({
             onClick={submit}
             disabled={!text.trim()}
             aria-label="Enviar comentário"
-            className="flex h-9 w-9 items-center justify-center rounded-full text-white disabled:opacity-30"
+            className="flex h-9 w-9 items-center justify-center rounded-full bg-cta text-cta-text disabled:opacity-30"
           >
-            <Send size={18} />
+            <Send size={16} strokeWidth={1.5} />
           </button>
         </div>
       </div>

@@ -110,7 +110,7 @@ export function Composer({
                   type="button"
                   onClick={() => setKind(k)}
                   className={`rounded-full px-3 py-1 text-xs font-medium transition whitespace-nowrap shrink-0 ${
-                    kind === k ? 'bg-white text-black' : 'bg-surface-3 text-text-2'
+                    kind === k ? 'bg-cta text-cta-text' : 'bg-surface-2 text-text-2 hairline'
                   }`}
                 >
                   {k === 'reel' ? 'Take' : 'Post'}
@@ -189,8 +189,8 @@ export function Composer({
                           : 'Foto'}
                   </span>
                   {media.exifStripped && (
-                    <span className="inline-flex items-center gap-1 text-up">
-                      <ShieldCheck size={11} /> EXIF Removido
+                    <span className="inline-flex items-center gap-1 text-emerald-400">
+                      <ShieldCheck size={11} strokeWidth={1.5} /> EXIF Removido
                     </span>
                   )}
                 </div>
@@ -201,7 +201,7 @@ export function Composer({
                 <div className="flex items-center justify-between gap-2 rounded-xl bg-surface-2 px-3 py-2 hairline">
                   <div className="flex min-w-0 items-center gap-2">
                     <Music size={14} strokeWidth={1.5} className="shrink-0 text-up" />
-                    <span className="truncate text-xs font-medium text-white">
+                    <span className="truncate text-xs font-medium text-text">
                       ♪ {music.title} — {music.artist} ({music.durationSec}s)
                     </span>
                   </div>
@@ -218,7 +218,7 @@ export function Composer({
                 <button
                   type="button"
                   onClick={() => setMusicPickerOpen(true)}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-surface-2 py-2.5 text-xs font-semibold text-white hairline hover:bg-surface-3"
+                  className="liquid-glass-btn flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold"
                 >
                   <Music size={14} strokeWidth={1.5} className="text-up" />
                   Adicionar Música (15s–30s)
@@ -235,7 +235,7 @@ export function Composer({
                 <button
                   type="button"
                   onClick={() => setNiche('')}
-                  className="text-[11px] text-text-3 hover:text-white"
+                  className="text-[11px] text-text-3 hover:text-text"
                 >
                   Limpar
                 </button>
@@ -249,8 +249,8 @@ export function Composer({
                   onClick={() => setNiche((prev) => (prev === g ? '' : g))}
                   className={`rounded-full px-3 py-1.5 text-[11px] font-medium whitespace-nowrap shrink-0 transition ${
                     niche === g
-                      ? 'bg-white text-black'
-                      : 'bg-surface-2 text-text-2 hover:text-white hairline'
+                      ? 'bg-cta text-cta-text'
+                      : 'bg-surface-2 text-text-2 hover:text-text hairline'
                   }`}
                 >
                   {g}
@@ -283,9 +283,9 @@ export function Composer({
             type="button"
             onClick={submit}
             disabled={!caption.trim() && !media}
-            className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-full bg-white py-3 text-sm font-semibold text-black transition disabled:opacity-40"
+            className="liquid-glass-light flex min-h-[46px] w-full items-center justify-center gap-2 rounded-full py-3 text-sm font-semibold transition disabled:opacity-40"
           >
-            <Send size={16} /> Publicar
+            <Send size={16} strokeWidth={1.5} /> Publicar
           </button>
         </div>
       </Sheet>

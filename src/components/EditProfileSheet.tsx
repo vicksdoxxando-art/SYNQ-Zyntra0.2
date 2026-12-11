@@ -183,7 +183,7 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
                       setBannerError('');
                       if (bannerRef.current) bannerRef.current.value = '';
                     }}
-                    className="flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-1.5 text-xs font-medium text-down backdrop-blur-sm hover:bg-black/85 disabled:opacity-50"
+                    className="flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-1.5 text-xs font-medium text-red-400 backdrop-blur-sm hover:bg-black/85 disabled:opacity-50"
                   >
                     <Trash2 size={12} />
                     Remover
@@ -209,9 +209,9 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
                   disabled={avatarBusy}
                   onClick={() => avatarRef.current?.click()}
                   aria-label="Alterar foto de perfil"
-                  className="absolute -bottom-0.5 -right-0.5 flex h-7 w-7 items-center justify-center rounded-full bg-white text-black shadow-md disabled:opacity-50"
+                  className="absolute -bottom-0.5 -right-0.5 flex h-7 w-7 items-center justify-center rounded-full bg-cta text-cta-text shadow-md disabled:opacity-50"
                 >
-                  <Camera size={13} />
+                  <Camera size={13} strokeWidth={1.5} />
                 </button>
               </div>
             </div>
@@ -328,7 +328,7 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
                     className="h-10 w-10 rounded-lg object-cover"
                   />
                   <div className="min-w-0">
-                    <div className="truncate text-xs font-semibold text-white">{bioSong.title}</div>
+                    <div className="truncate text-xs font-semibold text-text">{bioSong.title}</div>
                     <div className="truncate text-[11px] text-text-2">
                       {bioSong.artist} · trecho {bioSong.durationSec}s
                     </div>
@@ -337,7 +337,7 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
                 <button
                   type="button"
                   onClick={() => setMusicPickerOpen(true)}
-                  className="rounded-lg bg-white px-2.5 py-1.5 text-[11px] font-semibold text-black shrink-0"
+                  className="liquid-glass-light rounded-lg px-2.5 py-1.5 text-[11px] font-semibold shrink-0"
                 >
                   Trocar
                 </button>
@@ -346,7 +346,7 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
               <button
                 type="button"
                 onClick={() => setMusicPickerOpen(true)}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-surface-3 py-3 text-xs font-semibold text-white hover:bg-white/10"
+                className="liquid-glass-btn flex w-full items-center justify-center gap-2 rounded-xl py-3 text-xs font-semibold"
               >
                 <Music size={14} strokeWidth={1.5} />
                 Pesquisar músicas (15s–30s)
@@ -394,9 +394,9 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
               <button
                 type="button"
                 onClick={() => badgeRef.current?.click()}
-                className="flex items-center gap-1.5 rounded-lg bg-white px-3 py-2 text-xs font-semibold text-black whitespace-nowrap shrink-0"
+                className="liquid-glass-light flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold whitespace-nowrap shrink-0"
               >
-                <Plus size={14} />
+                <Plus size={14} strokeWidth={1.5} />
                 Enviar PNG/GIF
               </button>
               <input
@@ -412,8 +412,8 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
           {/* Private Profile Switch */}
           <div className="flex items-center justify-between gap-3 rounded-xl bg-surface-2 p-3.5 hairline">
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
-                <Lock size={13} className="text-up" />
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-text">
+                <Lock size={13} strokeWidth={1.5} className="text-up" />
                 Perfil Privado
               </div>
               <p className="mt-0.5 text-[11px] leading-snug text-text-3">
@@ -441,9 +441,9 @@ export function EditProfileSheet({ open, onClose, user, onSaved }: EditProfileSh
             type="button"
             disabled={avatarBusy || bannerBusy}
             onClick={save}
-            className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-full bg-white py-3 text-sm font-semibold text-black transition active:scale-[0.99] disabled:opacity-50"
+            className="liquid-glass-light flex min-h-[46px] w-full items-center justify-center gap-2 rounded-full py-3 text-sm font-semibold transition active:scale-[0.99] disabled:opacity-50"
           >
-            <Check size={16} />
+            <Check size={16} strokeWidth={1.5} />
             {avatarBusy || bannerBusy ? 'Processando mídia...' : 'Salvar Alterações'}
           </button>
         </div>

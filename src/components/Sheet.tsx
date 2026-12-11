@@ -43,9 +43,9 @@ export function Sheet({
             type="button"
             onClick={onClose}
             aria-label="Fechar"
-            className="flex h-10 w-10 items-center justify-center rounded-full text-text-2 touch-manipulation hover:bg-white/5"
+            className="flex h-10 w-10 items-center justify-center rounded-full text-text-2 touch-manipulation hover:bg-surface-2 hover:text-text"
           >
-            <X size={18} />
+            <X size={18} strokeWidth={1.5} />
           </button>
         </div>
         <div

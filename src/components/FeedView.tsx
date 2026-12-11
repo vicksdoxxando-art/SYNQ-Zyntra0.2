@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  Bell,
   Bookmark,
   Compass,
   EyeOff,
@@ -52,6 +51,7 @@ import { cloudSearchProfiles } from '@/services/cloudSync';
 import type { ReportTarget } from '@/components/ReportModal';
 import { ShareModal } from '@/components/ShareModal';
 import { AnimatedIcon } from '@/components/AnimatedIcon';
+import { GlassNavIcon } from '@/components/GlassNavIcon';
 import { sanitizeRenderText } from '@/utils/sanitize';
 
 interface FeedViewProps {
@@ -71,6 +71,7 @@ interface FeedViewProps {
   onOpenComposer: (defaultKind?: 'post' | 'reel', defaultNiche?: string) => void;
   onOpenStoryComposer: () => void;
   onOpenNotifications: () => void;
+  onOpenSettings?: () => void;
   onViewStories: (stories: StoryItem[], startIdx: number, title?: string) => void;
   onOpenReel: (reelId: string) => void;
   onAccountsChanged?: () => void;
@@ -93,6 +94,7 @@ export function FeedView({
   onOpenComposer,
   onOpenStoryComposer,
   onOpenNotifications,
+  onOpenSettings,
   onViewStories,
   onOpenReel,
   onAccountsChanged,
@@ -357,14 +359,14 @@ export function FeedView({
 
   return (
     <div className="pb-24">
-      <header className="sticky top-0 z-30 bg-[#0B0B0D]/90 px-4 pt-3 pb-2.5 backdrop-blur-md hairline-b">
+      <header className="sticky top-0 z-30 bg-bg/85 px-4 pt-3 pb-2.5 backdrop-blur-xl hairline-b">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1 rounded-xl bg-surface-1 p-1 hairline">
+          <div className="liquid-glass flex items-center gap-1 rounded-full p-1">
             <button
               type="button"
               onClick={() => setMode('feed')}
-              className={`rounded-lg px-3 py-1 text-xs font-semibold transition whitespace-nowrap shrink-0 ${
-                mode === 'feed' ? 'bg-white text-black' : 'text-text-2 hover:text-white'
+              className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition whitespace-nowrap shrink-0 ${
+                mode === 'feed' ? 'liquid-glass-light shadow-sm' : 'text-text-2 hover:text-text'
               }`}
             >
               Feed
@@ -372,8 +374,8 @@ export function FeedView({
             <button
               type="button"
               onClick={() => setMode('explore')}
-              className={`rounded-lg px-3 py-1 text-xs font-semibold transition whitespace-nowrap shrink-0 ${
-                mode === 'explore' ? 'bg-white text-black' : 'text-text-2 hover:text-white'
+              className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition whitespace-nowrap shrink-0 ${
+                mode === 'explore' ? 'liquid-glass-light shadow-sm' : 'text-text-2 hover:text-text'
               }`}
             >
               Explorar
@@ -381,15 +383,27 @@ export function FeedView({
           </div>
 
           <div className="flex items-center gap-2">
+            {onOpenSettings && (
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                aria-label="Configurações"
+                title="Configurações"
+                className="liquid-glass-pill flex h-9 w-9 items-center justify-center rounded-full"
+              >
+                <GlassNavIcon name="settings" size={24} />
+              </button>
+            )}
+
             <button
               type="button"
               onClick={onOpenNotifications}
               aria-label="Notificações"
-              className="relative flex h-9 w-9 items-center justify-center rounded-full bg-surface-1 text-text-2 hairline hover:text-white"
+              className="liquid-glass-pill relative flex h-9 w-9 items-center justify-center rounded-full"
             >
-              <AnimatedIcon icon={Bell} variant="ring" alert={unreadNotifications > 0} size={16} />
+              <GlassNavIcon name="notifications" size={24} active={unreadNotifications > 0} />
               {unreadNotifications > 0 && (
-                <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-up" />
+                <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-up ring-2 ring-bg" />
               )}
             </button>
 
@@ -399,9 +413,9 @@ export function FeedView({
                 stopFeedAudio();
                 onOpenComposer('post');
               }}
-              className="flex min-h-[36px] items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-black whitespace-nowrap shrink-0 transition active:scale-[0.98]"
+              className="liquid-glass-light flex min-h-[36px] items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0"
             >
-              <AnimatedIcon icon={SquarePen} size={14} className="text-[#132133]" />
+              <AnimatedIcon icon={SquarePen} size={14} />
               Novo post
             </button>
           </div>
@@ -425,7 +439,7 @@ export function FeedView({
                     setSelectedNiche(null);
                   }}
                   aria-label="Limpar busca"
-                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-surface-2 text-text-3 hover:text-white"
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-surface-2 text-text-3 hover:text-text"
                 >
                   <X size={13} />
                 </button>
@@ -433,7 +447,7 @@ export function FeedView({
             </div>
 
             {/* Scope Filter Tabs */}
-            <div className="grid grid-cols-4 gap-1 rounded-xl bg-surface-1 p-1 hairline">
+            <div className="liquid-glass grid grid-cols-4 gap-1 rounded-full p-1">
               {(
                 [
                   { id: 'all', label: 'Tudo' },
@@ -446,10 +460,10 @@ export function FeedView({
                   key={tabItem.id}
                   type="button"
                   onClick={() => setExploreScope(tabItem.id)}
-                  className={`rounded-lg py-1.5 text-[11px] font-semibold transition ${
+                  className={`rounded-full py-1.5 text-[11px] font-semibold transition ${
                     exploreScope === tabItem.id
-                      ? 'bg-white text-black'
-                      : 'text-text-2 hover:text-white'
+                      ? 'liquid-glass-light shadow-sm'
+                      : 'text-text-2 hover:text-text'
                   }`}
                 >
                   {tabItem.label}
@@ -465,8 +479,8 @@ export function FeedView({
                   onClick={() => setSelectedNiche(null)}
                   className={`rounded-full px-3 py-1 text-[11px] font-medium whitespace-nowrap shrink-0 transition ${
                     selectedNiche === null
-                      ? 'bg-white text-black'
-                      : 'bg-surface-1 text-text-2 hover:text-white hairline'
+                      ? 'liquid-glass-light font-semibold'
+                      : 'liquid-glass-pill text-text-2 hover:text-text'
                   }`}
                 >
                   Todos
@@ -480,8 +494,8 @@ export function FeedView({
                     }
                     className={`rounded-full px-3 py-1 text-[11px] font-medium whitespace-nowrap shrink-0 transition ${
                       selectedNiche === niche
-                        ? 'bg-up text-black font-semibold'
-                        : 'bg-surface-1 text-text-2 hover:text-white hairline'
+                        ? 'liquid-glass-accent font-semibold'
+                        : 'liquid-glass-pill text-text-2 hover:text-text'
                     }`}
                   >
                     {niche}
@@ -549,7 +563,7 @@ export function FeedView({
                           />
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5">
-                              <span className="truncate text-sm font-semibold text-white">
+                              <span className="truncate text-sm font-semibold text-text">
                                 {sanitizeRenderText(acct.name)}
                               </span>
                               <VerifiedBadge
@@ -578,7 +592,7 @@ export function FeedView({
                             onToggleFollow(acct.id);
                           }}
                           className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition whitespace-nowrap shrink-0 ${
-                            following ? 'bg-surface-3 text-white' : 'bg-white text-black'
+                            following ? 'liquid-glass-pill text-text' : 'liquid-glass-light'
                           }`}
                         >
                           {following ? 'Seguindo' : 'Seguir'}
@@ -597,7 +611,7 @@ export function FeedView({
               {exactScoredPosts.length > 0 && (
                 <div>
                   {(searchQuery || selectedNiche) && (
-                    <div className="mb-2 flex items-center justify-between px-4 text-xs font-semibold text-white">
+                    <div className="mb-2 flex items-center justify-between px-4 text-xs font-semibold text-text">
                       <span className="flex items-center gap-1.5">
                         <Video size={13} className="text-up" />
                         Resultados ({exactScoredPosts.length})
@@ -762,7 +776,7 @@ export function FeedView({
                                 className="h-9 w-9 shrink-0 rounded-lg object-cover"
                               />
                               <div className="min-w-0">
-                                <div className="truncate text-xs font-semibold text-white">
+                                <div className="truncate text-xs font-semibold text-text">
                                   {trk.title}
                                 </div>
                                 <div className="truncate text-[11px] text-text-3">{trk.artist}</div>
@@ -772,7 +786,7 @@ export function FeedView({
                               type="button"
                               onClick={() => toggleExploreTrack(trk)}
                               aria-label={playing ? 'Pausar prévia' : 'Tocar prévia'}
-                              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white text-black"
+                              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-cta text-cta-text"
                             >
                               {playing ? (
                                 <Pause size={13} fill="currentColor" />
@@ -808,7 +822,7 @@ export function FeedView({
                       stopFeedAudio();
                       onOpenComposer('reel', selectedNiche || '');
                     }}
-                    className="mt-1 rounded-full bg-white px-4 py-2 text-xs font-semibold text-black"
+                    className="liquid-glass-light mt-1 rounded-full px-4 py-2 text-xs font-semibold"
                   >
                     {selectedNiche ? `Postar Vídeo de ${selectedNiche}` : 'Publicar Vídeo / Take'}
                   </button>
@@ -818,9 +832,9 @@ export function FeedView({
           )}
         </div>
       ) : (
-        <>
-          {/* Momentos Strip */}
-          <div className="hairline-b px-4 py-3.5">
+        <div className="space-y-3 px-3 pt-3 sm:px-4">
+          {/* Momentos Card (VK Stories Strip) */}
+          <div className="vk-card px-3.5 py-3">
             <div className="no-scrollbar flex items-start gap-4 overflow-x-auto">
               <div className="flex shrink-0 flex-col items-center gap-1.5">
                 <div className="relative">
@@ -838,12 +852,12 @@ export function FeedView({
                   <button
                     onClick={onOpenStoryComposer}
                     aria-label="Adicionar ao momento"
-                    className="absolute -bottom-0.5 -right-0.5 z-10 flex h-6 w-6 items-center justify-center rounded-full bg-white text-black ring-2 ring-[#0B0B0D]"
+                    className="liquid-glass-light absolute -bottom-0.5 -right-0.5 z-10 flex h-6 w-6 items-center justify-center rounded-full ring-2 ring-surface-1"
                   >
-                    <AnimatedIcon icon={Plus} size={13} className="text-[#132133]" />
+                    <AnimatedIcon icon={Plus} size={13} />
                   </button>
                 </div>
-                <span className="max-w-[64px] truncate text-[11px] text-text-2">Seu momento</span>
+                <span className="max-w-[64px] truncate text-[11px] font-medium text-text-2">Seu momento</span>
               </div>
 
               {peerStoryGroups.map(([authorId, group]) => {
@@ -864,7 +878,7 @@ export function FeedView({
                       size={56}
                       ring={unseen}
                     />
-                    <span className="max-w-[64px] truncate text-[11px] text-text-2">
+                    <span className="max-w-[64px] truncate text-[11px] font-medium text-text-2">
                       {sanitizeRenderText(storyAuthorName.split(' ')[0])}
                     </span>
                   </button>
@@ -873,24 +887,73 @@ export function FeedView({
             </div>
           </div>
 
+          {/* VK-Style Quick Compose Wall Card */}
+          <div className="vk-card p-3.5">
+            <div className="flex items-center gap-2.5">
+              <Avatar name={user.name} src={user.avatar} size={38} />
+              <button
+                type="button"
+                onClick={() => {
+                  stopFeedAudio();
+                  onOpenComposer('post');
+                }}
+                className="flex min-h-[40px] flex-1 items-center rounded-full bg-surface-2/85 px-4 text-left text-xs font-medium text-text-3 hairline transition hover:bg-surface-2 hover:text-text"
+              >
+                No que você está pensando, {sanitizeRenderText(user.name.split(' ')[0])}?
+              </button>
+            </div>
+            <div className="mt-2.5 flex items-center gap-2 pt-2.5 hairline-t">
+              <button
+                type="button"
+                onClick={() => {
+                  stopFeedAudio();
+                  onOpenComposer('post');
+                }}
+                className="liquid-glass-pill flex flex-1 items-center justify-center gap-1.5 rounded-full py-1.5 text-[11px] font-semibold"
+              >
+                <ImageIcon size={14} strokeWidth={1.5} className="text-accent" />
+                Foto / Post
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  stopFeedAudio();
+                  onOpenComposer('reel');
+                }}
+                className="liquid-glass-pill flex flex-1 items-center justify-center gap-1.5 rounded-full py-1.5 text-[11px] font-semibold"
+              >
+                <Video size={14} strokeWidth={1.5} className="text-up" />
+                Vídeo / Take
+              </button>
+              <button
+                type="button"
+                onClick={onOpenStoryComposer}
+                className="liquid-glass-pill flex flex-1 items-center justify-center gap-1.5 rounded-full py-1.5 text-[11px] font-semibold"
+              >
+                <Plus size={14} strokeWidth={1.5} className="text-accent" />
+                Momento
+              </button>
+            </div>
+          </div>
+
           {/* Feed Empty State vs Real Posts */}
           {visiblePosts.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-3 px-6 py-24 text-center">
+            <div className="vk-card flex flex-col items-center justify-center gap-3 px-6 py-20 text-center">
               <ImageIcon size={28} className="text-text-3" />
-              <p className="text-sm font-semibold text-white">Seu Feed está vazio</p>
+              <p className="text-sm font-semibold text-text">Seu Feed está vazio</p>
               <p className="max-w-xs text-xs leading-relaxed text-text-3">
                 Nenhuma publicação ainda. Tire uma foto, Boomerang ou vídeo para começar.
               </p>
               <button
                 type="button"
                 onClick={() => onOpenComposer('post')}
-                className="mt-1 rounded-full bg-white px-5 py-2.5 text-xs font-semibold text-black"
+                className="liquid-glass-light mt-1 rounded-full px-5 py-2.5 text-xs font-semibold"
               >
                 Criar Primeiro Post
               </button>
             </div>
           ) : (
-            <div className="divide-y divide-white/[0.08]">
+            <div className="space-y-3">
               {visiblePosts.map((post) => {
                 const isMe = post.authorId === user.id;
                 const isLiked = post.likedByIds.includes(user.id);
@@ -913,7 +976,7 @@ export function FeedView({
                 const authorIsOfficial = Boolean(postAuthor?.isOfficial ?? post.isOfficial);
 
                 return (
-                  <article key={post.id} className="px-4 py-4">
+                  <article key={post.id} className="vk-card p-4 transition">
                     <div className="mb-3 flex items-center justify-between">
                       <div
                         role="button"
@@ -974,8 +1037,8 @@ export function FeedView({
                             onClick={() => onToggleFollow(post.authorId)}
                             className={`rounded-full px-3 py-1 text-[11px] font-semibold transition whitespace-nowrap shrink-0 ${
                               user.followingList.includes(post.authorId)
-                                ? 'bg-surface-2 text-text-2 hairline hover:text-white'
-                                : 'bg-white text-black hover:bg-white/90'
+                                ? 'liquid-glass-pill text-text-2 hover:text-text'
+                                : 'liquid-glass-light'
                             }`}
                           >
                             {user.followingList.includes(post.authorId) ? 'Seguindo' : 'Seguir'}
@@ -988,10 +1051,10 @@ export function FeedView({
                               stopFeedAudio();
                               onOpenReel(post.id);
                             }}
-                            className="flex items-center gap-1 text-xs font-medium text-text-2 hover:text-text whitespace-nowrap shrink-0"
+                            className="liquid-glass-pill flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap shrink-0"
                           >
-                            <Play size={12} fill="currentColor" />
-                            Ver Take
+                            <Play size={11} fill="currentColor" />
+                            Take
                           </button>
                         )}
 
@@ -999,7 +1062,7 @@ export function FeedView({
                           type="button"
                           onClick={() => setOpenMenuId((id) => (id === post.id ? null : post.id))}
                           aria-label="Opções do post"
-                          className="flex h-8 w-8 items-center justify-center rounded-full text-text-3 hover:bg-white/5 hover:text-white"
+                          className="flex h-8 w-8 items-center justify-center rounded-full text-text-3 hover:bg-surface-2 hover:text-text"
                         >
                           <AnimatedIcon icon={MoreHorizontal} size={16} />
                         </button>
@@ -1022,7 +1085,7 @@ export function FeedView({
                                   setOpenMenuId(null);
                                   openPostAuthorProfile(post, postAuthor);
                                 }}
-                                className="flex w-full items-center gap-2 px-3.5 py-2.5 text-left text-xs font-medium text-up hover:bg-white/5"
+                                className="flex w-full items-center gap-2 px-3.5 py-2.5 text-left text-xs font-medium text-up hover:bg-surface-3"
                               >
                                 <ShieldAlert size={13} />
                                 {canAccessFounderDashboard(user)
@@ -1037,7 +1100,7 @@ export function FeedView({
                                   setOpenMenuId(null);
                                   onDeletePost(post.id);
                                 }}
-                                className="flex w-full items-center gap-2 px-3.5 py-2.5 text-left text-xs font-medium text-down hover:bg-white/5"
+                                className="flex w-full items-center gap-2 px-3.5 py-2.5 text-left text-xs font-medium text-down hover:bg-surface-3"
                               >
                                 <Trash2 size={13} />
                                 Excluir
@@ -1055,7 +1118,7 @@ export function FeedView({
                                   contentPreview: post.caption || post.media?.name || 'Post',
                                 });
                               }}
-                              className="flex w-full items-center gap-2 px-3.5 py-2.5 text-left text-xs font-medium text-white hover:bg-white/5"
+                              className="flex w-full items-center gap-2 px-3.5 py-2.5 text-left text-xs font-medium text-text hover:bg-surface-3"
                             >
                               <Flag size={13} />
                               Denunciar
@@ -1156,7 +1219,7 @@ export function FeedView({
                             <span className="text-xs font-semibold text-white">
                               Mídia protegida (conta não seguida)
                             </span>
-                            <span className="text-[11px] text-text-2">Toque para revelar</span>
+                            <span className="text-[11px] text-white/80">Toque para revelar</span>
                           </div>
                         )}
 
@@ -1184,19 +1247,19 @@ export function FeedView({
                       </div>
                     )}
 
-                    <div className="flex items-center justify-between pt-1 text-text-2">
-                      <div className="flex items-center gap-5">
+                    <div className="flex items-center justify-between pt-1.5 text-text-2">
+                      <div className="flex items-center gap-2">
                         <button
                           onClick={() => onToggleLike(post.id)}
-                          className={`flex min-h-[36px] items-center gap-1.5 text-xs tabular-nums transition ${
-                            isLiked ? 'text-down' : 'hover:text-text'
+                          className={`liquid-glass-pill flex min-h-[34px] items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium tabular-nums transition ${
+                            isLiked ? 'text-down' : 'text-text-2 hover:text-text'
                           }`}
                         >
                           <AnimatedIcon
                             icon={Heart}
                             variant="pulse"
                             active={isLiked}
-                            size={18}
+                            size={16}
                             fill={isLiked ? 'currentColor' : 'none'}
                           />
                           <span>{formatCount(post.likes)}</span>
@@ -1204,9 +1267,9 @@ export function FeedView({
 
                         <button
                           onClick={() => onOpenComments(post)}
-                          className="flex min-h-[36px] items-center gap-1.5 text-xs tabular-nums transition hover:text-text"
+                          className="liquid-glass-pill flex min-h-[34px] items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium tabular-nums text-text-2 transition hover:text-text"
                         >
-                          <AnimatedIcon icon={MessageCircle} size={18} />
+                          <AnimatedIcon icon={MessageCircle} size={16} />
                           <span>{formatCount(post.comments.length)}</span>
                         </button>
 
@@ -1216,24 +1279,24 @@ export function FeedView({
                             setSharingPost(post);
                           }}
                           aria-label="Compartilhar post"
-                          className="flex min-h-[36px] items-center gap-1.5 text-xs transition hover:text-text"
+                          className="liquid-glass-pill flex min-h-[34px] items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium text-text-2 transition hover:text-text"
                         >
-                          <AnimatedIcon icon={Share2} variant="send" size={17} />
+                          <AnimatedIcon icon={Share2} variant="send" size={15} />
                         </button>
                       </div>
 
                       <button
                         onClick={() => onToggleSave(post.id)}
                         aria-label="Salvar post"
-                        className={`flex min-h-[36px] min-w-[36px] items-center justify-center transition ${
-                          isSaved ? 'text-white' : 'text-text-2 hover:text-text'
+                        className={`liquid-glass-pill flex min-h-[34px] min-w-[36px] items-center justify-center rounded-full px-2.5 transition ${
+                          isSaved ? 'text-accent' : 'text-text-2 hover:text-text'
                         }`}
                       >
                         <AnimatedIcon
                           icon={Bookmark}
                           variant="pulse"
                           active={isSaved}
-                          size={18}
+                          size={16}
                           fill={isSaved ? 'currentColor' : 'none'}
                         />
                       </button>
@@ -1243,7 +1306,7 @@ export function FeedView({
               })}
             </div>
           )}
-        </>
+        </div>
       )}
 
       <ShareModal

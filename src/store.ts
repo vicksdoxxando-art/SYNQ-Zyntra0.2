@@ -2,6 +2,7 @@ import {
   generateRecoveryCodes,
   generateSalt,
   hashSecret,
+  verifySecret,
 } from '@/utils/security';
 import {
   sanitizeSingleLineInput,
@@ -128,6 +129,7 @@ export interface UserSettings {
   soundEffects: boolean;
   messagePreviews: boolean;
   // Básicos - Mídia & Interface
+  themeMode?: 'light' | 'dark';
   autoPlayReels: boolean;
   startVideosMuted: boolean;
   autoPlayNotesMusic: boolean;
@@ -144,6 +146,7 @@ export interface UserSettings {
   // Avançados - Segurança & Anti-OSINT
   stripExifOnUpload: boolean;
   blurSensitiveMedia: boolean;
+  privacyScreenBlur: boolean;
   twoFactorEnabled: boolean;
   appLockEnabled: boolean;
   protectChatCryptoWithPin: boolean;
@@ -467,7 +470,7 @@ function setBannerDeletedState(userId: string, deleted: boolean): void {
 
 export const OFFICIAL_CHANNEL_ID = 'synq-official';
 export const OFFICIAL_HANDLE = '@synq.official';
-export const APP_LOGO = '/assets/aistudio/Logotipo_SYNQ_Orbital_em_Preto_e_Branco_4c90b386.png';
+export const APP_LOGO = '/assets/aistudio/Logotipo_SYNQ_Neon_em_Aqua_013f438b.png';
 export const OFFICIAL_AVATAR = APP_LOGO;
 
 export const OFFICIAL_PRESETS: Array<{
@@ -515,6 +518,7 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   pushNotifications: true,
   soundEffects: true,
   messagePreviews: true,
+  themeMode: 'light',
   autoPlayReels: true,
   startVideosMuted: false,
   autoPlayNotesMusic: true,
@@ -529,6 +533,7 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   confirmExternalLinks: true,
   stripExifOnUpload: true,
   blurSensitiveMedia: false,
+  privacyScreenBlur: false,
   twoFactorEnabled: false,
   appLockEnabled: false,
   protectChatCryptoWithPin: false,
@@ -1329,7 +1334,10 @@ function enforceRoleInvariant(a: AuthUser): AuthUser {
   return {
     ...a,
     avatar:
-      isOfficial && (!a.avatar || a.avatar.includes('album_starboy'))
+      isOfficial &&
+      (!a.avatar ||
+        a.avatar.includes('album_starboy') ||
+        a.avatar.includes('Logotipo_SYNQ_Orbital'))
         ? OFFICIAL_AVATAR
         : a.avatar,
     banner: a.banner,
@@ -2122,10 +2130,33 @@ export function updateUser(userId: string, patch: Partial<AuthUser>): AuthUser |
   return updated;
 }
 
-export function updateUserSettings(
-  userId: string,
-  patch: Partial<UserSettings>
-): AuthUser | null {
+export const APP_THEME_STORAGE_KEY = 'synq_theme_mode';
+
+export function getStoredThemeMode(): 'light' | 'dark' {
+  if (typeof window === 'undefined') return 'light';
+  try {
+    return window.localStorage.getItem(APP_THEME_STORAGE_KEY) === 'dark' ? 'dark' : 'light';
+  } catch {
+    return 'light';
+  }
+}
+
+export function applyDocumentTheme(mode: 'light' | 'dark'): void {
+  if (typeof document === 'undefined') return;
+  const isDark = mode === 'dark';
+  document.documentElement.classList.toggle('dark', isDark);
+  try {
+    window.localStorage.setItem(APP_THEME_STORAGE_KEY, mode);
+  } catch {
+    // ignore storage restrictions
+  }
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) {
+    metaTheme.setAttribute('content', isDark ? '#0B0B0D' : '#EFF8FA');
+  }
+}
+
+export function updateUserSettings(userId: string, patch: Partial<UserSettings>): AuthUser | null {
   const accounts = getAccounts();
   const target = accounts.find((a) => a.id === userId);
   if (!target) return null;
@@ -2134,6 +2165,9 @@ export function updateUserSettings(
     ...(target.settings ?? {}),
     ...patch,
   };
+  if (patch.themeMode) {
+    applyDocumentTheme(patch.themeMode);
+  }
   return updateUser(userId, { settings: mergedSettings });
 }
 
@@ -2213,11 +2247,15 @@ export async function verifyUserPin(
     };
   }
 
-  const candidate = await hashSecret(pin.trim(), target.security.salt);
-  if (candidate === target.security.pinHash) {
+  const check = await verifySecret(pin.trim(), target.security.salt, target.security.pinHash);
+  if (check.match) {
+    const upgradedPinHash = check.needsUpgrade
+      ? await hashSecret(pin.trim(), target.security.salt)
+      : target.security.pinHash;
     updateUser(userId, {
       security: {
         ...target.security,
+        pinHash: upgradedPinHash,
         failedAttempts: 0,
         lockedUntil: undefined,
       },
@@ -2285,11 +2323,15 @@ export async function verifyUserPasscode(
     };
   }
 
-  const candidate = await hashSecret(passcode.trim(), target.security.salt);
-  if (candidate === target.security.passcodeHash) {
+  const check = await verifySecret(passcode.trim(), target.security.salt, target.security.passcodeHash);
+  if (check.match) {
+    const upgradedPassHash = check.needsUpgrade
+      ? await hashSecret(passcode.trim(), target.security.salt)
+      : target.security.passcodeHash;
     updateUser(userId, {
       security: {
         ...target.security,
+        passcodeHash: upgradedPassHash,
         failedAttempts: 0,
         lockedUntil: undefined,
       },
@@ -2344,11 +2386,17 @@ export async function verifyAndConsumeRecoveryCode(
   const hashes = target?.security?.recoveryCodesHashes;
   if (!target || !target.security || !hashes || hashes.length === 0) return false;
   const normalized = rawCode.trim().toUpperCase();
-  const candidate = await hashSecret(normalized, target.security.salt);
-  const idx = hashes.indexOf(candidate);
-  if (idx === -1) return false;
+  let matchedIdx = -1;
+  for (let i = 0; i < hashes.length; i++) {
+    const res = await verifySecret(normalized, target.security.salt, hashes[i]);
+    if (res.match) {
+      matchedIdx = i;
+      break;
+    }
+  }
+  if (matchedIdx === -1) return false;
 
-  const remaining = hashes.filter((_, i) => i !== idx);
+  const remaining = hashes.filter((_, i) => i !== matchedIdx);
   updateUser(userId, {
     security: {
       ...target.security,
@@ -3453,7 +3501,9 @@ export function getChats(): ChatThread[] {
         ...existingOfficial,
         peerName: `${brand} Official`,
         peerAvatar:
-          !existingOfficial.peerAvatar || existingOfficial.peerAvatar.includes('album_starboy')
+          !existingOfficial.peerAvatar ||
+          existingOfficial.peerAvatar.includes('album_starboy') ||
+          existingOfficial.peerAvatar.includes('Logotipo_SYNQ_Orbital')
             ? OFFICIAL_AVATAR
             : existingOfficial.peerAvatar,
       }

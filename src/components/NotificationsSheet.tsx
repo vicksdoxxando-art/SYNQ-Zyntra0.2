@@ -45,7 +45,7 @@ export function NotificationsSheet({
         {isDeviceNotificationSupported() && devicePerm !== 'granted' && (
           <div className="flex items-center justify-between gap-3 rounded-2xl bg-surface-2 px-3.5 py-2.5 hairline">
             <div className="min-w-0">
-              <div className="text-xs font-semibold text-white">Alertas no dispositivo</div>
+              <div className="text-xs font-semibold text-text">Alertas no dispositivo</div>
               <div className="text-[11px] text-text-3">
                 {devicePerm === 'denied'
                   ? 'Permissão bloqueada nas configurações do navegador ou celular.'
@@ -59,7 +59,7 @@ export function NotificationsSheet({
                   const res = await requestDeviceNotificationPermission();
                   setDevicePerm(res);
                 }}
-                className="shrink-0 rounded-full bg-white px-3 py-1.5 text-[11px] font-semibold text-black whitespace-nowrap"
+                className="liquid-glass-light shrink-0 rounded-full px-3 py-1.5 text-[11px] font-semibold whitespace-nowrap"
               >
                 Ativar
               </button>
@@ -81,7 +81,7 @@ export function NotificationsSheet({
                 type="button"
                 onClick={() => setFilter(tab.key)}
                 className={`rounded-lg px-3 py-1.5 text-xs font-medium transition whitespace-nowrap shrink-0 ${
-                  filter === tab.key ? 'bg-white text-black' : 'text-text-2 hover:text-white'
+                  filter === tab.key ? 'bg-cta text-cta-text' : 'text-text-2 hover:text-text'
                 }`}
               >
                 {tab.label}
@@ -95,9 +95,9 @@ export function NotificationsSheet({
               markAllNotificationsRead(currentUserId);
               onRefresh();
             }}
-            className="flex items-center gap-1 text-xs font-medium text-text-2 hover:text-white"
+            className="flex items-center gap-1 text-xs font-medium text-text-2 hover:text-text"
           >
-            <Check size={13} />
+            <Check size={13} strokeWidth={1.5} />
             Marcar lidas
           </button>
         </div>
@@ -108,12 +108,12 @@ export function NotificationsSheet({
             <p className="text-xs text-text-3">Nenhuma notificação nesta categoria ainda.</p>
           </div>
         ) : (
-          <div className="divide-y divide-white/[0.06]">
+          <div className="divide-y divide-[var(--color-hairline)]">
             {visible.map((item) => (
               <div key={item.id} className="flex items-start justify-between gap-3 py-3">
                 <div className="min-w-0">
                   <div className="text-xs leading-relaxed text-text">
-                    <span className="mr-1.5 font-semibold text-white">{item.actorHandle}</span>
+                    <span className="mr-1.5 font-semibold text-text">{item.actorHandle}</span>
                     <span className="text-text-2">{item.text}</span>
                   </div>
                   <div className="mt-1 text-[11px] text-text-3">{timeAgo(item.createdAt)}</div>

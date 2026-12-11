@@ -13,13 +13,11 @@ import {
   Play,
   Plus,
   QrCode,
-  Settings,
 } from 'lucide-react';
 import {
   getOriginalCallerAccount,
   getReturnOwnerId,
   type AuthUser,
-  type LoginActivityEntry,
   type Post,
   type ProfileHighlight,
   type StoryItem,
@@ -28,10 +26,10 @@ import { Avatar } from '@/components/Avatar';
 import { VerifiedBadge } from '@/components/VerifiedBadge';
 import { FollowListSheet } from '@/components/FollowListSheet';
 import { UserProfileSheet } from '@/components/UserProfileSheet';
-import { SettingsSheet } from '@/components/SettingsSheet';
 import { VaultVideo } from '@/components/VaultVideo';
 import { PLATFORM_META, PlatformIcon } from '@/components/BrandIcons';
 import { AnimatedIcon } from '@/components/AnimatedIcon';
+import { GlassNavIcon } from '@/components/GlassNavIcon';
 import {
   displayDomain,
   formatCount,
@@ -40,7 +38,6 @@ import {
 } from '@/utils/format';
 import { ambientPlayer } from '@/utils/audio';
 import { sanitizeRenderText } from '@/utils/sanitize';
-import type { ReportTarget } from '@/components/ReportModal';
 
 interface ProfileViewProps {
   user: AuthUser;
@@ -48,14 +45,12 @@ interface ProfileViewProps {
   posts: Post[];
   stories: StoryItem[];
   highlights: ProfileHighlight[];
-  loginActivity: LoginActivityEntry[];
   onEditProfile: () => void;
-  onOpenOwnerPanel: () => void;
   onOpenConnections: () => void;
   onOpenBioMusicPicker: () => void;
   onOpenAccountSwitcher?: () => void;
+  onOpenSettings: () => void;
   onReturnPersonalOwner?: () => void;
-  onSwitchedAccount?: (user: AuthUser) => void;
   onOpenQrShare: () => void;
   onOpenStoryComposer: () => void;
   onOpenHighlightComposer: () => void;
@@ -65,11 +60,7 @@ interface ProfileViewProps {
   onToggleFollow: (targetUserId: string) => void;
   onRemoveFollower?: (followerId: string) => void;
   onStartDirectChat?: (peer: AuthUser) => void;
-  onReport: (target: ReportTarget) => void;
   onSettingsUpdated: () => void;
-  onLockNow: () => void;
-  onLogout: () => void;
-  onOpenLegal?: () => void;
 }
 
 export function ProfileView({
@@ -78,14 +69,12 @@ export function ProfileView({
   posts,
   stories,
   highlights,
-  loginActivity,
   onEditProfile,
-  onOpenOwnerPanel,
   onOpenConnections,
   onOpenBioMusicPicker,
   onOpenAccountSwitcher,
+  onOpenSettings,
   onReturnPersonalOwner,
-  onSwitchedAccount,
   onOpenQrShare,
   onOpenStoryComposer,
   onOpenHighlightComposer,
@@ -95,18 +84,13 @@ export function ProfileView({
   onToggleFollow,
   onRemoveFollower,
   onStartDirectChat,
-  onReport,
   onSettingsUpdated,
-  onLockNow,
-  onLogout,
-  onOpenLegal,
 }: ProfileViewProps) {
   const [tab, setTab] = useState<'posts' | 'reels' | 'saved'>('posts');
   const [bioPlaying, setBioPlaying] = useState(false);
   const [spotifyPlaying, setSpotifyPlaying] = useState(false);
   const [spotifyElapsed, setSpotifyElapsed] = useState(user.spotifyActivity.elapsedSec);
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [pendingExternalUrl, setPendingExternalUrl] = useState<string | null>(null);
   const [followModalTab, setFollowModalTab] = useState<'followers' | 'following' | null>(null);
   const [inspectingAccountId, setInspectingAccountId] = useState<string | null>(null);
@@ -159,7 +143,6 @@ export function ProfileView({
   useEffect(() => {
     const hasSubOverlay =
       Boolean(pendingExternalUrl) ||
-      settingsOpen ||
       followModalTab !== null ||
       Boolean(inspectingAccountId);
     if (!hasSubOverlay) return;
@@ -175,15 +158,11 @@ export function ProfileView({
       }
       if (followModalTab !== null) {
         setFollowModalTab(null);
-        return;
-      }
-      if (settingsOpen) {
-        setSettingsOpen(false);
       }
     };
     window.addEventListener('synq:back', onBack);
     return () => window.removeEventListener('synq:back', onBack);
-  }, [pendingExternalUrl, settingsOpen, followModalTab, inspectingAccountId]);
+  }, [pendingExternalUrl, followModalTab, inspectingAccountId]);
 
   useEffect(() => {
     setSpotifyElapsed(user.spotifyActivity.elapsedSec);
@@ -298,22 +277,32 @@ export function ProfileView({
         ) : (
           <div className="h-full w-full bg-gradient-to-br from-surface-2 to-bg" />
         )}
-        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0B0B0D]/80 via-transparent to-transparent" />
+        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-bg/75 via-transparent to-transparent" />
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          aria-label="Abrir Configurações"
+          className="liquid-glass-btn absolute right-3 top-3 z-20 flex min-h-[34px] items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold shadow-sm lg:right-8 lg:top-4"
+        >
+          <GlassNavIcon name="settings" size={18} />
+          Configurações
+        </button>
         <button
           type="button"
           onClick={onEditProfile}
-          className="absolute bottom-2.5 right-3 z-10 flex items-center gap-1.5 rounded-full bg-black/65 px-2.5 py-1 text-[11px] font-medium text-white/90 backdrop-blur-sm transition hover:bg-black/85 lg:bottom-4 lg:right-8"
+          className="liquid-glass-btn absolute bottom-3 right-3 z-20 flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-semibold lg:bottom-4 lg:right-8"
         >
           <Pencil size={11} />
           Editar capa
         </button>
       </div>
 
-      {/* Responsive Desktop 2-Column Layout (Identity/Highlights on left, Content Grid filling viewport on right) */}
-      <div className="mx-auto w-full max-w-6xl px-4 lg:grid lg:grid-cols-[360px_minmax(0,1fr)] lg:items-start lg:gap-8 lg:px-8">
-        <div className="relative min-w-0">
+      {/* Responsive Desktop 2-Column VK Wall Layout */}
+      <div className="mx-auto w-full max-w-6xl px-3 sm:px-4 lg:grid lg:grid-cols-[360px_minmax(0,1fr)] lg:items-start lg:gap-6 lg:px-8">
+        <div className="relative min-w-0 space-y-3">
+        <div className="vk-card relative z-10 -mt-6 p-4">
         <div className="flex items-end justify-between">
-          <div className="relative z-20 -mt-12 flex items-end gap-3">
+          <div className="relative z-20 -mt-14 flex items-end gap-3">
             <div className="relative z-20">
               <button
                 type="button"
@@ -323,7 +312,7 @@ export function ProfileView({
                     : onOpenStoryComposer()
                 }
                 aria-label={hasStoryRing ? 'Ver seu momento' : 'Adicionar um momento'}
-                className="block rounded-full bg-[#0B0B0D] p-[3px] shadow-xl"
+                className="block rounded-full bg-surface-1 p-[3px] shadow-xl"
               >
                 <Avatar
                   name={user.name}
@@ -338,7 +327,7 @@ export function ProfileView({
                 onClick={onOpenStoryComposer}
                 aria-label="Publicar no Momento"
                 title="Publicar no Momento"
-                className="absolute bottom-0.5 right-0.5 z-30 flex h-7 w-7 items-center justify-center rounded-full bg-white text-black shadow-md ring-[3px] ring-[#0B0B0D] transition active:scale-95"
+                className="liquid-glass-light absolute bottom-0.5 right-0.5 z-30 flex h-7 w-7 items-center justify-center rounded-full shadow-md ring-[3px] ring-surface-1"
               >
                 <Plus size={15} strokeWidth={1.5} />
               </button>
@@ -364,7 +353,7 @@ export function ProfileView({
         {/* Name, Verified Checkmark, Custom PNG/GIF Badges, Handle & Real Follower/Following Counts */}
         <div className="mt-3">
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-xl font-bold tracking-tight text-white">
+            <h1 className="text-xl font-bold tracking-tight text-text">
               {sanitizeRenderText(user.name)}
             </h1>
             <VerifiedBadge
@@ -394,7 +383,7 @@ export function ProfileView({
               <button
                 type="button"
                 onClick={onOpenAccountSwitcher}
-                className="inline-flex items-center gap-1 rounded-md py-1 font-medium text-text-2 touch-manipulation transition hover:text-white"
+                className="inline-flex items-center gap-1 rounded-md py-1 font-medium text-text-2 touch-manipulation transition hover:text-text"
                 title="Trocar de perfil"
               >
                 <span>{user.handle}</span>
@@ -417,9 +406,9 @@ export function ProfileView({
             <button
               type="button"
               onClick={() => setFollowModalTab('followers')}
-              className="tabular-nums hover:text-white transition"
+              className="tabular-nums hover:text-text transition"
             >
-              <strong className="font-semibold text-white">
+              <strong className="font-semibold text-text">
                 {formatCount(followerCount)}
               </strong>{' '}
               seguidores
@@ -428,9 +417,9 @@ export function ProfileView({
             <button
               type="button"
               onClick={() => setFollowModalTab('following')}
-              className="tabular-nums hover:text-white transition"
+              className="tabular-nums hover:text-text transition"
             >
-              <strong className="font-semibold text-white">
+              <strong className="font-semibold text-text">
                 {formatCount(followingCount)}
               </strong>{' '}
               seguindo
@@ -490,7 +479,7 @@ export function ProfileView({
                 >
                   <PlatformIcon platform={conn.platform} size={13} />
                   <span className="text-text-2">{meta.label}:</span>
-                  <span className="text-white">{conn.username || 'Vinculado'}</span>
+                  <span className="text-text">{conn.username || 'Vinculado'}</span>
                 </button>
               );
             })}
@@ -499,7 +488,7 @@ export function ProfileView({
           <button
             type="button"
             onClick={onOpenConnections}
-            className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-surface-1 px-2.5 py-1.5 text-[11px] font-medium text-text-2 hairline transition hover:bg-surface-2 hover:text-white"
+            className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-surface-1 px-2.5 py-1.5 text-[11px] font-medium text-text-2 hairline transition hover:bg-surface-2 hover:text-text"
           >
             <Link2 size={12} className="text-up" />
             Vincular Spotify, Steam e consoles
@@ -529,11 +518,11 @@ export function ProfileView({
               className="min-w-0 flex-1 text-left"
             >
               <div className="flex items-center gap-2">
-                <span className="truncate text-xs font-semibold text-white">
+                <span className="truncate text-xs font-semibold text-text">
                   {user.bioSong.title}
                 </span>
                 {user.bioSong.explicit && (
-                  <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[2px] bg-white/20 text-[8px] font-bold text-white">
+                  <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[2px] bg-surface-3 text-[8px] font-bold text-text-2">
                     E
                   </span>
                 )}
@@ -554,7 +543,7 @@ export function ProfileView({
               type="button"
               onClick={toggleBioSong}
               aria-label={bioPlaying ? 'Pausar música da bio' : 'Tocar música da bio'}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-surface-2 text-white transition hover:bg-surface-3"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-surface-2 text-text transition hover:bg-surface-3"
             >
               {bioPlaying ? <Pause size={14} /> : <Play size={14} fill="currentColor" className="ml-0.5" />}
             </button>
@@ -563,7 +552,7 @@ export function ProfileView({
           <button
             type="button"
             onClick={onOpenBioMusicPicker}
-            className="mt-3.5 flex w-full items-center justify-between rounded-xl bg-surface-1 px-3.5 py-2.5 text-left text-xs text-text-2 hairline transition hover:bg-surface-2 hover:text-white"
+            className="mt-3.5 flex w-full items-center justify-between rounded-xl bg-surface-1 px-3.5 py-2.5 text-left text-xs text-text-2 hairline transition hover:bg-surface-2 hover:text-text"
           >
             <span className="flex items-center gap-2">
               <Music size={14} strokeWidth={1.5} className="text-up" />
@@ -573,33 +562,34 @@ export function ProfileView({
           </button>
         )}
 
-        {/* Action Row Below Bio & Bio Song: Edit Profile, Share Profile (QR), Settings Gear (⚙) */}
+        {/* Action Row Below Bio & Bio Song: Apple Liquid Glass Capsules */}
         <div className="mt-3.5 flex items-center gap-2">
           <button
             type="button"
             onClick={onEditProfile}
-            className="liquid-glass-btn flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-white"
+            className="liquid-glass-btn flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-full px-3 py-2 text-xs font-semibold"
           >
-            <AnimatedIcon icon={Pencil} size={13} className="text-[#FFFFFF]" />
+            <AnimatedIcon icon={Pencil} size={13} />
             Editar Perfil
           </button>
 
           <button
             type="button"
             onClick={onOpenQrShare}
-            className="liquid-glass-btn flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-white"
+            className="liquid-glass-btn flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-full px-3 py-2 text-xs font-semibold"
           >
-            <AnimatedIcon icon={QrCode} size={13} className="text-[#FFFFFF]" />
-            Compartilhar Perfil
+            <AnimatedIcon icon={QrCode} size={13} />
+            Compartilhar
           </button>
 
           <button
             type="button"
-            onClick={() => setSettingsOpen(true)}
+            onClick={onOpenSettings}
             aria-label="Privacidade, Segurança e Configurações"
-            className="liquid-glass-btn flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-xl text-white"
+            title="Configurações & Defesa"
+            className="liquid-glass-btn flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-full"
           >
-            <AnimatedIcon icon={Settings} variant="spin" size={16} className="text-[#FFFFFF]" />
+            <GlassNavIcon name="settings" size={24} />
           </button>
 
           {onOpenAccountSwitcher && (
@@ -608,9 +598,9 @@ export function ProfileView({
               onClick={onOpenAccountSwitcher}
               aria-label="Trocar de perfil"
               title="Trocar de perfil"
-              className="liquid-glass-btn flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-xl text-up touch-manipulation"
+              className="liquid-glass-btn flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-full touch-manipulation"
             >
-              <AnimatedIcon icon={ArrowLeftRight} size={15} className="text-[#FFFFFF]" />
+              <AnimatedIcon icon={ArrowLeftRight} size={15} />
             </button>
           )}
 
@@ -620,13 +610,66 @@ export function ProfileView({
               onClick={onReturnPersonalOwner}
               aria-label="Voltar para conta Fundador"
               title="Voltar ao Fundador"
-              className="flex h-[40px] shrink-0 items-center gap-1 rounded-xl bg-up px-3 text-[11px] font-semibold text-black"
+              className="liquid-glass-accent flex h-[40px] shrink-0 items-center gap-1 rounded-full px-3 text-[11px] font-semibold"
             >
-              <AnimatedIcon icon={ArrowLeftRight} size={12} className="text-[#132133]" />
+              <AnimatedIcon icon={ArrowLeftRight} size={12} />
               Voltar
             </button>
           )}
         </div>
+        </div>
+
+        {/* VK-Style Friends / Following Mini-Card */}
+        {(() => {
+          const followingAccounts = (user.followingList || [])
+            .map((id) => accountMap.get(id))
+            .filter((acct): acct is AuthUser => Boolean(acct && !acct.suspended));
+          const previewList = followingAccounts.slice(0, 6);
+          return (
+            <div className="vk-card p-3.5">
+              <div className="mb-2.5 flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => setFollowModalTab('following')}
+                  className="text-xs font-bold text-text hover:text-accent transition"
+                >
+                  Amigos &amp; Seguindo{' '}
+                  <span className="font-semibold text-text-3 tabular-nums">
+                    ({followingCount})
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFollowModalTab('followers')}
+                  className="liquid-glass-pill rounded-full px-2.5 py-1 text-[10px] font-semibold"
+                >
+                  Ver todos
+                </button>
+              </div>
+              {previewList.length > 0 ? (
+                <div className="no-scrollbar flex items-center gap-3 overflow-x-auto pb-0.5">
+                  {previewList.map((friend) => (
+                    <button
+                      key={friend.id}
+                      type="button"
+                      onClick={() => setInspectingAccountId(friend.id)}
+                      className="flex w-12 shrink-0 flex-col items-center gap-1 text-center transition hover:opacity-85"
+                    >
+                      <Avatar name={friend.name} src={friend.avatar} size={42} />
+                      <span className="w-full truncate text-[10px] font-medium text-text-2">
+                        {sanitizeRenderText(friend.name.split(' ')[0])}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-[11px] text-text-3">
+                  Siga contas no Explorar para ver seus amigos e atualizações aqui.
+                </p>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Horizontal Highlights (+ New) Row */}
         <div className="mt-4">
@@ -636,7 +679,7 @@ export function ProfileView({
               onClick={onOpenHighlightComposer}
               className="flex shrink-0 flex-col items-center gap-1.5"
             >
-              <span className="flex h-14 w-14 items-center justify-center rounded-full bg-surface-1 text-text-2 hairline transition hover:bg-surface-2 hover:text-white">
+              <span className="flex h-14 w-14 items-center justify-center rounded-full bg-surface-1 text-text-2 hairline transition hover:bg-surface-2 hover:text-text">
                 <Plus size={20} />
               </span>
               <span className="text-[11px] text-text-2">Novo</span>
@@ -687,7 +730,7 @@ export function ProfileView({
                       target="_blank"
                       rel="noopener noreferrer"
                       aria-label="Abrir música no Spotify"
-                      className="flex h-7 items-center gap-1 rounded-full bg-surface-2 px-2.5 text-[10px] font-semibold text-white hairline transition hover:bg-surface-3"
+                      className="flex h-7 items-center gap-1 rounded-full bg-surface-2 px-2.5 text-[10px] font-semibold text-text hairline transition hover:bg-surface-3"
                     >
                       <ExternalLink size={11} />
                       Abrir
@@ -699,7 +742,7 @@ export function ProfileView({
                     type="button"
                     onClick={toggleSpotify}
                     aria-label={spotifyPlaying ? 'Pausar prévia do Spotify' : 'Ouvir prévia do Spotify'}
-                    className="flex h-7 w-7 items-center justify-center rounded-full bg-surface-2 text-white transition hover:bg-surface-3"
+                    className="flex h-7 w-7 items-center justify-center rounded-full bg-surface-2 text-text transition hover:bg-surface-3"
                   >
                     {spotifyPlaying ? (
                       <Pause size={12} />
@@ -725,7 +768,7 @@ export function ProfileView({
                 </div>
               )}
               <div className="min-w-0 flex-1">
-                <div className="truncate text-sm font-semibold text-white">
+                <div className="truncate text-sm font-semibold text-text">
                   {user.spotifyActivity.title}
                 </div>
                 <div className="truncate text-xs text-text-2">
@@ -778,7 +821,7 @@ export function ProfileView({
                   <div className="text-[11px] font-semibold tracking-wide text-text-2">
                     Jogando agora · {meta.label}
                   </div>
-                  <div className="truncate text-sm font-semibold text-white">
+                  <div className="truncate text-sm font-semibold text-text">
                     {gameConn.currentGame}
                   </div>
                   <div className="font-mono text-[11px] tabular-nums text-up">
@@ -796,14 +839,14 @@ export function ProfileView({
         })}
         </div>
 
-        {/* Right Desktop Column: Profile Content Tabs & Responsive Grid */}
-        <div className="min-w-0 lg:pt-4">
+        {/* Right Desktop Column: VK Wall Content Card Tabs & Responsive Grid */}
+        <div className="mt-3 min-w-0 lg:mt-4">
           {/* Profile Content Tabs */}
-          <div className="mt-5 grid grid-cols-3 hairline-t hairline-b lg:mt-0">
+          <div className="vk-card grid grid-cols-3 gap-1.5 p-1.5">
             <button
               onClick={() => setTab('posts')}
-              className={`flex min-h-[44px] items-center justify-center gap-1.5 text-xs font-medium transition ${
-                tab === 'posts' ? 'border-b-2 border-white text-white' : 'text-text-3 hover:text-text-2'
+              className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-full text-xs font-semibold transition ${
+                tab === 'posts' ? 'liquid-glass-light shadow-sm' : 'text-text-3 hover:text-text'
               }`}
             >
               <Grid3X3 size={15} />
@@ -811,8 +854,8 @@ export function ProfileView({
             </button>
             <button
               onClick={() => setTab('reels')}
-              className={`flex min-h-[44px] items-center justify-center gap-1.5 text-xs font-medium transition ${
-                tab === 'reels' ? 'border-b-2 border-white text-white' : 'text-text-3 hover:text-text-2'
+              className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-full text-xs font-semibold transition ${
+                tab === 'reels' ? 'liquid-glass-light shadow-sm' : 'text-text-3 hover:text-text'
               }`}
             >
               <Play size={14} fill={tab === 'reels' ? 'currentColor' : 'none'} />
@@ -820,8 +863,8 @@ export function ProfileView({
             </button>
             <button
               onClick={() => setTab('saved')}
-              className={`flex min-h-[44px] items-center justify-center gap-1.5 text-xs font-medium transition ${
-                tab === 'saved' ? 'border-b-2 border-white text-white' : 'text-text-3 hover:text-text-2'
+              className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-full text-xs font-semibold transition ${
+                tab === 'saved' ? 'liquid-glass-light shadow-sm' : 'text-text-3 hover:text-text'
               }`}
             >
               <Bookmark size={15} />
@@ -888,29 +931,6 @@ export function ProfileView({
         </div>
       </div>
 
-      {/* Full Basic & Advanced Settings Sheet */}
-      <SettingsSheet
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        user={user}
-        accounts={accounts}
-        posts={posts}
-        loginActivity={loginActivity}
-        connectedCount={connectedPlatforms.length}
-        onEditProfile={onEditProfile}
-        onOpenOwnerPanel={onOpenOwnerPanel}
-        onOpenConnections={onOpenConnections}
-        onOpenQrShare={onOpenQrShare}
-        onOpenAccountSwitcher={onOpenAccountSwitcher}
-        onReturnPersonalOwner={onReturnPersonalOwner}
-        onSwitchedAccount={onSwitchedAccount}
-        onReport={onReport}
-        onSettingsUpdated={onSettingsUpdated}
-        onLockNow={onLockNow}
-        onLogout={onLogout}
-        onOpenLegal={onOpenLegal}
-      />
-
       {/* Safe External Link Warning Modal */}
       {pendingExternalUrl && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 px-5 backdrop-blur-sm">
@@ -922,14 +942,14 @@ export function ProfileView({
             <p className="text-xs leading-relaxed text-text-2">
               Você está saindo da SYNQ para acessar:
             </p>
-            <div className="break-all rounded-xl bg-surface-2 px-3 py-2 font-mono text-[11px] text-white hairline">
+            <div className="break-all rounded-xl bg-surface-2 px-3 py-2 font-mono text-[11px] text-text hairline">
               {pendingExternalUrl}
             </div>
             <div className="flex gap-2 pt-1">
               <button
                 type="button"
                 onClick={() => setPendingExternalUrl(null)}
-                className="flex-1 rounded-full bg-surface-2 py-2 text-xs font-semibold text-white"
+                className="flex-1 rounded-full bg-surface-2 py-2 text-xs font-semibold text-text"
               >
                 Cancelar
               </button>
@@ -938,7 +958,7 @@ export function ProfileView({
                 target="_blank"
                 rel="noopener noreferrer"
                 onClick={() => setPendingExternalUrl(null)}
-                className="flex-1 rounded-full bg-white py-2 text-center text-xs font-semibold text-black"
+                className="liquid-glass-light flex-1 rounded-full py-2 text-center text-xs font-semibold"
               >
                 Continuar
               </a>

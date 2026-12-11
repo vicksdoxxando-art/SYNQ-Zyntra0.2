@@ -53,6 +53,7 @@ import { ChatDetailsSheet } from '@/components/ChatDetailsSheet';
 import { MusicPickerSheet } from '@/components/MusicPickerSheet';
 import { PLATFORM_META, PlatformIcon } from '@/components/BrandIcons';
 import { AnimatedIcon } from '@/components/AnimatedIcon';
+import { GlassNavIcon } from '@/components/GlassNavIcon';
 import type { ConnectionPlatform } from '@/store';
 import type { ActiveCallSession } from '@/components/CallOverlay';
 import type { ReportTarget } from '@/components/ReportModal';
@@ -485,17 +486,17 @@ export function ChatView({
       <div
         className={`${
           activeThread ? 'hidden md:flex' : 'flex'
-        } min-w-0 flex-col md:h-dvh md:overflow-hidden md:border-r md:border-white/[0.08]`}
+        } min-w-0 flex-col md:h-dvh md:overflow-hidden md:border-r md:border-hairline`}
       >
-        <header className="sticky top-0 z-20 shrink-0 bg-[#0B0B0D]/90 px-4 pt-3.5 pb-3 backdrop-blur-md hairline-b">
+        <header className="sticky top-0 z-20 shrink-0 bg-bg/90 px-4 pt-3.5 pb-3 backdrop-blur-md hairline-b">
           <div className="flex items-center justify-between">
-            <h1 className="text-lg font-bold tracking-tight text-white">Comunidades & DMs</h1>
+            <h1 className="text-lg font-bold tracking-tight text-text">Comunidades & DMs</h1>
             <button
               type="button"
               onClick={() => setNewChatOpen(true)}
-              className="flex min-h-[36px] items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-[#132133] whitespace-nowrap shrink-0"
+              className="liquid-glass-light flex min-h-[36px] items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0"
             >
-              <AnimatedIcon icon={Plus} size={14} className="text-[#132133]" />
+              <AnimatedIcon icon={Plus} size={14} />
               Novo Chat
             </button>
           </div>
@@ -523,7 +524,7 @@ export function ChatView({
                     const nextPerm = await requestDeviceNotificationPermission();
                     setNotifPerm(nextPerm);
                   }}
-                  className="rounded-lg bg-white px-2.5 py-1 text-[11px] font-semibold text-black"
+                  className="rounded-lg bg-cta px-2.5 py-1 text-[11px] font-semibold text-cta-text"
                 >
                   Ativar
                 </button>
@@ -531,7 +532,7 @@ export function ChatView({
                   type="button"
                   onClick={() => setNotifPromptDismissed(true)}
                   aria-label="Dispensar aviso de notificações"
-                  className="rounded-lg p-1 text-text-3 hover:text-white"
+                  className="rounded-lg p-1 text-text-3 hover:text-text"
                 >
                   <X size={13} />
                 </button>
@@ -561,7 +562,7 @@ export function ChatView({
                 type="button"
                 aria-label="Editar sua nota"
                 onClick={() => openNoteComposer()}
-                className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-white text-[#132133] ring-2 ring-[#0B0B0D]"
+                className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-cta text-cta-text ring-2 ring-bg"
               >
                 <Plus size={12} strokeWidth={1.5} />
               </button>
@@ -577,7 +578,7 @@ export function ChatView({
               className="flex w-16 shrink-0 flex-col items-center gap-1.5"
             >
               <div className="flex flex-col items-center">
-                <div className="mb-1 flex min-h-[26px] max-w-[74px] items-center gap-1 rounded-xl bg-surface-2 px-2 py-1 text-[10px] leading-tight text-white hairline">
+                <div className="mb-1 flex min-h-[26px] max-w-[74px] items-center gap-1 rounded-xl bg-surface-2 px-2 py-1 text-[10px] leading-tight text-text hairline">
                   {note.music && <Music size={10} strokeWidth={1.5} className="shrink-0 text-up" />}
                   <span className="truncate">{note.text || note.music?.title}</span>
                 </div>
@@ -588,7 +589,7 @@ export function ChatView({
           ))}
         </div>
 
-        <div className="thin-scroll flex-1 divide-y divide-white/[0.06] md:overflow-y-auto">
+        <div className="thin-scroll flex-1 divide-y divide-hairline md:overflow-y-auto">
           {filteredChats.map((chat) => {
             const last = chat.messages[chat.messages.length - 1];
             const displayName = chat.customNickname || chat.peerName;
@@ -672,7 +673,7 @@ export function ChatView({
                               : chat.statusText)}
                       </p>
                       {chat.unread > 0 && (
-                        <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-white px-1.5 text-[11px] font-semibold text-black tabular-nums">
+                        <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-cta px-1.5 text-[11px] font-semibold text-cta-text tabular-nums">
                           {chat.unread}
                         </span>
                       )}
@@ -704,12 +705,12 @@ export function ChatView({
         </div>
       ) : activeThread ? (
         <div className="flex min-w-0 flex-1 flex-col md:h-dvh md:overflow-hidden">
-          <header className="sticky top-0 z-20 flex h-13 shrink-0 items-center justify-between bg-[#0B0B0D]/95 px-2.5 backdrop-blur-md hairline-b">
+          <header className="sticky top-0 z-20 flex h-13 shrink-0 items-center justify-between bg-bg/95 px-2.5 backdrop-blur-md hairline-b">
             <div className="flex min-w-0 items-center gap-2">
               <button
                 onClick={() => setSelectedId(null)}
                 aria-label="Voltar às mensagens"
-                className="flex h-9 w-9 items-center justify-center rounded-full text-[#526B7E] hover:bg-white/5 hover:text-white md:hidden"
+                className="flex h-9 w-9 items-center justify-center rounded-full text-text-3 hover:bg-surface-2 hover:text-text md:hidden"
               >
                 <AnimatedIcon icon={ArrowLeft} size={19} />
               </button>
@@ -778,7 +779,7 @@ export function ChatView({
                     {activeThread.disappearingMode && activeThread.disappearingMode !== 'off' && (
                       <span
                         title={`Mensagens temporárias (${activeThread.disappearingMode})`}
-                        className="inline-flex items-center gap-0.5 rounded bg-surface-2 px-1 py-0.5 text-[9px] font-semibold text-[#2C647E] hairline"
+                        className="inline-flex items-center gap-0.5 rounded bg-surface-2 px-1 py-0.5 text-[9px] font-semibold text-accent hairline"
                       >
                         <Clock size={9} strokeWidth={1.5} />
                         {activeThread.disappearingMode}
@@ -832,7 +833,7 @@ export function ChatView({
                   });
                 }}
                 aria-label="Iniciar chamada de voz"
-                className="flex h-9 w-9 items-center justify-center rounded-full text-[#526B7E] hover:bg-white/5 hover:text-white"
+                className="flex h-9 w-9 items-center justify-center rounded-full text-text-3 hover:bg-surface-2 hover:text-text"
               >
                 <AnimatedIcon icon={Phone} size={17} />
               </button>
@@ -869,7 +870,7 @@ export function ChatView({
                   });
                 }}
                 aria-label="Iniciar chamada de vídeo"
-                className="flex h-9 w-9 items-center justify-center rounded-full text-[#526B7E] hover:bg-white/5 hover:text-white"
+                className="flex h-9 w-9 items-center justify-center rounded-full text-text-3 hover:bg-surface-2 hover:text-text"
               >
                 <AnimatedIcon icon={Video} size={18} />
               </button>
@@ -878,7 +879,7 @@ export function ChatView({
                 type="button"
                 onClick={() => setDetailsOpen(true)}
                 aria-label="Detalhes do chat"
-                className="flex h-9 w-9 items-center justify-center rounded-full text-[#526B7E] hover:bg-white/5 hover:text-white"
+                className="flex h-9 w-9 items-center justify-center rounded-full text-text-3 hover:bg-surface-2 hover:text-text"
               >
                 <AnimatedIcon icon={Info} size={17} />
               </button>
@@ -921,13 +922,13 @@ export function ChatView({
                         src={msg.media.dataUrl}
                         alt={msg.media.name.replace(/^sticker:/, '') || 'Figurinha'}
                         referrerPolicy="no-referrer"
-                        className="h-32 w-32 rounded-2xl border border-white/10 object-cover"
+                        className="h-32 w-32 rounded-2xl border border-hairline object-cover"
                       />
                     </div>
                   ) : (
                     <div
                       className={`max-w-[78%] rounded-2xl px-3 py-2 text-sm leading-relaxed ${
-                        mine ? 'bg-white text-black' : 'bg-surface-2 text-text hairline'
+                        mine ? 'bg-cta text-cta-text' : 'bg-surface-2 text-text hairline'
                       }`}
                     >
                       {msg.media && (
@@ -957,10 +958,10 @@ export function ChatView({
                                       seg.riskLevel === 'high'
                                         ? 'bg-down/15 font-semibold text-down'
                                         : seg.riskLevel === 'caution'
-                                          ? 'bg-amber-500/15 font-medium text-amber-500'
+                                          ? 'bg-amber-500/15 font-medium text-amber-600 dark:text-amber-400'
                                           : mine
-                                            ? 'font-medium text-[#2C647E] hover:opacity-80'
-                                            : 'font-medium text-up hover:opacity-80'
+                                            ? 'font-medium text-cta-text hover:opacity-80'
+                                            : 'font-medium text-accent hover:opacity-80'
                                     }`}
                                   >
                                     {seg.riskLevel !== 'safe' && (
@@ -974,7 +975,7 @@ export function ChatView({
                               )}
                             </p>
                             {segments.some((s) => s.type === 'link' && s.riskLevel !== 'safe') && (
-                              <div className="mt-1.5 flex items-center gap-1.5 rounded-lg bg-amber-500/15 px-2 py-1 text-[10px] font-medium text-amber-400">
+                              <div className="mt-1.5 flex items-center gap-1.5 rounded-lg bg-surface-1/90 px-2 py-1 text-[10px] font-medium text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
                                 <ShieldAlert size={11} strokeWidth={1.5} className="shrink-0" />
                                 <span>
                                   Escudo Anti-Phishing: {segments.some((s) => s.isShortener) ? 'link encurtado ou suspeito detectado' : 'link externo não verificado'}
@@ -1002,7 +1003,7 @@ export function ChatView({
                           msg.status === 'error'
                             ? 'text-down'
                             : msg.status === 'sending'
-                              ? 'text-amber-300/90'
+                              ? 'text-amber-600 dark:text-amber-300'
                               : 'text-up/90'
                         }`}
                         title={
@@ -1034,7 +1035,7 @@ export function ChatView({
                         onClick={() => onDeleteMessage?.(activeThread.id, msg.id)}
                         aria-label="Apagar mensagem"
                         title="Apagar mensagem"
-                        className="flex min-h-[28px] min-w-[28px] items-center justify-center rounded-full text-text-3 touch-manipulation transition hover:bg-white/5 hover:text-down"
+                        className="flex min-h-[28px] min-w-[28px] items-center justify-center rounded-full text-text-3 touch-manipulation transition hover:bg-surface-2 hover:text-down"
                       >
                         <Trash2 size={12} />
                       </button>
@@ -1051,17 +1052,17 @@ export function ChatView({
               Você bloqueou este contato. Abra Detalhes do chat para desbloquear.
             </div>
           ) : (
-            <div className="sticky bottom-0 z-20 bg-[#0B0B0D]/95 backdrop-blur-md hairline-t">
+            <div className="sticky bottom-0 z-20 bg-bg/95 backdrop-blur-md hairline-t">
               {/* Compact Emoji & Figurinhas Picker Tray */}
               {pickerOpen && (
-                <div className="border-b border-white/[0.06] bg-[#111115] px-3 py-2.5">
+                <div className="border-b border-hairline bg-surface-1 px-3 py-2.5">
                   <div className="mb-2 flex items-center justify-between">
                     <div className="flex items-center gap-1 rounded-lg bg-surface-2 p-0.5">
                       <button
                         type="button"
                         onClick={() => setPickerTab('emojis')}
                         className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
-                          pickerTab === 'emojis' ? 'bg-white text-black' : 'text-text-2 hover:text-white'
+                          pickerTab === 'emojis' ? 'bg-cta text-cta-text' : 'text-text-2 hover:text-text'
                         }`}
                       >
                         <Smile size={12} />
@@ -1071,7 +1072,7 @@ export function ChatView({
                         type="button"
                         onClick={() => setPickerTab('stickers')}
                         className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
-                          pickerTab === 'stickers' ? 'bg-white text-black' : 'text-text-2 hover:text-white'
+                          pickerTab === 'stickers' ? 'bg-cta text-cta-text' : 'text-text-2 hover:text-text'
                         }`}
                       >
                         <Sticker size={12} />
@@ -1082,7 +1083,7 @@ export function ChatView({
                       type="button"
                       onClick={() => setPickerOpen(false)}
                       aria-label="Fechar painel de emojis e figurinhas"
-                      className="text-text-3 hover:text-white"
+                      className="text-text-3 hover:text-text"
                     >
                       <X size={15} />
                     </button>
@@ -1095,7 +1096,7 @@ export function ChatView({
                           key={em}
                           type="button"
                           onClick={() => setDraft((prev) => `${prev}${em}`)}
-                          className="flex h-8 items-center justify-center rounded-lg text-lg transition hover:bg-white/10 active:scale-90"
+                          className="flex h-8 items-center justify-center rounded-lg text-lg transition hover:bg-surface-2 active:scale-90"
                         >
                           {em}
                         </button>
@@ -1124,7 +1125,7 @@ export function ChatView({
                       <button
                         type="button"
                         onClick={() => stickerFileRef.current?.click()}
-                        className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-surface-2 py-1.5 text-[11px] font-medium text-white hover:bg-surface-3 hairline"
+                        className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-surface-2 py-1.5 text-[11px] font-medium text-text hover:bg-surface-3 hairline"
                       >
                         <Plus size={12} />
                         Enviar Figurinha da Galeria
@@ -1147,7 +1148,7 @@ export function ChatView({
                   type="button"
                   onClick={() => fileRef.current?.click()}
                   aria-label="Anexar foto ou vídeo"
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-surface-2 text-[#526B7E] hover:text-white"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-surface-2 text-text-3 hover:text-text"
                 >
                   <AnimatedIcon icon={ImageIcon} size={16} />
                 </button>
@@ -1156,7 +1157,7 @@ export function ChatView({
                   onClick={() => setPickerOpen((p) => !p)}
                   aria-label="Emojis e figurinhas"
                   className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition ${
-                    pickerOpen ? 'bg-white text-[#132133]' : 'bg-surface-2 text-[#526B7E] hover:text-white'
+                    pickerOpen ? 'bg-cta text-cta-text' : 'bg-surface-2 text-text-3 hover:text-text'
                   }`}
                 >
                   <AnimatedIcon icon={Smile} size={16} />
@@ -1174,20 +1175,18 @@ export function ChatView({
                   onClick={submitText}
                   disabled={!draft.trim()}
                   aria-label="Enviar mensagem"
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white text-[#132133] disabled:opacity-30"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-cta text-cta-text disabled:opacity-30"
                 >
-                  <AnimatedIcon icon={Send} variant="send" size={15} className="text-[#132133]" />
+                  <AnimatedIcon icon={Send} variant="send" size={15} />
                 </button>
               </div>
             </div>
           )}
         </div>
       ) : (
-        <div className="hidden h-full flex-col items-center justify-center bg-[#0B0B0D] px-8 text-center md:flex">
-          <div className="flex h-16 w-16 items-center justify-center rounded-full bg-surface-1 text-text-3 hairline">
-            <Send size={24} />
-          </div>
-          <h2 className="mt-4 text-base font-semibold text-white">Suas Mensagens</h2>
+        <div className="hidden h-full flex-col items-center justify-center bg-bg px-8 text-center md:flex">
+          <GlassNavIcon name="chat" size={56} active />
+          <h2 className="mt-4 text-base font-semibold text-text">Suas Mensagens</h2>
           <p className="mt-1.5 max-w-xs text-xs leading-relaxed text-text-3">
             Selecione uma conversa à esquerda para enviar mensagens, figurinhas, fazer chamadas de áudio/vídeo ou compartilhar tela.
           </p>
@@ -1198,7 +1197,7 @@ export function ChatView({
       <Sheet open={newChatOpen} onClose={() => setNewChatOpen(false)} title="Iniciar Chat ou Grupo">
         <div className="space-y-4 p-4 pb-8">
           <div className="space-y-2 rounded-2xl bg-surface-2 p-3.5 hairline">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-text">
               <Users size={14} />
               Criar Grupo SYNQ
             </div>
@@ -1206,7 +1205,7 @@ export function ChatView({
               value={groupTitle}
               onChange={(e) => setGroupTitle(e.target.value)}
               placeholder="Nome do grupo (ex: Galera da Noite)"
-              className="w-full rounded-xl bg-surface-3 px-3 py-2 text-xs text-white outline-none placeholder:text-text-3"
+              className="w-full rounded-xl bg-surface-3 px-3 py-2 text-xs text-text outline-none placeholder:text-text-3"
             />
             {otherAccounts.length > 0 && (
               <div className="flex flex-wrap gap-1.5 pt-1">
@@ -1222,7 +1221,7 @@ export function ChatView({
                         )
                       }
                       className={`rounded-full px-2.5 py-1 text-[11px] font-medium ${
-                        selected ? 'bg-white text-black' : 'bg-surface-3 text-text-2'
+                        selected ? 'bg-cta text-cta-text' : 'bg-surface-3 text-text-2'
                       }`}
                     >
                       {a.handle}
@@ -1245,7 +1244,7 @@ export function ChatView({
                 onChatsChanged();
                 setSelectedId(group.id);
               }}
-              className="w-full rounded-full bg-white py-2.5 text-xs font-semibold text-black"
+              className="liquid-glass-light w-full rounded-full py-2.5 text-xs font-semibold"
             >
               Criar Sala em Grupo
             </button>
@@ -1301,7 +1300,7 @@ export function ChatView({
                       <Avatar name={peer.name} src={peer.avatar} size={36} />
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
-                          <span className="truncate text-sm font-semibold text-white">{peer.name}</span>
+                          <span className="truncate text-sm font-semibold text-text">{peer.name}</span>
                           <VerifiedBadge
                             tier={peer.badgeTier}
                             verified={peer.verified}
@@ -1338,7 +1337,7 @@ export function ChatView({
               onChange={(e) => setNoteText(e.target.value)}
               maxLength={60}
               placeholder="Compartilhe um pensamento…"
-              className="w-full rounded-xl bg-surface-2 px-3.5 py-2.5 text-sm text-white outline-none hairline"
+              className="w-full rounded-xl bg-surface-2 px-3.5 py-2.5 text-sm text-text outline-none hairline"
             />
           </div>
 
@@ -1366,7 +1365,7 @@ export function ChatView({
                     className="h-10 w-10 rounded-lg object-cover"
                   />
                   <div className="min-w-0">
-                    <div className="truncate text-xs font-semibold text-white">{noteMusic.title}</div>
+                    <div className="truncate text-xs font-semibold text-text">{noteMusic.title}</div>
                     <div className="truncate text-[11px] text-text-3">
                       {noteMusic.artist} · {noteMusic.durationSec}s
                     </div>
@@ -1375,7 +1374,7 @@ export function ChatView({
                 <button
                   type="button"
                   onClick={() => setNoteMusicPickerOpen(true)}
-                  className="rounded-lg bg-surface-3 px-2.5 py-1.5 text-[11px] font-medium text-white"
+                  className="rounded-lg bg-surface-3 px-2.5 py-1.5 text-[11px] font-medium text-text"
                 >
                   Trocar
                 </button>
@@ -1384,7 +1383,7 @@ export function ChatView({
               <button
                 type="button"
                 onClick={() => setNoteMusicPickerOpen(true)}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-surface-2 py-3 text-xs font-medium text-white hairline hover:bg-surface-3"
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-surface-2 py-3 text-xs font-medium text-text hairline hover:bg-surface-3"
               >
                 <Music size={14} strokeWidth={1.5} className="text-up" />
                 Pesquisar músicas
@@ -1399,7 +1398,7 @@ export function ChatView({
           <button
             type="submit"
             disabled={!noteText.trim() && !noteMusic}
-            className="min-h-[44px] w-full rounded-full bg-white py-2.5 text-sm font-semibold text-black disabled:opacity-40"
+            className="liquid-glass-light min-h-[44px] w-full rounded-full py-2.5 text-sm font-semibold disabled:opacity-40"
           >
             Compartilhar Nota
           </button>
@@ -1427,7 +1426,7 @@ export function ChatView({
               >
                 <Avatar name={viewingNote.name} src={viewingNote.avatar} size={38} ring />
                 <div>
-                  <div className="text-sm font-semibold text-white">{viewingNote.name}</div>
+                  <div className="text-sm font-semibold text-text">{viewingNote.name}</div>
                   <div className="text-xs text-text-3">
                     {viewingNote.handle} · Expira em 24h
                   </div>
@@ -1437,14 +1436,14 @@ export function ChatView({
                 type="button"
                 onClick={() => setViewingNote(null)}
                 aria-label="Fechar nota"
-                className="text-text-3 hover:text-white"
+                className="text-text-3 hover:text-text"
               >
                 <X size={18} />
               </button>
             </div>
 
             {viewingNote.text && (
-              <p className="rounded-xl bg-surface-2 p-3.5 text-sm text-white hairline">
+              <p className="rounded-xl bg-surface-2 p-3.5 text-sm text-text hairline">
                 {sanitizeRenderText(viewingNote.text)}
               </p>
             )}
@@ -1460,7 +1459,7 @@ export function ChatView({
                   />
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
-                      <span className="truncate text-xs font-semibold text-white">
+                      <span className="truncate text-xs font-semibold text-text">
                         {viewingNote.music.title}
                       </span>
                       {notePlaying && (
@@ -1480,7 +1479,7 @@ export function ChatView({
                   type="button"
                   onClick={() => toggleNoteMusic(viewingNote.music!)}
                   aria-label={notePlaying ? 'Pausar música da nota' : 'Tocar música da nota'}
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white text-black"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-cta text-cta-text"
                 >
                   {notePlaying ? <Pause size={14} /> : <Play size={14} fill="currentColor" className="ml-0.5" />}
                 </button>
@@ -1495,7 +1494,7 @@ export function ChatView({
                     setViewingNote(null);
                     openNoteComposer();
                   }}
-                  className="flex-1 rounded-full bg-white py-2 text-xs font-semibold text-black"
+                  className="flex-1 rounded-full bg-cta py-2 text-xs font-semibold text-cta-text"
                 >
                   Editar Nota
                 </button>
@@ -1541,14 +1540,14 @@ export function ChatView({
       {/* Escudo Anti-Phishing Modal before opening external links */}
       {pendingPhishingLink?.url && (
         <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/80 px-5 backdrop-blur-md">
-          <div className="w-full max-w-sm space-y-3 rounded-3xl bg-[#131317] p-5 shadow-2xl hairline">
-            <div className="flex items-center gap-2 text-xs font-bold text-white">
+          <div className="w-full max-w-sm space-y-3 rounded-3xl bg-surface-1 p-5 shadow-2xl hairline">
+            <div className="flex items-center gap-2 text-xs font-bold text-text">
               <span
                 className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
                   pendingPhishingLink.riskLevel === 'high'
                     ? 'bg-down/20 text-down'
                     : pendingPhishingLink.riskLevel === 'caution'
-                      ? 'bg-amber-500/20 text-amber-400'
+                      ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400'
                       : 'bg-up/20 text-up'
                 }`}
               >
@@ -1570,7 +1569,7 @@ export function ChatView({
               <div className="text-[10px] font-semibold uppercase tracking-wide text-text-3">
                 Domínio de destino
               </div>
-              <div className="mt-0.5 truncate font-mono text-xs font-bold text-white">
+              <div className="mt-0.5 truncate font-mono text-xs font-bold text-text">
                 {pendingPhishingLink.domain || pendingPhishingLink.url}
               </div>
               <div className="mt-1 break-all font-mono text-[10px] text-text-3">
@@ -1579,7 +1578,7 @@ export function ChatView({
             </div>
 
             {pendingPhishingLink.reasons && pendingPhishingLink.reasons.length > 0 && (
-              <ul className="space-y-1 rounded-xl bg-amber-500/10 px-3 py-2 text-[11px] text-amber-300">
+              <ul className="space-y-1 rounded-xl bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300">
                 {pendingPhishingLink.reasons.map((r) => (
                   <li key={r}>• {r}</li>
                 ))}
@@ -1590,7 +1589,7 @@ export function ChatView({
               <button
                 type="button"
                 onClick={() => setPendingPhishingLink(null)}
-                className="liquid-glass-btn min-h-[42px] flex-1 rounded-full text-xs font-semibold text-[#FFFFFF]"
+                className="liquid-glass-btn min-h-[42px] flex-1 rounded-full text-xs font-semibold"
               >
                 Cancelar
               </button>
@@ -1602,7 +1601,7 @@ export function ChatView({
                 className={`flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-full text-xs font-semibold ${
                   pendingPhishingLink.riskLevel === 'high'
                     ? 'bg-down text-white'
-                    : 'bg-white text-[#132133]'
+                    : 'liquid-glass-light'
                 }`}
               >
                 <ExternalLink size={13} strokeWidth={1.5} />

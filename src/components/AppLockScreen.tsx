@@ -57,21 +57,21 @@ export function AppLockScreen({ user, onUnlocked, onLogout }: AppLockScreenProps
   };
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-[#0B0B0D] px-6 text-text">
-      <div className="w-full max-w-sm space-y-6 rounded-3xl bg-surface-1 p-6 text-center hairline shadow-2xl">
+    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-bg px-6 text-text">
+      <div className="liquid-glass w-full max-w-sm space-y-6 rounded-3xl p-6 text-center shadow-2xl">
         <div className="flex flex-col items-center gap-3">
           <div className="relative">
             <Avatar name={user.name} src={user.avatar} size={64} ring />
-            <span className="absolute -bottom-1 -right-1 flex h-7 w-7 items-center justify-center rounded-full bg-up text-black ring-2 ring-[#0B0B0D]">
+            <span className="absolute -bottom-1 -right-1 flex h-7 w-7 items-center justify-center rounded-full bg-accent text-white ring-2 ring-bg">
               <Lock size={13} strokeWidth={1.5} />
             </span>
           </div>
           <div>
-            <div className="flex items-center justify-center gap-1.5 text-xs font-semibold text-up">
-              <ShieldCheck size={13} />
+            <div className="flex items-center justify-center gap-1.5 text-xs font-semibold text-accent">
+              <ShieldCheck size={13} strokeWidth={1.5} />
               {brandName} Protegido
             </div>
-            <h1 className="mt-1 text-lg font-bold text-white">{user.name}</h1>
+            <h1 className="mt-1 text-lg font-bold text-text">{user.name}</h1>
             <p className="text-xs text-text-3">{user.handle}</p>
           </div>
         </div>
@@ -90,7 +90,7 @@ export function AppLockScreen({ user, onUnlocked, onLogout }: AppLockScreenProps
             onChange={(e) => setInput(e.target.value)}
             maxLength={mode === 'pin' ? 6 : 20}
             placeholder={mode === 'pin' ? '••••' : 'SYNQ-XXXX-XXXX'}
-            className="w-full rounded-2xl bg-surface-2 px-4 py-3 text-center text-base font-semibold tracking-widest text-white outline-none hairline focus:border-white/30"
+            className="w-full rounded-2xl bg-surface-2 px-4 py-3 text-center text-base font-semibold tracking-widest text-text outline-none hairline focus:border-accent"
           />
 
           {error && <p className="text-center text-xs text-down">{error}</p>}
@@ -98,9 +98,9 @@ export function AppLockScreen({ user, onUnlocked, onLogout }: AppLockScreenProps
           <button
             type="submit"
             disabled={busy || !input.trim()}
-            className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-white text-sm font-semibold text-black disabled:opacity-40"
+            className="liquid-glass-light flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full text-sm font-semibold disabled:opacity-40"
           >
-            <Lock size={15} />
+            <Lock size={15} strokeWidth={1.5} />
             {busy ? 'Verificando…' : 'Desbloquear'}
           </button>
         </form>
@@ -114,9 +114,9 @@ export function AppLockScreen({ user, onUnlocked, onLogout }: AppLockScreenProps
                 setInput('');
                 setError('');
               }}
-              className="flex items-center gap-1 text-text-2 hover:text-white"
+              className="flex items-center gap-1 text-text-2 hover:text-text"
             >
-              <KeyRound size={12} />
+              <KeyRound size={12} strokeWidth={1.5} />
               {mode === 'pin' ? 'Usar código 2FA' : 'Voltar para PIN'}
             </button>
           ) : (
@@ -131,7 +131,7 @@ export function AppLockScreen({ user, onUnlocked, onLogout }: AppLockScreenProps
             onClick={onLogout}
             className="flex items-center gap-1 text-text-3 hover:text-down"
           >
-            <LogOut size={12} />
+            <LogOut size={12} strokeWidth={1.5} />
             Sair
           </button>
         </div>

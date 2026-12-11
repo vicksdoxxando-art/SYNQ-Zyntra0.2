@@ -35,7 +35,9 @@ export function readCookiePreferences(): CookiePreferences | null {
   }
 }
 
-export function saveCookiePreferences(prefs: Omit<CookiePreferences, 'essential' | 'decidedAt'>): CookiePreferences {
+export function saveCookiePreferences(
+  prefs: Omit<CookiePreferences, 'essential' | 'decidedAt'>
+): CookiePreferences {
   const full: CookiePreferences = {
     essential: true,
     analytics: Boolean(prefs.analytics),
@@ -86,28 +88,31 @@ export function LegalComplianceModal({
     <Sheet
       open={open}
       onClose={onClose}
-      title="Central Legal, Privacidade & LGPD"
-      maxHeight="90dvh"
+      title="Central Jurídica, Privacidade & LGPD"
+      maxHeight="92dvh"
       zIndexClass="z-[95]"
     >
       <div className="space-y-4 p-4 pb-8 text-xs leading-relaxed text-text-2">
-        {/* Identificação da Operação / Empresa (Item 16) */}
-        <div className="liquid-glass rounded-2xl p-3.5 text-white">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Building2 size={16} className="shrink-0 text-up" />
+        {/* Cabeçalho Operacional & Versionamento Documental */}
+        <div className="liquid-glass rounded-2xl p-4 text-text">
+          <div className="flex flex-wrap items-start justify-between gap-2.5">
+            <div className="flex items-start gap-2.5">
+              <Building2 size={18} strokeWidth={1.5} className="mt-0.5 shrink-0 text-up" />
               <div>
-                <div className="text-xs font-bold tracking-wide text-white">
+                <div className="text-xs font-bold tracking-wide text-text">
                   GESTOR OF · M2 DIGITAN
                 </div>
                 <div className="text-[11px] text-text-2">
-                  Operadora digital responsável pela plataforma {brand}
+                  Controladoras operacionais da plataforma digital {brand}
+                </div>
+                <div className="mt-1 text-[10px] text-text-3">
+                  Documento Jurídico Consolidado · Versão 2.4 · Vigência: 10/12/2026
                 </div>
               </div>
             </div>
-            <span className="rounded-lg bg-up/15 px-2 py-0.5 text-[10px] font-semibold text-up">
-              LGPD &amp; Marco Civil
-            </span>
+            <div className="text-right text-[10px] font-semibold text-up">
+              LGPD · Marco Civil · CDC · LDA
+            </div>
           </div>
         </div>
 
@@ -134,11 +139,11 @@ export function LegalComplianceModal({
                 role="tab"
                 aria-selected={active}
                 onClick={() => setSection(item.id)}
-                className={`flex min-h-[38px] items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-semibold transition touch-manipulation ${
-                  active ? 'bg-white text-black' : 'text-text-2 hover:text-white'
+                className={`flex min-h-[40px] items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-semibold transition touch-manipulation ${
+                  active ? 'bg-cta text-cta-text' : 'text-text-2 hover:text-text'
                 }`}
               >
-                <Icon size={12} />
+                <Icon size={13} strokeWidth={1.5} />
                 <span>{item.label}</span>
               </button>
             );
@@ -147,24 +152,131 @@ export function LegalComplianceModal({
 
         {section === 'privacy' && (
           <div className="space-y-3">
-            <section className="space-y-1.5 rounded-2xl bg-surface-2 p-3.5 hairline">
-              <h3 className="text-xs font-bold text-white">1. Política de Privacidade (GESTOR OF / M2 DIGITAN)</h3>
+            <section className="space-y-2 rounded-2xl bg-surface-2 p-4 hairline">
+              <h3 className="text-xs font-bold text-text">
+                1. Identificação das Controladoras e Encarregado (DPO)
+              </h3>
               <p>
-                A <strong className="text-white">GESTOR OF</strong> e a <strong className="text-white">M2 DIGITAN</strong> tratam seus dados pessoais com transparência e segurança para operar o ecossistema {brand} (contas, perfis, chats, chamadas em tempo real e preferências). Nunca vendemos dados pessoais a terceiros.
+                Esta Política de Privacidade rege o tratamento de dados pessoais realizado no ecossistema{' '}
+                <strong className="text-text">{brand}</strong>, operado conjuntamente sob a gestão de{' '}
+                <strong className="text-text">GESTOR OF</strong> e <strong className="text-text">M2 DIGITAN</strong>.
+                Para fins da Lei Geral de Proteção de Dados Pessoais (Lei nº 13.709/2018 — LGPD), atuamos como
+                controladoras das informações coletadas em nossos aplicativos web, mobile (PWA/APK) e APIs.
+              </p>
+              <p>
+                Dúvidas, solicitações de acesso, retificação ou revogação de consentimento podem ser encaminhadas ao
+                canal oficial de Encarregado pelo Tratamento de Dados (DPO) pelo suporte interno da plataforma
+                (<strong className="text-text">@synq.suporte</strong>) ou pelo e-mail administrativo{' '}
+                <strong className="text-text">privacidade@m2digitan.com.br</strong>.
               </p>
             </section>
 
-            <section className="space-y-1.5 rounded-2xl bg-surface-2 p-3.5 hairline">
-              <h3 className="text-xs font-bold text-white">6. Consentimento nos Formulários</h3>
+            <section className="space-y-2 rounded-2xl bg-surface-2 p-4 hairline">
+              <h3 className="text-xs font-bold text-text">
+                2. Inventário Completo de Dados Coletados
+              </h3>
+              <ul className="list-disc space-y-1.5 pl-4">
+                <li>
+                  <strong className="text-text">Dados Cadastrais e de Identidade:</strong> nome de exibição, nome de
+                  usuário (@handle), endereço de e-mail, fotografia de perfil, capa, biografia, links externos e data de
+                  criação da conta.
+                </li>
+                <li>
+                  <strong className="text-text">Autenticação Federada (OAuth Google, Apple e Spotify):</strong> ao
+                  conectar provedores externos, recebemos apenas os identificadores públicos autorizados por você (ID da
+                  conta, e-mail verificado, nome, avatar ou estado atual de reprodução musical quando habilitado).
+                </li>
+                <li>
+                  <strong className="text-text">Conteúdo Gerado pelo Usuário (UGC):</strong> publicações, Takes em
+                  vídeo, Momentos (Stories), Destaques, notas musicais, comentários, listas de seguidores/seguindo,
+                  faixas salvas e mensagens diretas ou em grupo.
+                </li>
+                <li>
+                  <strong className="text-text">Segurança Local e Criptografia:</strong> o PIN de 4 dígitos configurado
+                  para bloqueio de tela ou proteção das abas Chat e Cripto é derivado localmente via hash criptográfico{' '}
+                  <strong className="text-text">SHA-256 (Web Crypto API)</strong>, sem envio da senha numérica pura em
+                  texto legível.
+                </li>
+                <li>
+                  <strong className="text-text">Registros Técnicos e Telemetria Mínima:</strong> endereço IP de sessão,
+                  carimbo de data/hora de acesso (Art. 15 do Marco Civil da Internet), navegador/dispositivo e logs
+                  antifraude para bloqueio de ataques automatizados e abuso de chamadas WebRTC.
+                </li>
+              </ul>
+            </section>
+
+            <section className="space-y-2 rounded-2xl bg-surface-2 p-4 hairline">
+              <h3 className="text-xs font-bold text-text">
+                3. Bases Legais de Tratamento (Art. 7º da LGPD)
+              </h3>
+              <ul className="list-disc space-y-1.5 pl-4">
+                <li>
+                  <strong className="text-text">Execução de Contrato (Art. 7º, V):</strong> autenticação, entrega de
+                  mensagens, chamadas de áudio/vídeo WebRTC, sincronização de perfil e reprodução de mídia solicitada.
+                </li>
+                <li>
+                  <strong className="text-text">Consentimento Expresso (Art. 7º, I):</strong> cookies opcionais de
+                  analytics, integrações OAuth de terceiros, envio de notificações push do navegador e exibição pública
+                  de atividade musical.
+                </li>
+                <li>
+                  <strong className="text-text">Cumprimento de Obrigação Legal (Art. 7º, II):</strong> guarda de registros
+                  de acesso pelo prazo mínimo de 6 (seis) meses previsto no Art. 15 da Lei nº 12.965/2014 e colaboração
+                  mediante ordem judicial específica.
+                </li>
+                <li>
+                  <strong className="text-text">Legítimo Interesse e Prevenção à Fraude (Art. 7º, IX e §4º):</strong>{' '}
+                  defesa cibernética, escudo anti-phishing no chat, proteção contra spam, moderação automatizada e
+                  prevenção contra conteúdo ilícito.
+                </li>
+              </ul>
+            </section>
+
+            <section className="space-y-2 rounded-2xl bg-surface-2 p-4 hairline">
+              <h3 className="text-xs font-bold text-text">
+                4. Minimização, Remoção de Metadados EXIF/GPS &amp; E2EE
+              </h3>
               <p>
-                Todo cadastro, formulário ou ativação de recurso opcional coleta consentimento explícito e revogável. Você pode revisar ou revogar permissões de cookies, embeds e notificações a qualquer momento nesta central ou nas Configurações.
+                Aplicamos o princípio da privacidade desde a concepção (<em className="text-text">Privacy by Design</em>):
+                imagens enviadas pelo Feed ou pelo Chat passam por reprocessamento automático via Canvas para{' '}
+                <strong className="text-text">remoção de metadados EXIF, modelo de câmera e coordenadas GPS</strong> por
+                padrão antes de qualquer persistência.
+              </p>
+              <p>
+                As conversas diretas contam com verificação de chave pública (fingerprint E2EE), opções de mensagens
+                temporárias (desativado, 24 horas ou 7 dias) e controles granulares em 3 níveis (Todos, Apenas
+                Seguidores ou Ninguém) para status online, recebimento de DMs/ligações e visibilidade do widget musical.
               </p>
             </section>
 
-            <section className="space-y-1.5 rounded-2xl bg-surface-2 p-3.5 hairline">
-              <h3 className="text-xs font-bold text-white">7. Apenas os Dados Necessários (Minimização)</h3>
+            <section className="space-y-2 rounded-2xl bg-surface-2 p-4 hairline">
+              <h3 className="text-xs font-bold text-text">
+                5. Compartilhamento, Provedores &amp; Transferência Internacional
+              </h3>
               <p>
-                Coletamos exclusivamente os dados indispensáveis para autenticação e funcionamento da conta (nome de exibição, @usuário, e-mail e mídia publicada por você). A remoção automática de metadados EXIF/GPS de imagens é ativada por padrão para sua proteção.
+                A <strong className="text-text">GESTOR OF / M2 DIGITAN</strong> jamais comercializa, aluga ou cede bases
+                de dados pessoais para corretores de dados ou redes publicitárias. O fluxo técnico restringe-se aos
+                provedores essenciais de infraestrutura em nuvem (Supabase Auth/Postgres/Realtime, hospedagem Vercel,
+                servidores STUN/TURN para chamadas WebRTC e consultas públicas de catálogo musical e mercado cripto),
+                sempre sob cláusulas de confidencialidade e níveis adequados de proteção conforme os Arts. 33 e 46 da LGPD.
+              </p>
+            </section>
+
+            <section className="space-y-2 rounded-2xl bg-surface-2 p-4 hairline">
+              <h3 className="text-xs font-bold text-text">
+                6. Prazos de Retenção, Portabilidade &amp; Proteção de Menores (ECA)
+              </h3>
+              <p>
+                Os dados permanecem armazenados enquanto a conta estiver ativa. Momentos (Stories) e Notas de Chat
+                expiram automaticamente em 24 horas. Ao solicitar a <strong className="text-text">Exclusão Definitiva</strong>{' '}
+                nas Configurações, perfil, postagens, destaques, curtidas e vínculos sociais são apagados em cascata,
+                preservando-se apenas registros estritamente exigidos por lei pelo prazo regulamentar. O usuário pode
+                exportar uma cópia integral em formato JSON a qualquer momento.
+              </p>
+              <p>
+                Em observância ao Estatuto da Criança e do Adolescente (Lei nº 8.069/1990), menores de 13 anos não podem
+                criar conta, e adolescentes entre 13 e 18 anos devem utilizar a plataforma sob ciência e supervisão de
+                seus responsáveis legais.
               </p>
             </section>
           </div>
@@ -172,31 +284,111 @@ export function LegalComplianceModal({
 
         {section === 'terms' && (
           <div className="space-y-3">
-            <section className="space-y-1.5 rounded-2xl bg-surface-2 p-3.5 hairline">
-              <h3 className="text-xs font-bold text-white">2. Termos de Uso</h3>
+            <section className="space-y-2 rounded-2xl bg-surface-2 p-4 hairline">
+              <h3 className="text-xs font-bold text-text">
+                1. Aceitação, Vínculo Contratual &amp; Elegibilidade
+              </h3>
               <p>
-                Ao utilizar o {brand}, administrado por <strong className="text-white">GESTOR OF / M2 DIGITAN</strong>, você concorda em manter conduta lícita, respeitar direitos autorais e não publicar spam, assédio, fraudes ou conteúdo ilegal. Contas que violarem os termos estão sujeitas a aviso, suspensão ou banimento permanente.
+                Ao criar uma conta, autenticar via e-mail/OAuth ou navegar pelo <strong className="text-text">{brand}</strong>,
+                você celebra contrato eletrônico vinculante com <strong className="text-text">GESTOR OF</strong> e{' '}
+                <strong className="text-text">M2 DIGITAN</strong>. O uso é permitido exclusivamente a pessoas maiores de
+                18 anos ou menores devidamente assistidos por representantes legais.
+              </p>
+              <p>
+                Você declara fornecer informações verídicas, responsabilizando-se pela guarda confidencial de sua senha,
+                dispositivos autenticados, códigos de recuperação e PIN de segurança local.
               </p>
             </section>
 
-            <section className="space-y-1.5 rounded-2xl bg-surface-2 p-3.5 hairline">
-              <h3 className="text-xs font-bold text-white">5. Política de Reembolso</h3>
+            <section className="space-y-2 rounded-2xl bg-surface-2 p-4 hairline">
+              <h3 className="text-xs font-bold text-text">
+                2. Licença de Conteúdo do Usuário &amp; Propriedade Intelectual
+              </h3>
               <p>
-                Os recursos sociais, Takes, Chat e Ligações do {brand} são oferecidos gratuitamente. Caso venham a existir assinaturas digitais ou serviços pagos futuros operados pela GESTOR OF / M2 DIGITAN, aplica-se o direito de arrependimento e reembolso integral em até 7 (sete) dias corridos, conforme o Art. 49 do Código de Defesa do Consumidor (CDC).
+                Você mantém 100% da titularidade autoral sobre textos, fotos, vídeos, Takes e áudios originais que publicar.
+                Ao enviá-los, concede à <strong className="text-text">GESTOR OF / M2 DIGITAN</strong> uma licença mundial,
+                não exclusiva, gratuita e revogável — restrita à duração em que o conteúdo permanecer publicado — para
+                hospedar, transcodificar, comprimir, exibir e distribuir o material dentro da plataforma conforme suas
+                configurações de privacidade.
+              </p>
+              <p>
+                A marca <strong className="text-text">{brand}</strong>, o logotipo oficial em aqua neon, o código-fonte,
+                a identidade visual e os componentes gráficos pertencem exclusivamente às operadoras, sendo vedada a
+                engenharia reversa, raspagem automatizada (<em className="text-text">scraping</em>) ou redistribuição sem
+                autorização prévia por escrito.
               </p>
             </section>
 
-            <section className="space-y-1.5 rounded-2xl bg-surface-2 p-3.5 hairline">
-              <h3 className="text-xs font-bold text-white">15. Sem Avaliações Falsas</h3>
+            <section className="space-y-2 rounded-2xl bg-surface-2 p-4 hairline">
+              <h3 className="text-xs font-bold text-text">
+                3. Código de Conduta, Proibições &amp; Medidas Disciplinares
+              </h3>
+              <p>É estritamente proibido utilizar a plataforma para:</p>
+              <ul className="list-disc space-y-1 pl-4">
+                <li>
+                  Divulgar, armazenar ou solicitar qualquer forma de exploração sexual infantil (tolerância zero com CSAM,
+                  com bloqueio imediato via IA Sentinela e reporte às autoridades competentes);
+                </li>
+                <li>
+                  Praticar assédio, perseguição (<em className="text-text">stalking</em>), discurso de ódio, doxxing,
+                  extorsão, fraudes financeiras ou golpes de phishing;
+                </li>
+                <li>
+                  Fazer upload de malware, explorar vulnerabilidades, automatizar spam em massa ou personificar contas
+                  oficiais (<strong className="text-text">@synq.official</strong> / <strong className="text-text">@synq.suporte</strong>).
+                </li>
+              </ul>
               <p>
-                Não exibimos avaliações fabricadas, depoimentos fictícios nem números artificiais de usuários ou notas inventadas. Todas as contagens de votos, curtidas e seguidores refletem apenas interações reais de contas registradas.
+                Violações acarretam advertência formal, remoção de conteúdo, suspensão temporária ou banimento definitivo
+                do usuário e de seus identificadores associados.
               </p>
             </section>
 
-            <section className="space-y-1.5 rounded-2xl bg-surface-2 p-3.5 hairline">
-              <h3 className="text-xs font-bold text-white">17. Direito das Imagens &amp; Conteúdo</h3>
+            <section className="space-y-2 rounded-2xl bg-surface-2 p-4 hairline">
+              <h3 className="text-xs font-bold text-text">
+                4. Aba Músicas, Remixes, Covers &amp; Direitos Autorais (Lei 9.610/98)
+              </h3>
               <p>
-                Você mantém a titularidade das fotos e vídeos que envia, concedendo licença limitada apenas para exibição na plataforma. Capas, prévias musicais e fluxos de mídia exibidos na plataforma utilizam fontes públicas, catálogos abertos ou embeds oficiais com atribuição ao provedor original.
+                A aba <strong className="text-text">Músicas</strong> funciona como agregador e reprodutor de indexação
+                em tempo real conectado a catálogos públicos e abertos internacionais (como Apple/iTunes, Deezer e Audius),
+                disponibilizando faixas oficiais, lançamentos, remixes, versões <em className="text-text">sped up/slowed</em>{' '}
+                e covers com atribuição direta ao artista, selo ou provedor de origem.
+              </p>
+              <p>
+                <strong className="text-text">Política de Notice &amp; Takedown:</strong> titulares de direitos autorais
+                ou representantes que identifiquem eventual uso indevido em conteúdos enviados por usuários ou links
+                indexados podem notificar nossa equipe jurídica informando a obra protegida, comprovação de titularidade
+                e URL/ID do item para remoção ou desindexação célere.
+              </p>
+            </section>
+
+            <section className="space-y-2 rounded-2xl bg-surface-2 p-4 hairline">
+              <h3 className="text-xs font-bold text-text">
+                5. Isenção de Recomendação Financeira (Aba Cripto)
+              </h3>
+              <p>
+                As cotações, gráficos, indicadores quantitativos e análises exibidos na aba{' '}
+                <strong className="text-text">Cripto</strong> possuem caráter meramente informativo e educacional.{' '}
+                <strong className="text-text">GESTOR OF / M2 DIGITAN</strong> não prestam consultoria de valores
+                mobiliários, corretagem ou recomendação de compra/venda de ativos digitais. Decisões financeiras são de
+                inteira responsabilidade do usuário.
+              </p>
+            </section>
+
+            <section className="space-y-2 rounded-2xl bg-surface-2 p-4 hairline">
+              <h3 className="text-xs font-bold text-text">
+                6. Gratuidade, Direito de Arrependimento (CDC) &amp; Foro
+              </h3>
+              <p>
+                Os recursos sociais, Takes, Músicas, Chat e Ligações são oferecidos gratuitamente. Caso recursos pagos ou
+                assinaturas opcionais venham a ser contratados futuramente, aplica-se integralmente o direito de
+                arrependimento em até <strong className="text-text">7 (sete) dias corridos</strong> com estorno total,
+                conforme o Art. 49 do Código de Defesa do Consumidor (Lei nº 8.078/1990).
+              </p>
+              <p>
+                Estes Termos são regidos pelas leis da República Federativa do Brasil. Alterações relevantes serão
+                comunicadas dentro do aplicativo com aviso prévio razoável, elegendo-se o foro do domicílio do usuário
+                consumidor ou da sede administrativa no Brasil para dirimir eventuais controvérsias.
               </p>
             </section>
           </div>
@@ -204,28 +396,63 @@ export function LegalComplianceModal({
 
         {section === 'cookies' && (
           <div className="space-y-3">
-            <section className="space-y-1.5 rounded-2xl bg-surface-2 p-3.5 hairline">
-              <h3 className="text-xs font-bold text-white">3. Política e 4. Aviso de Cookies</h3>
+            <section className="space-y-2 rounded-2xl bg-surface-2 p-4 hairline">
+              <h3 className="text-xs font-bold text-text">
+                Política Técnica de Cookies, LocalStorage, IndexedDB e Cache Offline
+              </h3>
               <p>
-                Cookies e armazenamentos locais essenciais são usados exclusivamente para manter sua sessão ativa, segurança (PIN/2FA) e sincronização entre dispositivos. Abaixo você controla opcionais como analytics e embeds de terceiros.
+                Para operar com fluidez tanto na web quanto em modo PWA/APK, o <strong className="text-text">{brand}</strong>{' '}
+                utiliza cookies estritamente necessários, tokens de sessão criptografados, <code className="text-text">localStorage</code>{' '}
+                (preferências visuais, biblioteca musical e filas de reprodução), <code className="text-text">IndexedDB</code>{' '}
+                (cofre local de mídias) e cache do Service Worker.
               </p>
+              <div className="overflow-x-auto rounded-xl border border-hairline bg-surface-1/60 p-2.5 text-[11px]">
+                <table className="w-full text-left">
+                  <thead>
+                    <tr className="border-b border-hairline text-text-3">
+                      <th className="py-1.5 pr-2 font-semibold">Categoria</th>
+                      <th className="py-1.5 pr-2 font-semibold">Finalidade Técnica</th>
+                      <th className="py-1.5 font-semibold">Retenção</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-hairline">
+                    <tr>
+                      <td className="py-1.5 pr-2 font-semibold text-text">Essenciais</td>
+                      <td className="py-1.5 pr-2">Sessão segura, proteção CSRF, PIN local e tema</td>
+                      <td className="py-1.5 whitespace-nowrap">Até 30 dias / Logout</td>
+                    </tr>
+                    <tr>
+                      <td className="py-1.5 pr-2 font-semibold text-text">Analytics</td>
+                      <td className="py-1.5 pr-2">Diagnóstico agregado de falhas e desempenho</td>
+                      <td className="py-1.5 whitespace-nowrap">Opcional · 90 dias</td>
+                    </tr>
+                    <tr>
+                      <td className="py-1.5 pr-2 font-semibold text-text">Mídia / Embeds</td>
+                      <td className="py-1.5 pr-2">Streaming musical Spotify, Apple Music, Deezer e Audius</td>
+                      <td className="py-1.5 whitespace-nowrap">Por reprodução</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
             </section>
 
-            <div className="space-y-2.5 rounded-2xl bg-surface-2 p-3.5 hairline">
+            <div className="space-y-2.5 rounded-2xl bg-surface-2 p-4 hairline">
               <div className="flex items-center justify-between gap-3">
                 <div>
-                  <div className="font-semibold text-white">Cookies Essenciais de Sessão</div>
-                  <div className="text-[11px] text-text-3">Sempre ativos para login e sincronização segura</div>
+                  <div className="font-semibold text-text">1. Cookies &amp; Armazenamento Essenciais</div>
+                  <div className="text-[11px] text-text-3">
+                    Indispensáveis para login, sincronização na nuvem e bloqueio por PIN
+                  </div>
                 </div>
-                <span className="rounded-lg bg-up/15 px-2 py-0.5 text-[10px] font-semibold text-up">
-                  Obrigatório
-                </span>
+                <span className="text-[11px] font-semibold text-up">Sempre Ativo</span>
               </div>
 
-              <div className="flex items-center justify-between gap-3 pt-2 hairline-t">
+              <div className="flex items-center justify-between gap-3 pt-2.5 hairline-t">
                 <div>
-                  <div className="font-semibold text-white">8. Rastreamento de Analytics</div>
-                  <div className="text-[11px] text-text-3">Telemetria agregada de estabilidade e desempenho (sem venda de dados)</div>
+                  <div className="font-semibold text-text">2. Rastreamento de Analytics e Estabilidade</div>
+                  <div className="text-[11px] text-text-3">
+                    Métricas técnicas anônimas para aprimorar latência e carregamento (zero venda de dados)
+                  </div>
                 </div>
                 <button
                   type="button"
@@ -245,16 +472,18 @@ export function LegalComplianceModal({
                 </button>
               </div>
 
-              <div className="flex items-center justify-between gap-3 pt-2 hairline-t">
+              <div className="flex items-center justify-between gap-3 pt-2.5 hairline-t">
                 <div>
-                  <div className="font-semibold text-white">9. Embeds de Terceiros</div>
-                  <div className="text-[11px] text-text-3">Prévias Spotify/iTunes e embeds externos autorizados</div>
+                  <div className="font-semibold text-text">3. Reprodutores e APIs Musicais de Terceiros</div>
+                  <div className="text-[11px] text-text-3">
+                    Carregamento de capas e fluxos de áudio de Spotify, Apple/iTunes, Deezer e Audius
+                  </div>
                 </div>
                 <button
                   type="button"
                   role="switch"
                   aria-checked={thirdPartyEmbeds}
-                  aria-label="Alternar embeds de terceiros"
+                  aria-label="Alternar embeds e fluxos musicais de terceiros"
                   onClick={() => setThirdPartyEmbeds((v) => !v)}
                   className={`relative h-6 w-11 shrink-0 rounded-full transition ${
                     thirdPartyEmbeds ? 'bg-up' : 'bg-surface-3'
@@ -270,25 +499,35 @@ export function LegalComplianceModal({
             </div>
 
             {savedBanner && (
-              <div role="status" className="flex items-center gap-1.5 rounded-xl bg-up/15 px-3 py-2 text-[11px] font-semibold text-up">
-                <Check size={13} /> Preferências de privacidade e cookies salvas.
+              <div
+                role="status"
+                className="flex items-center gap-1.5 rounded-xl bg-up/15 px-3 py-2 text-[11px] font-semibold text-up"
+              >
+                <Check size={13} strokeWidth={1.5} /> Preferências de privacidade e cookies salvas.
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-3 gap-2">
               <button
                 type="button"
-                onClick={() => persistPrefs(false, true)}
-                className="liquid-glass-btn min-h-[44px] rounded-xl px-3 text-xs font-semibold text-white"
+                onClick={() => persistPrefs(false, false)}
+                className="liquid-glass-btn min-h-[44px] rounded-xl px-2 text-[11px] font-semibold"
               >
                 Apenas Essenciais
               </button>
               <button
                 type="button"
                 onClick={() => persistPrefs(analytics, thirdPartyEmbeds)}
-                className="liquid-glass-light min-h-[44px] rounded-xl px-3 text-xs font-bold"
+                className="liquid-glass-btn min-h-[44px] rounded-xl px-2 text-[11px] font-semibold"
               >
-                Salvar Preferências
+                Salvar Escolhas
+              </button>
+              <button
+                type="button"
+                onClick={() => persistPrefs(true, true)}
+                className="liquid-glass-light min-h-[44px] rounded-xl px-2 text-[11px] font-bold"
+              >
+                Aceitar Todos
               </button>
             </div>
           </div>
@@ -296,27 +535,58 @@ export function LegalComplianceModal({
 
         {section === 'compliance' && (
           <div className="space-y-3">
-            <section className="space-y-1.5 rounded-2xl bg-surface-2 p-3.5 hairline">
-              <h3 className="text-xs font-bold text-white">10 a 14. Acessibilidade, Contraste &amp; Teclado</h3>
+            <section className="space-y-2 rounded-2xl bg-surface-2 p-4 hairline">
+              <h3 className="text-xs font-bold text-text">
+                1. Direitos do Titular de Dados (Art. 18 da LGPD)
+              </h3>
+              <p>
+                Mediante requisição nas Configurações da conta ou contato com nosso DPO, garantimos o atendimento
+                integral dos seguintes direitos previstos na legislação brasileira:
+              </p>
               <ul className="list-disc space-y-1 pl-4">
-                <li><strong>10. Site acessível:</strong> regiões semânticas ARIA, papéis de diálogo e leitores de tela.</li>
-                <li><strong>11. Texto alternativo:</strong> imagens, avatares, pôsteres e figurinhas com atributo descritivo <code>alt</code>.</li>
-                <li><strong>12. Contraste de cor:</strong> tipografia clara <code>#F5F5F7</code> em superfícies escuras OLED <code>#0B0B0D</code> (alto contraste).</li>
-                <li><strong>13. Formulário pelo teclado:</strong> navegação completa por <code>Tab</code>, <code>Enter</code> e indicador de foco visível.</li>
-                <li><strong>14. Botões claros:</strong> rótulos explícitos em português e área mínima de toque de 44px.</li>
+                <li>Confirmação da existência de tratamento e acesso facilitado aos dados cadastrados;</li>
+                <li>Correção de dados incompletos, inexatos ou desatualizados diretamente pelo Perfil;</li>
+                <li>Anonimização, bloqueio ou eliminação de dados desnecessários ou excessivos;</li>
+                <li>Portabilidade estruturada em formato JSON interoperável pelo menu Configurações;</li>
+                <li>Eliminação definitiva da conta e revogação imediata de consentimentos opcionais;</li>
+                <li>Informação clara sobre entidades públicas ou privadas com as quais houve compartilhamento técnico.</li>
               </ul>
             </section>
 
-            <section className="space-y-1.5 rounded-2xl bg-surface-2 p-3.5 hairline">
-              <h3 className="text-xs font-bold text-white">16, 18 e 19. Dados Corporativos, Leis Locais &amp; Segurança</h3>
+            <section className="space-y-2 rounded-2xl bg-surface-2 p-4 hairline">
+              <h3 className="text-xs font-bold text-text">
+                2. Transparência Algorítmica, Métricas Reais &amp; Acessibilidade
+              </h3>
+              <ul className="list-disc space-y-1.5 pl-4">
+                <li>
+                  <strong className="text-text">Zero Métricas Fabricadas:</strong> não utilizamos bots, contas fantasmas
+                  ou contadores artificiais. Todas as curtidas, seguidores, comentários e faixas ouvidas refletem
+                  exclusivamente registros reais.
+                </li>
+                <li>
+                  <strong className="text-text">Acessibilidade Digital (WCAG):</strong> contraste calibrado no tema
+                  claro branco gelo (<code className="text-text">#EFF8FA</code>) e no modo escuro OLED (
+                  <code className="text-text">#0B0B0D</code>), navegação completa por teclado, anéis de foco visíveis,
+                  atributos ARIA, textos alternativos (<code className="text-text">alt</code>) e áreas mínimas de toque
+                  de 44px em mobile.
+                </li>
+              </ul>
+            </section>
+
+            <section className="space-y-2 rounded-2xl bg-surface-2 p-4 hairline">
+              <h3 className="text-xs font-bold text-text">
+                3. Canal de Denúncias, Moderação &amp; Governança Corporativa
+              </h3>
               <p>
-                <strong>16. Dados da Empresa:</strong> Plataforma operada sob gestão digital de <strong>GESTOR OF</strong> e <strong>M2 DIGITAN</strong>.
+                <strong className="text-text">Responsáveis Legais pela Operação:</strong>{' '}
+                <strong className="text-text">GESTOR OF</strong> e <strong className="text-text">M2 DIGITAN</strong>.
               </p>
               <p>
-                <strong>18. Leis Locais:</strong> Em conformidade com a LGPD (Lei nº 13.709/2018), Marco Civil da Internet (Lei nº 12.965/2014) e ECA. Titulares podem exportar seus dados JSON ou excluir a conta permanentemente a qualquer momento nas Configurações.
-              </p>
-              <p>
-                <strong>19. Prevenção de Riscos Legais:</strong> O sistema conta com moderação humana, proteção antifraude IA Sentinela, bloqueio de conteúdo ilícito e canal direto de denúncias.
+                <strong className="text-text">Prevenção de Riscos &amp; Segurança Ativa:</strong> todos os usuários
+                dispõem de botões de denúncia contextual em publicações, Takes, comentários, chats e perfis, além de
+                bloqueio instantâneo, silenciamento de palavras-chave, escudo anti-phishing para links externos, encerramento
+                remoto de outras sessões e auditoria ativa contra conteúdo ilícito pela equipe de moderação e pelo sistema
+                Sentinela.
               </p>
             </section>
           </div>

@@ -197,7 +197,7 @@ export function AccountSwitcherSheet({
             />
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                <span className="truncate text-sm font-bold text-white">{currentUser.name}</span>
+                <span className="truncate text-sm font-bold text-text">{currentUser.name}</span>
                 <VerifiedBadge
                   tier={currentUser.badgeTier}
                   verified={currentUser.verified}
@@ -224,9 +224,9 @@ export function AccountSwitcherSheet({
 
         {/* Inline password confirmation when a saved profile token expired */}
         {reauthTarget && (
-          <form onSubmit={handleInlineReauth} className="space-y-2.5 rounded-2xl bg-[#0B0B0D] p-3.5 hairline">
-            <div className="flex items-center gap-2 text-xs font-semibold text-white">
-              <KeyRound size={14} className="text-up" />
+          <form onSubmit={handleInlineReauth} className="space-y-2.5 rounded-2xl bg-surface-2 p-3.5 hairline">
+            <div className="flex items-center gap-2 text-xs font-semibold text-text">
+              <KeyRound size={14} strokeWidth={1.5} className="text-up" />
               Confirmar senha para {reauthTarget.handle}
             </div>
             <input
@@ -235,7 +235,7 @@ export function AccountSwitcherSheet({
               onChange={(e) => setReauthPassword(e.target.value)}
               placeholder={`Senha de ${reauthTarget.handle}`}
               autoFocus
-              className="min-h-[44px] w-full rounded-xl bg-surface-2 px-3 py-2 text-sm text-white outline-none placeholder:text-text-3 hairline"
+              className="min-h-[44px] w-full rounded-xl bg-surface-1 px-3 py-2 text-sm text-text outline-none placeholder:text-text-3 hairline"
             />
             <div className="flex gap-2">
               <button
@@ -251,7 +251,7 @@ export function AccountSwitcherSheet({
               <button
                 type="submit"
                 disabled={!reauthPassword.trim() || switchingId !== null}
-                className="min-h-[44px] flex-1 rounded-xl bg-white text-xs font-bold text-black touch-manipulation disabled:opacity-45"
+                className="liquid-glass-light min-h-[44px] flex-1 rounded-xl text-xs font-bold touch-manipulation disabled:opacity-45"
               >
                 {switchingId === reauthTarget.userId ? 'Entrando…' : 'Entrar nesta conta'}
               </button>
@@ -294,7 +294,7 @@ export function AccountSwitcherSheet({
                     <Avatar name={item.name} src={item.avatar} size={40} />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
-                        <span className="truncate text-sm font-semibold text-white">{item.name}</span>
+                        <span className="truncate text-sm font-semibold text-text">{item.name}</span>
                         <VerifiedBadge
                           tier={item.badgeTier}
                           verified={item.verified}
@@ -316,7 +316,7 @@ export function AccountSwitcherSheet({
                       removeDeviceVaultAccount(item.userId);
                       setVaultTick((n) => n + 1);
                     }}
-                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-text-3 touch-manipulation hover:bg-white/5 hover:text-down"
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-text-3 touch-manipulation hover:bg-surface-3 hover:text-down"
                   >
                     <Trash2 size={15} />
                   </button>
@@ -384,7 +384,7 @@ export function AccountSwitcherSheet({
                     <Avatar name={off.name} src={off.avatar || OFFICIAL_AVATAR} size={36} ring />
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
-                        <span className="truncate text-xs font-bold text-white">{off.name}</span>
+                        <span className="truncate text-xs font-bold text-text">{off.name}</span>
                         <VerifiedBadge tier="platinum" isOfficial size={13} holderHandle={off.handle} />
                       </div>
                       <div className="truncate text-[11px] text-text-3">{off.handle}</div>
@@ -403,9 +403,9 @@ export function AccountSwitcherSheet({
             onClose();
             onAddAccount();
           }}
-          className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl bg-white px-4 text-sm font-bold text-black touch-manipulation transition hover:bg-white/90"
+          className="liquid-glass-light flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl px-4 text-sm font-bold touch-manipulation transition"
         >
-          <Plus size={16} />
+          <Plus size={16} strokeWidth={1.5} />
           Entrar ou criar outra conta
         </button>
       </div>

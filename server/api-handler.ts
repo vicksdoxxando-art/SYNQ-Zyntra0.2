@@ -1,10 +1,13 @@
 import crypto from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { fetchGlobalMusicDiscovery, searchGlobalMusic } from './music-service.ts';
+
+export { fetchGlobalMusicDiscovery, searchGlobalMusic };
 
 const FOUNDER_EMAIL = 'vandalizmu@gmail.com';
 const OFFICIAL_HANDLE = '@synq.official';
-const APP_LOGO = '/assets/aistudio/Logotipo_SYNQ_Orbital_em_Preto_e_Branco_4c90b386.png';
+const APP_LOGO = '/assets/aistudio/Logotipo_SYNQ_Neon_em_Aqua_013f438b.png';
 
 const SUPABASE_URL = (
   process.env.VITE_SUPABASE_URL ||
@@ -1836,6 +1839,10 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'geolocation=(), payment=(), usb=()');
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  res.setHeader(
+    'Content-Security-Policy',
+    "base-uri 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'self' https://aistudio.google.com https://*.google.com https://*.googleusercontent.com *;"
+  );
   const urlObj = new URL(req.url || '/', 'https://vercel.local');
   const rawQueryPath =
     urlObj.searchParams.get('__path') ||
@@ -1926,6 +1933,44 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes): P
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Serviço de cotações indisponível no momento.';
       sendJson(res, 503, { error: msg, assets: [] });
+    }
+    return;
+  }
+
+  if (pathname === '/api/music/discover') {
+    if (!checkApiRateLimit(req, 'music-discover', 90, 60_000)) {
+      sendJson(res, 429, { error: 'Muitas consultas musicais em sequência.', tracks: [] });
+      return;
+    }
+    res.setHeader('Cache-Control', 's-maxage=60, stale-while-revalidate=120');
+    const section = (urlObj.searchParams.get('section') || 'for_you').slice(0, 32);
+    const country = (urlObj.searchParams.get('country') || 'GLOBAL').slice(0, 12);
+    const genre = (urlObj.searchParams.get('genre') || 'Todos').slice(0, 40);
+    try {
+      const payload = await fetchGlobalMusicDiscovery({ section, country, genre });
+      sendJson(res, 200, payload);
+    } catch {
+      sendJson(res, 503, { error: 'Catálogo musical indisponível no momento.', tracks: [] });
+    }
+    return;
+  }
+
+  if (pathname === '/api/music/search') {
+    if (!checkApiRateLimit(req, 'music-search', 120, 60_000)) {
+      sendJson(res, 429, { error: 'Muitas buscas musicais em sequência.', tracks: [] });
+      return;
+    }
+    res.setHeader('Cache-Control', 's-maxage=45, stale-while-revalidate=90');
+    const q = (urlObj.searchParams.get('q') || '').slice(0, 100);
+    const category = (urlObj.searchParams.get('category') || 'all').slice(0, 24);
+    const country = (urlObj.searchParams.get('country') || 'BR').slice(0, 12);
+    const rawLimit = Number(urlObj.searchParams.get('limit') || 40);
+    const limit = Number.isFinite(rawLimit) ? Math.max(10, Math.min(60, Math.trunc(rawLimit))) : 40;
+    try {
+      const payload = await searchGlobalMusic({ q, category, country, limit });
+      sendJson(res, 200, payload);
+    } catch {
+      sendJson(res, 503, { error: 'Falha ao buscar músicas no catálogo global.', tracks: [] });
     }
     return;
   }

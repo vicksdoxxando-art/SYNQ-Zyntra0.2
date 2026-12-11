@@ -239,9 +239,9 @@ function ReelCard({
         ) : (
           <div
             onClick={togglePlay}
-            className="flex h-full w-full items-center justify-center bg-surface-1 px-8 text-center"
+            className="flex h-full w-full items-center justify-center bg-[#131317] px-8 text-center"
           >
-            <p className="text-sm text-text-3">Carregando vídeo…</p>
+            <p className="text-sm text-white/60">Carregando vídeo…</p>
           </div>
         )
       ) : media?.dataUrl && media.dataUrl !== '__vault__' ? (
@@ -255,7 +255,7 @@ function ReelCard({
       ) : (
         <div
           onClick={togglePlay}
-          className="flex h-full w-full items-center justify-center bg-surface-1 px-8 text-center"
+          className="flex h-full w-full items-center justify-center bg-[#131317] px-8 text-center"
         >
           <p className="text-lg font-medium text-white">{sanitizeRenderText(reel.caption)}</p>
         </div>
@@ -506,7 +506,7 @@ export function ReelsView({
         <span className="text-base font-bold tracking-tight text-white drop-shadow">Takes</span>
         <button
           onClick={onOpenComposer}
-          className="pointer-events-auto flex h-9 items-center gap-1.5 rounded-full bg-surface-2 px-3 text-xs font-medium text-white backdrop-blur-md hairline hover:bg-surface-3"
+          className="pointer-events-auto flex h-9 items-center gap-1.5 rounded-full bg-black/55 px-3 text-xs font-medium text-white backdrop-blur-md ring-1 ring-white/20 hover:bg-black/75"
         >
           <AnimatedIcon icon={Plus} size={14} />
           Criar
@@ -515,14 +515,14 @@ export function ReelsView({
 
       {reels.length === 0 ? (
         <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-          <Film size={28} className="text-text-3" />
+          <Film size={28} strokeWidth={1.5} className="text-white/60" />
           <p className="text-sm font-semibold text-white">Nenhum Take ainda</p>
-          <p className="max-w-xs text-xs text-text-3">
+          <p className="max-w-xs text-xs text-white/60">
             Grave com sua câmera, faça um Boomerang ou envie um vídeo da sua galeria.
           </p>
           <button
             onClick={onOpenComposer}
-            className="mt-1 rounded-full bg-white px-5 py-2.5 text-xs font-semibold text-black"
+            className="mt-1 rounded-full bg-white px-5 py-2.5 text-xs font-semibold text-[#132133]"
           >
             Criar Take
           </button>

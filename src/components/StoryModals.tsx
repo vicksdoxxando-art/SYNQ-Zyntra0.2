@@ -315,9 +315,9 @@ export function StoryViewerModal({
                           if (items.length <= 1) onClose();
                           else setIndex((i) => Math.max(0, i - 1));
                         }}
-                        className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left text-xs font-medium text-white hover:bg-white/5"
+                        className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left text-xs font-medium text-text hover:bg-surface-3"
                       >
-                        <Trash2 size={14} className="text-down" />
+                        <Trash2 size={14} strokeWidth={1.5} className="text-down" />
                         Remover do Destaque
                       </button>
 
@@ -329,9 +329,9 @@ export function StoryViewerModal({
                           onDeleted?.();
                           onClose();
                         }}
-                        className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left text-xs font-medium text-down hover:bg-white/5"
+                        className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left text-xs font-medium text-down hover:bg-surface-3"
                       >
-                        <Trash2 size={14} />
+                        <Trash2 size={14} strokeWidth={1.5} />
                         Excluir Destaque
                       </button>
                     </>
@@ -347,9 +347,9 @@ export function StoryViewerModal({
                         if (items.length <= 1) onClose();
                         else setIndex((i) => Math.max(0, i - 1));
                       }}
-                      className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left text-xs font-medium text-down hover:bg-white/5"
+                      className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left text-xs font-medium text-down hover:bg-surface-3"
                     >
-                      <Trash2 size={14} />
+                      <Trash2 size={14} strokeWidth={1.5} />
                       Excluir Momento
                     </button>
                   )}
@@ -366,9 +366,9 @@ export function StoryViewerModal({
                         contentPreview: safeCaption || current.media.name || 'Mídia do Momento',
                       });
                     }}
-                    className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left text-xs font-medium text-text hover:bg-white/5"
+                    className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left text-xs font-medium text-text hover:bg-surface-3"
                   >
-                    <Flag size={14} />
+                    <Flag size={14} strokeWidth={1.5} />
                     Denunciar
                   </button>
                 </div>
@@ -607,8 +607,8 @@ export function StoryComposerSheet({ open, onClose, user, onCreated }: StoryComp
                   <X size={16} />
                 </button>
                 {media.exifStripped && (
-                  <span className="absolute left-2 top-2 flex items-center gap-1 rounded-full bg-black/75 px-2.5 py-0.5 text-[11px] font-medium text-up">
-                    <ShieldCheck size={12} /> EXIF Removido
+                  <span className="absolute left-2 top-2 flex items-center gap-1 rounded-full bg-black/75 px-2.5 py-0.5 text-[11px] font-medium text-emerald-400">
+                    <ShieldCheck size={12} strokeWidth={1.5} /> EXIF Removido
                   </span>
                 )}
               </div>
@@ -623,7 +623,7 @@ export function StoryComposerSheet({ open, onClose, user, onCreated }: StoryComp
                       className="h-9 w-9 rounded-lg object-cover"
                     />
                     <div className="min-w-0">
-                      <div className="truncate text-xs font-semibold text-white">
+                      <div className="truncate text-xs font-semibold text-text">
                         {sanitizeRenderText(music.title)}
                       </div>
                       <div className="truncate text-[11px] text-text-2">
@@ -644,7 +644,7 @@ export function StoryComposerSheet({ open, onClose, user, onCreated }: StoryComp
                 <button
                   type="button"
                   onClick={() => setMusicPickerOpen(true)}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-surface-2 py-2.5 text-xs font-semibold text-white hairline hover:bg-surface-3"
+                  className="liquid-glass-btn flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold"
                 >
                   <Music size={14} strokeWidth={1.5} className="text-up" />
                   Adicionar Música (Pesquisar músicas)
@@ -662,9 +662,9 @@ export function StoryComposerSheet({ open, onClose, user, onCreated }: StoryComp
               <button
                 type="button"
                 onClick={submit}
-                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-white py-3 text-sm font-semibold text-black"
+                className="liquid-glass-light flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full py-3 text-sm font-semibold"
               >
-                <Plus size={16} />
+                <Plus size={16} strokeWidth={1.5} />
                 Compartilhar no Momento
               </button>
             </>
@@ -776,7 +776,7 @@ export function HighlightComposerSheet({ open, onClose, user, onCreated }: Highl
                 ) : (
                   <img src={activePreview.dataUrl} alt="Capa do destaque" className="block max-h-56 max-w-full h-auto w-auto object-contain" />
                 )}
-                <span className="absolute left-2 top-2 rounded-full bg-black/75 px-2.5 py-0.5 text-[10px] font-semibold text-up">
+                <span className="absolute left-2 top-2 rounded-full bg-black/75 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-400">
                   {items.length} {items.length === 1 ? 'mídia selecionada' : 'mídias selecionadas'} · Capa #{coverIdx + 1}
                 </span>
               </div>
@@ -821,7 +821,7 @@ export function HighlightComposerSheet({ open, onClose, user, onCreated }: Highl
                   onClick={() => fileRef.current?.click()}
                   disabled={busy}
                   aria-label="Adicionar mais fotos ou vídeos"
-                  className="flex h-16 w-14 shrink-0 flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-hairline bg-surface-2 text-text-2 hover:bg-surface-3 hover:text-white"
+                  className="flex h-16 w-14 shrink-0 flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-hairline bg-surface-2 text-text-2 hover:bg-surface-3 hover:text-text"
                 >
                   <Plus size={16} />
                   <span className="text-[9px] font-semibold">Mais</span>
@@ -861,7 +861,7 @@ export function HighlightComposerSheet({ open, onClose, user, onCreated }: Highl
                   className="h-9 w-9 rounded-lg object-cover"
                 />
                 <div className="min-w-0">
-                  <div className="truncate text-xs font-semibold text-white">
+                  <div className="truncate text-xs font-semibold text-text">
                     {sanitizeRenderText(music.title)}
                   </div>
                   <div className="truncate text-[11px] text-text-2">
@@ -882,7 +882,7 @@ export function HighlightComposerSheet({ open, onClose, user, onCreated }: Highl
             <button
               type="button"
               onClick={() => setMusicPickerOpen(true)}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-surface-2 py-2.5 text-xs font-semibold text-white hairline hover:bg-surface-3"
+              className="liquid-glass-btn flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold"
             >
               <Music size={14} strokeWidth={1.5} className="text-up" />
               Adicionar Música ao Destaque
@@ -901,7 +901,7 @@ export function HighlightComposerSheet({ open, onClose, user, onCreated }: Highl
             type="button"
             onClick={submit}
             disabled={!title.trim() || items.length === 0 || busy}
-            className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-white py-3 text-sm font-semibold text-black disabled:opacity-40"
+            className="liquid-glass-light flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full py-3 text-sm font-semibold disabled:opacity-40"
           >
             Salvar Destaque
           </button>

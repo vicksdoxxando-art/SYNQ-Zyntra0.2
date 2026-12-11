@@ -421,35 +421,35 @@ export function ShareModal({
       <div className="space-y-4 p-4">
         {/* Card resumo do conteúdo */}
         <div className="flex items-center gap-3 rounded-2xl bg-surface-2/80 p-3 hairline">
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/10 text-up">
-            <Share2 size={18} />
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-surface-3 text-up">
+            <Share2 size={18} strokeWidth={1.5} />
           </div>
           <div className="min-w-0 flex-1">
-            <div className="truncate text-xs font-semibold text-white">{summaryTitle}</div>
+            <div className="truncate text-xs font-semibold text-text">{summaryTitle}</div>
             <p className="truncate text-[11px] text-text-3">
               {cleanCaption || resolvedShareUrl}
             </p>
           </div>
-          <span className="shrink-0 rounded-full bg-white/10 px-2.5 py-1 text-[10px] font-semibold text-text-2">
+          <span className="shrink-0 rounded-full bg-surface-3 px-2.5 py-1 text-[10px] font-semibold text-text-2">
             {rawMedia?.kind === 'video' ? 'Vídeo / Take' : rawMedia ? 'Foto' : 'Link'}
           </span>
         </div>
 
-        {/* Baixar com marca d'água SYNQ (Apple Glass style) */}
+        {/* Baixar com marca d'água SYNQ (Liquid Glass) */}
         {rawMedia && (
           <div className="space-y-2">
             <button
               type="button"
               onClick={handleDownloadWatermarked}
               disabled={downloading}
-              className="flex w-full items-center justify-between gap-3 rounded-2xl border border-white/15 bg-white/[0.08] px-4 py-3 text-left text-white shadow-[0_8px_24px_rgba(0,0,0,0.35)] backdrop-blur-xl transition hover:bg-white/[0.13] disabled:opacity-65"
+              className="liquid-glass flex w-full items-center justify-between gap-3 rounded-2xl px-4 py-3 text-left text-text transition hover:bg-surface-2 disabled:opacity-65"
             >
               <div className="flex items-center gap-3 min-w-0">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-up/20 text-up">
-                  {downloading ? <Loader2 size={18} className="animate-spin" /> : <Download size={18} />}
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-up/15 text-up">
+                  {downloading ? <Loader2 size={18} strokeWidth={1.5} className="animate-spin" /> : <Download size={18} strokeWidth={1.5} />}
                 </div>
                 <div className="min-w-0">
-                  <div className="text-xs font-semibold text-white">
+                  <div className="text-xs font-semibold text-text">
                     {rawMedia.kind === 'video'
                       ? 'Baixar vídeo com marca d’água'
                       : 'Baixar foto com marca d’água'}
@@ -460,7 +460,7 @@ export function ShareModal({
                   </div>
                 </div>
               </div>
-              <span className="shrink-0 rounded-full bg-white px-3 py-1 text-[11px] font-semibold text-black">
+              <span className="shrink-0 rounded-full bg-cta px-3 py-1 text-[11px] font-semibold text-cta-text">
                 {downloading ? `${downloadProgress}%` : 'Baixar'}
               </span>
             </button>
@@ -488,9 +488,9 @@ export function ShareModal({
           <button
             type="button"
             onClick={handleCopyLink}
-            className="flex shrink-0 items-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-xs font-semibold text-black transition hover:bg-white/90"
+            className="liquid-glass-light flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition"
           >
-            {copied ? <Check size={14} className="text-emerald-700" /> : <Copy size={14} />}
+            {copied ? <Check size={14} strokeWidth={1.5} /> : <Copy size={14} strokeWidth={1.5} />}
             <span>{copied ? 'Copiado!' : 'Copiar link'}</span>
           </button>
         </div>
@@ -504,60 +504,60 @@ export function ShareModal({
             <button
               type="button"
               onClick={() => openExternalShare(whatsappUrl)}
-              className="flex flex-col items-center gap-1.5 rounded-2xl border border-white/10 bg-white/[0.05] px-2 py-3 text-white backdrop-blur-md transition hover:bg-emerald-500/20"
+              className="liquid-glass-btn flex flex-col items-center gap-1.5 rounded-2xl px-2 py-3 transition hover:bg-emerald-500/15"
             >
-              <MessageCircle size={18} className="text-emerald-400" />
+              <MessageCircle size={18} strokeWidth={1.5} className="text-emerald-600 dark:text-emerald-400" />
               <span className="text-[11px] font-medium">WhatsApp</span>
             </button>
 
             <button
               type="button"
               onClick={handleInstagramShare}
-              className="flex flex-col items-center gap-1.5 rounded-2xl border border-white/10 bg-white/[0.05] px-2 py-3 text-white backdrop-blur-md transition hover:bg-pink-500/20"
+              className="liquid-glass-btn flex flex-col items-center gap-1.5 rounded-2xl px-2 py-3 transition hover:bg-pink-500/15"
             >
-              <Instagram size={18} className="text-pink-400" />
+              <Instagram size={18} strokeWidth={1.5} className="text-pink-600 dark:text-pink-400" />
               <span className="text-[11px] font-medium">Instagram</span>
             </button>
 
             <button
               type="button"
               onClick={() => openExternalShare(facebookUrl)}
-              className="flex flex-col items-center gap-1.5 rounded-2xl border border-white/10 bg-white/[0.05] px-2 py-3 text-white backdrop-blur-md transition hover:bg-blue-500/20"
+              className="liquid-glass-btn flex flex-col items-center gap-1.5 rounded-2xl px-2 py-3 transition hover:bg-blue-500/15"
             >
-              <ExternalLink size={18} className="text-blue-400" />
+              <ExternalLink size={18} strokeWidth={1.5} className="text-blue-600 dark:text-blue-400" />
               <span className="text-[11px] font-medium">Facebook</span>
             </button>
 
             <button
               type="button"
               onClick={() => openExternalShare(telegramUrl)}
-              className="flex flex-col items-center gap-1.5 rounded-2xl border border-white/10 bg-white/[0.05] px-2 py-3 text-white backdrop-blur-md transition hover:bg-sky-500/20"
+              className="liquid-glass-btn flex flex-col items-center gap-1.5 rounded-2xl px-2 py-3 transition hover:bg-sky-500/15"
             >
-              <Send size={18} className="text-sky-400" />
+              <Send size={18} strokeWidth={1.5} className="text-sky-600 dark:text-sky-400" />
               <span className="text-[11px] font-medium">Telegram</span>
             </button>
 
             <button
               type="button"
               onClick={() => openExternalShare(xTwitterUrl)}
-              className="flex flex-col items-center gap-1.5 rounded-2xl border border-white/10 bg-white/[0.05] px-2 py-3 text-white backdrop-blur-md transition hover:bg-white/15"
+              className="liquid-glass-btn flex flex-col items-center gap-1.5 rounded-2xl px-2 py-3 transition"
             >
-              <Share2 size={18} className="text-white" />
+              <Share2 size={18} strokeWidth={1.5} className="text-text" />
               <span className="text-[11px] font-medium">X / Twitter</span>
             </button>
           </div>
 
           {igFeedback && (
-            <p className="text-[11px] font-medium text-pink-300">{igFeedback}</p>
+            <p className="text-[11px] font-medium text-pink-600 dark:text-pink-300">{igFeedback}</p>
           )}
 
           {supportsNativeShare && (
             <button
               type="button"
               onClick={handleNativeShare}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-surface-2 py-2.5 text-xs font-semibold text-white transition hover:bg-surface-3 hairline"
+              className="liquid-glass-btn flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold"
             >
-              <Share2 size={14} />
+              <Share2 size={14} strokeWidth={1.5} />
               <span>Mais opções do dispositivo</span>
             </button>
           )}

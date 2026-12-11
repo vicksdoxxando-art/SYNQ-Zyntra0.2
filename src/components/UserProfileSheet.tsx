@@ -221,7 +221,7 @@ export function UserProfileSheet({
           ) : (
             <div className="h-full w-full bg-gradient-to-br from-surface-2 to-bg" />
           )}
-          <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#111114] via-transparent to-transparent" />
+          <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-surface-1/80 via-transparent to-transparent" />
         </div>
 
         <div className="px-4">
@@ -230,7 +230,7 @@ export function UserProfileSheet({
           </div>
 
           <div className="mt-2.5 flex items-center gap-2">
-            <h2 className="text-lg font-bold text-white">{liveAccount.name}</h2>
+            <h2 className="text-lg font-bold text-text">{liveAccount.name}</h2>
             <VerifiedBadge
               tier={liveAccount.badgeTier}
               verified={liveAccount.verified}
@@ -253,28 +253,28 @@ export function UserProfileSheet({
               </span>
             )}
             {canModerateAccount && liveAccount.suspended && !liveAccount.banned && (
-              <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+              <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-600 dark:text-amber-300">
                 Conta Suspensa
               </span>
             )}
             {canModerateAccount && liveAccount.warningMessage && (
-              <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-200">
+              <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-200">
                 Aviso ativo
               </span>
             )}
             <button
               type="button"
               onClick={() => accounts.length > 0 && setFollowModalTab('followers')}
-              className="tabular-nums hover:text-white transition"
+              className="tabular-nums hover:text-text transition"
             >
-              <strong className="text-white">{formatCount(followerCount)}</strong> seguidores
+              <strong className="text-text">{formatCount(followerCount)}</strong> seguidores
             </button>
             <button
               type="button"
               onClick={() => accounts.length > 0 && setFollowModalTab('following')}
-              className="tabular-nums hover:text-white transition"
+              className="tabular-nums hover:text-text transition"
             >
-              <strong className="text-white">{formatCount(followingCount)}</strong> seguindo
+              <strong className="text-text">{formatCount(followingCount)}</strong> seguindo
             </button>
           </div>
 
@@ -313,7 +313,7 @@ export function UserProfileSheet({
                 <button
                   type="button"
                   onClick={() => setPendingExternalUrl(null)}
-                  className="flex-1 rounded-lg bg-surface-3 py-1.5 text-[11px] text-white"
+                  className="flex-1 rounded-lg bg-surface-3 py-1.5 text-[11px] text-text"
                 >
                   Cancelar
                 </button>
@@ -322,7 +322,7 @@ export function UserProfileSheet({
                   target="_blank"
                   rel="noopener noreferrer"
                   onClick={() => setPendingExternalUrl(null)}
-                  className="flex-1 rounded-lg bg-white py-1.5 text-center text-[11px] font-semibold text-black"
+                  className="flex-1 rounded-lg bg-cta py-1.5 text-center text-[11px] font-semibold text-cta-text"
                 >
                   Abrir
                 </a>
@@ -341,7 +341,7 @@ export function UserProfileSheet({
                   >
                     <PlatformIcon platform={conn.platform} size={13} />
                     <span className="text-text-2">{meta.label}:</span>
-                    <span className="text-white">{conn.username || 'Vinculado'}</span>
+                    <span className="text-text">{conn.username || 'Vinculado'}</span>
                   </span>
                 );
               })}
@@ -364,11 +364,11 @@ export function UserProfileSheet({
                   </div>
                 )}
                 <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 text-[10px] font-semibold text-[#1ED760]">
+                  <div className="flex items-center gap-1.5 text-[10px] font-semibold text-[#15803D] dark:text-[#1ED760]">
                     <PlatformIcon platform="spotify" size={11} />
                     Ouvindo no Spotify
                   </div>
-                  <div className="truncate text-xs font-semibold text-white">
+                  <div className="truncate text-xs font-semibold text-text">
                     {liveAccount.spotifyActivity.title}
                   </div>
                   <div className="truncate text-[11px] text-text-3">
@@ -386,7 +386,7 @@ export function UserProfileSheet({
                     target="_blank"
                     rel="noopener noreferrer"
                     aria-label="Abrir no Spotify"
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-surface-3 text-white hover:bg-white hover:text-black"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-surface-3 text-text hover:bg-cta hover:text-cta-text"
                   >
                     <ExternalLink size={13} />
                   </a>
@@ -416,7 +416,7 @@ export function UserProfileSheet({
                     <div className="text-[10px] font-semibold text-text-2">
                       Jogando agora · {meta.label}
                     </div>
-                    <div className="truncate text-xs font-semibold text-white">
+                    <div className="truncate text-xs font-semibold text-text">
                       {gameConn.currentGame}
                     </div>
                     <div className="font-mono text-[10px] tabular-nums text-up">
@@ -436,7 +436,7 @@ export function UserProfileSheet({
               <div className="flex min-w-0 items-center gap-2.5">
                 <Music size={14} strokeWidth={1.5} className="shrink-0 text-up" />
                 <div className="min-w-0">
-                  <div className="truncate text-xs font-semibold text-white">
+                  <div className="truncate text-xs font-semibold text-text">
                     {liveAccount.bioSong.title}
                   </div>
                   <div className="truncate text-[11px] text-text-3">{liveAccount.bioSong.artist}</div>
@@ -446,7 +446,7 @@ export function UserProfileSheet({
                 type="button"
                 onClick={toggleBioSong}
                 aria-label={playingBioSong ? 'Pausar música da bio' : 'Tocar música da bio'}
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white text-black"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-cta text-cta-text"
               >
                 {playingBioSong ? (
                   <Pause size={13} fill="currentColor" />
@@ -463,8 +463,8 @@ export function UserProfileSheet({
               onClick={() => onToggleFollow(liveAccount.id)}
               className={`flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-full py-2 text-xs font-semibold transition ${
                 isFollowing
-                  ? 'bg-surface-2 text-white hairline hover:bg-surface-3'
-                  : 'bg-white text-[#132133]'
+                  ? 'bg-surface-2 text-text hairline hover:bg-surface-3'
+                  : 'liquid-glass-light'
               }`}
             >
               <AnimatedIcon icon={isFollowing ? UserCheck : UserPlus} size={14} />
@@ -482,7 +482,7 @@ export function UserProfileSheet({
                 onStartDirectChat(liveAccount);
               }}
               className={`flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-full bg-surface-2 py-2 text-xs font-semibold hairline transition ${
-                dmCheck.allowed ? 'text-white hover:bg-surface-3' : 'text-text-3 opacity-70'
+                dmCheck.allowed ? 'text-text hover:bg-surface-3' : 'text-text-3 opacity-70'
               }`}
             >
               <AnimatedIcon icon={MessageCircle} size={14} />
@@ -500,7 +500,7 @@ export function UserProfileSheet({
                   aria-label={isUserMuted ? 'Reativar notificações do usuário' : 'Silenciar usuário'}
                   title={isUserMuted ? 'Reativar som' : 'Silenciar'}
                   className={`flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-full hairline transition ${
-                    isUserMuted ? 'bg-up/20 text-up' : 'bg-surface-2 text-[#526B7E] hover:text-white'
+                    isUserMuted ? 'bg-up/20 text-up' : 'bg-surface-2 text-text-3 hover:text-text'
                   }`}
                 >
                   <AnimatedIcon icon={BellOff} size={15} />
@@ -514,7 +514,7 @@ export function UserProfileSheet({
                   aria-label={isUserBlocked ? 'Desbloquear usuário' : 'Bloquear usuário'}
                   title={isUserBlocked ? 'Desbloquear' : 'Bloquear'}
                   className={`flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-full hairline transition ${
-                    isUserBlocked ? 'bg-down/20 text-down' : 'bg-surface-2 text-[#526B7E] hover:text-down'
+                    isUserBlocked ? 'bg-down/20 text-down' : 'bg-surface-2 text-text-3 hover:text-down'
                   }`}
                 >
                   <AnimatedIcon icon={Ban} size={15} />
@@ -531,7 +531,7 @@ export function UserProfileSheet({
           {canModerateAccount && (
             <div className="mt-4 space-y-3 rounded-2xl bg-surface-2/90 p-3.5 hairline">
               <div className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 text-xs font-bold text-white">
+                <span className="flex items-center gap-1.5 text-xs font-bold text-text">
                   <ShieldAlert size={14} className="text-up" />
                   {isFounderCaller ? 'Ferramentas do Fundador' : 'Ferramentas de Moderação'}
                 </span>
@@ -576,7 +576,7 @@ export function UserProfileSheet({
                         });
                       }}
                       aria-label={`Selo de ${liveAccount.handle}`}
-                      className="w-full rounded-lg bg-surface-3 px-2.5 py-1.5 text-[11px] font-medium text-white outline-none hairline"
+                      className="w-full rounded-lg bg-surface-3 px-2.5 py-1.5 text-[11px] font-medium text-text outline-none hairline"
                     >
                       <option value="none">Nenhum</option>
                       <option value="blue">Azul</option>
@@ -613,7 +613,7 @@ export function UserProfileSheet({
                         });
                       }}
                       aria-label={`Cargo de ${liveAccount.handle}`}
-                      className="w-full rounded-lg bg-surface-3 px-2.5 py-1.5 text-[11px] font-medium text-white outline-none hairline"
+                      className="w-full rounded-lg bg-surface-3 px-2.5 py-1.5 text-[11px] font-medium text-text outline-none hairline"
                     >
                       <option value="user">Usuário</option>
                       <option value="moderator">Moderador / Dev</option>
@@ -634,7 +634,7 @@ export function UserProfileSheet({
                   className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition touch-manipulation ${
                     modMode === 'warn'
                       ? 'bg-amber-400 text-black'
-                      : 'bg-surface-3 text-amber-200 hover:bg-amber-500/20'
+                      : 'bg-surface-3 text-amber-600 dark:text-amber-200 hover:bg-amber-500/20'
                   }`}
                 >
                   <AlertTriangle size={14} />
@@ -677,7 +677,7 @@ export function UserProfileSheet({
                     className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition touch-manipulation ${
                       modMode === 'suspend'
                         ? 'bg-amber-500 text-black'
-                        : 'bg-surface-3 text-text hover:text-white'
+                        : 'bg-surface-3 text-text hover:opacity-85'
                     }`}
                   >
                     <Clock size={14} />
@@ -748,14 +748,14 @@ export function UserProfileSheet({
               </div>
 
               {modMode === 'warn' && (
-                <div className="space-y-2.5 rounded-xl bg-[#0B0B0D] p-3 hairline">
+                <div className="space-y-2.5 rounded-xl bg-surface-1 p-3 hairline">
                   <div className="flex flex-wrap gap-1.5">
                     {WARN_PRESETS.map((preset) => (
                       <button
                         key={preset}
                         type="button"
                         onClick={() => setModReason(preset)}
-                        className="rounded-lg bg-surface-2 px-2.5 py-1.5 text-[11px] text-text-2 touch-manipulation hover:text-white hairline"
+                        className="rounded-lg bg-surface-2 px-2.5 py-1.5 text-[11px] text-text-2 touch-manipulation hover:text-text hairline"
                       >
                         {preset}
                       </button>
@@ -765,7 +765,7 @@ export function UserProfileSheet({
                     value={modReason}
                     onChange={(e) => setModReason(e.target.value)}
                     placeholder="Digite o aviso oficial para o usuário..."
-                    className="min-h-[42px] w-full rounded-lg bg-surface-2 px-3 py-2 text-xs text-white outline-none placeholder:text-text-3 hairline"
+                    className="min-h-[42px] w-full rounded-lg bg-surface-2 px-3 py-2 text-xs text-text outline-none placeholder:text-text-3 hairline"
                   />
                   <div className="flex gap-2">
                     <button
@@ -806,8 +806,8 @@ export function UserProfileSheet({
               )}
 
               {(modMode === 'suspend' || modMode === 'ban') && (
-                <div className="space-y-2.5 rounded-xl bg-[#0B0B0D] p-3 hairline">
-                  <p className="text-xs font-semibold text-white">
+                <div className="space-y-2.5 rounded-xl bg-surface-1 p-3 hairline">
+                  <p className="text-xs font-semibold text-text">
                     {modMode === 'ban'
                       ? `Banir ${liveAccount.handle} permanentemente`
                       : `Suspender ${liveAccount.handle}`}
@@ -816,7 +816,7 @@ export function UserProfileSheet({
                     value={modReason}
                     onChange={(e) => setModReason(e.target.value)}
                     placeholder="Motivo (opcional)"
-                    className="min-h-[42px] w-full rounded-lg bg-surface-2 px-3 py-2 text-xs text-white outline-none placeholder:text-text-3 hairline"
+                    className="min-h-[42px] w-full rounded-lg bg-surface-2 px-3 py-2 text-xs text-text outline-none placeholder:text-text-3 hairline"
                   />
                   <div className="flex gap-2">
                     <button
@@ -894,7 +894,7 @@ export function UserProfileSheet({
                     <button
                       type="button"
                       onClick={() => setModMode(null)}
-                      className="min-h-[44px] flex-1 rounded-xl bg-surface-2 py-2 text-xs font-medium text-white touch-manipulation"
+                      className="min-h-[44px] flex-1 rounded-xl bg-surface-2 py-2 text-xs font-medium text-text touch-manipulation"
                     >
                       Cancelar
                     </button>

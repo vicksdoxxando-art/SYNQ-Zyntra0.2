@@ -92,12 +92,12 @@ export function ChatDetailsSheet({
               onChange={(e) => setNickname(e.target.value)}
               placeholder={chat.peerName}
               maxLength={32}
-              className="flex-1 rounded-xl bg-surface-3 px-3 py-2 text-xs text-white outline-none placeholder:text-text-3"
+              className="flex-1 rounded-xl bg-surface-3 px-3 py-2 text-xs text-text outline-none placeholder:text-text-3"
             />
             <button
               type="button"
               onClick={saveNickname}
-              className="rounded-xl bg-white px-3.5 py-2 text-xs font-semibold text-[#132133]"
+              className="rounded-xl bg-cta px-3.5 py-2 text-xs font-semibold text-cta-text"
             >
               Salvar
             </button>
@@ -108,8 +108,8 @@ export function ChatDetailsSheet({
         {!chat.isOfficial && (
           <div className="space-y-2.5 rounded-2xl bg-surface-2 p-3.5 hairline">
             <div className="flex items-center justify-between">
-              <span className="flex items-center gap-1.5 text-xs font-semibold text-white">
-                <AnimatedIcon icon={Clock} size={13} className="text-[#2C647E]" />
+              <span className="flex items-center gap-1.5 text-xs font-semibold text-text">
+                <AnimatedIcon icon={Clock} size={13} className="text-accent" />
                 Mensagens Temporárias
               </span>
               <span className="text-[11px] font-medium text-up">
@@ -140,8 +140,8 @@ export function ChatDetailsSheet({
                   }}
                   className={`rounded-xl py-1.5 text-[11px] font-semibold transition ${
                     disappearingMode === opt.id
-                      ? 'bg-white text-[#132133]'
-                      : 'liquid-glass-btn text-[#526B7E] hover:text-white'
+                      ? 'bg-cta text-cta-text'
+                      : 'liquid-glass-btn hover:opacity-90'
                   }`}
                 >
                   {opt.label}
@@ -155,7 +155,7 @@ export function ChatDetailsSheet({
         {!chat.isGroup && !chat.isOfficial && (
           <div className="space-y-2.5 rounded-2xl bg-surface-2 p-3.5 hairline">
             <div className="flex items-center justify-between">
-              <span className="flex items-center gap-1.5 text-xs font-semibold text-white">
+              <span className="flex items-center gap-1.5 text-xs font-semibold text-text">
                 <AnimatedIcon icon={ShieldCheck} size={14} className="text-up" />
                 Verificação de Segurança E2EE
               </span>
@@ -164,7 +164,7 @@ export function ChatDetailsSheet({
                   <Check size={10} strokeWidth={1.5} /> Verificada
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-1 text-[10px] text-[#526B7E]">
+                <span className="inline-flex items-center gap-1 text-[10px] text-text-3">
                   <Lock size={10} strokeWidth={1.5} /> ECDH P-256
                 </span>
               )}
@@ -175,7 +175,7 @@ export function ChatDetailsSheet({
                 <p className="text-[11px] leading-snug text-text-3">
                   Compare este código único (fingerprint) com {chat.customNickname || chat.peerName} para confirmar a criptografia ponta a ponta:
                 </p>
-                <div className="rounded-xl bg-[#0B0B0D] p-3 font-mono text-[11px] leading-relaxed tracking-wider text-white/95 hairline">
+                <div className="rounded-xl bg-surface-1 p-3 font-mono text-[11px] leading-relaxed tracking-wider text-text hairline">
                   {fingerprint}
                 </div>
                 <div className="flex gap-2">
@@ -185,7 +185,7 @@ export function ChatDetailsSheet({
                       void navigator.clipboard?.writeText(fingerprint);
                       setCopiedFp(true);
                     }}
-                    className="liquid-glass-btn flex flex-1 items-center justify-center gap-1.5 rounded-xl py-2 text-[11px] font-semibold text-[#FFFFFF]"
+                    className="liquid-glass-btn flex flex-1 items-center justify-center gap-1.5 rounded-xl py-2 text-[11px] font-semibold"
                   >
                     <AnimatedIcon icon={copiedFp ? Check : Copy} size={12} />
                     {copiedFp ? 'Copiado' : 'Copiar código'}
@@ -200,7 +200,7 @@ export function ChatDetailsSheet({
                     className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl py-2 text-[11px] font-semibold transition ${
                       fpVerified
                         ? 'bg-up/20 text-up hairline'
-                        : 'liquid-glass-accent text-[#FFFFFF]'
+                        : 'liquid-glass-accent'
                     }`}
                   >
                     <AnimatedIcon icon={ShieldCheck} size={12} />
@@ -216,17 +216,17 @@ export function ChatDetailsSheet({
           </div>
         )}
 
-        <div className="divide-y divide-white/[0.06] overflow-hidden rounded-2xl bg-surface-2 hairline">
+        <div className="divide-y divide-hairline overflow-hidden rounded-2xl bg-surface-2 hairline">
           <button
             type="button"
             onClick={() => {
               updateChatDetails(chat.id, { muted: !chat.muted });
               onChanged();
             }}
-            className="flex w-full items-center justify-between px-4 py-3.5 text-xs font-medium text-white hover:bg-white/5"
+            className="flex w-full items-center justify-between px-4 py-3.5 text-xs font-medium text-text hover:bg-surface-3"
           >
             <span className="flex items-center gap-2.5">
-              <AnimatedIcon icon={BellOff} size={15} className="text-[#526B7E]" />
+              <AnimatedIcon icon={BellOff} size={15} className="text-text-3" />
               Silenciar Notificações
             </span>
             <span className={chat.muted ? 'text-up font-semibold' : 'text-text-3'}>
@@ -241,7 +241,7 @@ export function ChatDetailsSheet({
                 updateChatDetails(chat.id, { blocked: !chat.blocked });
                 onChanged();
               }}
-              className="flex w-full items-center justify-between px-4 py-3.5 text-xs font-medium text-white hover:bg-white/5"
+              className="flex w-full items-center justify-between px-4 py-3.5 text-xs font-medium text-text hover:bg-surface-3"
             >
               <span className="flex items-center gap-2.5">
                 <AnimatedIcon icon={Ban} size={15} className="text-down" />
@@ -266,9 +266,9 @@ export function ChatDetailsSheet({
                   chat.messages[chat.messages.length - 1]?.text || `Chat com ${chat.peerName}`,
               });
             }}
-            className="flex w-full items-center gap-2.5 px-4 py-3.5 text-left text-xs font-medium text-white hover:bg-white/5"
+            className="flex w-full items-center gap-2.5 px-4 py-3.5 text-left text-xs font-medium text-text hover:bg-surface-3"
           >
-            <AnimatedIcon icon={Flag} size={15} className="text-[#526B7E]" />
+            <AnimatedIcon icon={Flag} size={15} className="text-text-3" />
             Denunciar Chat
           </button>
 
@@ -280,7 +280,7 @@ export function ChatDetailsSheet({
                 onClose();
                 onDeleted();
               }}
-              className="flex w-full items-center gap-2.5 px-4 py-3.5 text-left text-xs font-medium text-down hover:bg-white/5"
+              className="flex w-full items-center gap-2.5 px-4 py-3.5 text-left text-xs font-medium text-down hover:bg-surface-3"
             >
               <AnimatedIcon icon={Trash2} size={15} />
               Excluir Chat

@@ -4,8 +4,8 @@ const DEFAULT_SUPABASE_URL = 'https://unmcugkjizjqehoyikgp.supabase.co';
 const DEFAULT_SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_EvVibfavrLvP5b8ND8o6Iw_G3d4E4ki';
 
 const rawUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() || DEFAULT_SUPABASE_URL;
-const supabaseUrl = rawUrl.replace(/\/rest\/v1\/?$/i, '').replace(/\/+$/, '');
-const supabaseAnonKey =
+export const supabaseUrl = rawUrl.replace(/\/rest\/v1\/?$/i, '').replace(/\/+$/, '');
+export const supabaseAnonKey =
   (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() ||
   DEFAULT_SUPABASE_PUBLISHABLE_KEY;
 

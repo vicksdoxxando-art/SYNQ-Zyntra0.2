@@ -53,7 +53,7 @@ export function Avatar({ name, src, size = 44, className = '', ring = false, spe
       >
         <div
           style={{ width: size, height: size }}
-          className="aspect-square overflow-hidden rounded-full bg-[#0B0B0D] p-[2px]"
+          className="aspect-square overflow-hidden rounded-full bg-bg p-[2px]"
         >
           <div className="h-full w-full overflow-hidden rounded-full bg-black">
             {inner}

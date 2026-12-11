@@ -79,21 +79,21 @@ export function OfficialChannelView({
   };
 
   return (
-    <div className="min-h-[calc(100dvh-64px)] bg-[#0B0B0D] pb-20">
-      <header className="sticky top-0 z-20 flex h-14 items-center justify-between bg-[#0B0B0D]/95 px-3 backdrop-blur-md hairline-b">
+    <div className="min-h-[calc(100dvh-64px)] bg-bg pb-20">
+      <header className="sticky top-0 z-20 flex h-14 items-center justify-between bg-bg/95 px-3 backdrop-blur-md hairline-b">
         <div className="flex min-w-0 items-center gap-2.5">
           <button
             type="button"
             onClick={onBack}
             aria-label="Voltar às Comunidades"
-            className="flex h-10 w-10 items-center justify-center rounded-full text-text-2 hover:bg-white/5 hover:text-white"
+            className="flex h-10 w-10 items-center justify-center rounded-full text-text-2 hover:bg-surface-2 hover:text-text"
           >
-            <ArrowLeft size={20} />
+            <ArrowLeft size={20} strokeWidth={1.5} />
           </button>
           <Avatar name={`${brandName} Oficial`} src={OFFICIAL_AVATAR} size={34} />
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
-              <span className="truncate text-sm font-bold text-white">{brandName} Oficial</span>
+              <span className="truncate text-sm font-bold text-text">{brandName} Oficial</span>
               <VerifiedBadge tier="platinum" isOfficial size={15} holderHandle={OFFICIAL_HANDLE} />
             </div>
             <div className="text-[11px] text-text-3">Canal Oficial Fixado</div>
@@ -107,11 +107,11 @@ export function OfficialChannelView({
           onClick={() => setSubTab('feed')}
           className={`flex min-h-[44px] items-center justify-center gap-1.5 text-xs font-medium ${
             subTab === 'feed'
-              ? 'border-b-2 border-white text-white'
-              : 'text-[#526B7E] hover:text-text-2'
+              ? 'border-b-2 border-accent text-text'
+              : 'text-text-3 hover:text-text-2'
           }`}
         >
-          <Megaphone size={14} strokeWidth={1.5} className={subTab === 'feed' ? 'text-[#FFFFFF]' : 'text-[#526B7E]'} />
+          <Megaphone size={14} strokeWidth={1.5} className={subTab === 'feed' ? 'text-text' : 'text-text-3'} />
           Comunicados
         </button>
         <button
@@ -119,11 +119,11 @@ export function OfficialChannelView({
           onClick={() => setSubTab('pedidos')}
           className={`flex min-h-[44px] items-center justify-center gap-1.5 text-xs font-medium ${
             subTab === 'pedidos'
-              ? 'border-b-2 border-white text-white'
-              : 'text-[#526B7E] hover:text-text-2'
+              ? 'border-b-2 border-accent text-text'
+              : 'text-text-3 hover:text-text-2'
           }`}
         >
-          <SquarePen size={14} strokeWidth={1.5} className={subTab === 'pedidos' ? 'text-[#FFFFFF]' : 'text-[#526B7E]'} />
+          <SquarePen size={14} strokeWidth={1.5} className={subTab === 'pedidos' ? 'text-text' : 'text-text-3'} />
           Sugestões & Votação
         </button>
       </div>
@@ -139,14 +139,14 @@ export function OfficialChannelView({
                 value={annTitle}
                 onChange={(e) => setAnnTitle(e.target.value)}
                 placeholder="Título do comunicado oficial"
-                className="w-full rounded-xl bg-surface-2 px-3 py-2 text-xs text-white outline-none placeholder:text-text-3"
+                className="w-full rounded-xl bg-surface-2 px-3 py-2 text-xs text-text outline-none placeholder:text-text-3"
               />
               <textarea
                 value={annBody}
                 onChange={(e) => setAnnBody(e.target.value)}
                 placeholder="Escreva a mensagem oficial…"
                 rows={2}
-                className="w-full resize-none rounded-xl bg-surface-2 px-3 py-2 text-xs text-white outline-none placeholder:text-text-3"
+                className="w-full resize-none rounded-xl bg-surface-2 px-3 py-2 text-xs text-text outline-none placeholder:text-text-3"
               />
               <div className="flex items-center justify-between gap-2">
                 <div className="flex gap-1.5">
@@ -156,7 +156,7 @@ export function OfficialChannelView({
                       type="button"
                       onClick={() => setAnnTag(t)}
                       className={`rounded-lg px-2.5 py-1 text-[11px] font-medium ${
-                        annTag === t ? 'bg-white text-black' : 'bg-surface-2 text-text-2'
+                        annTag === t ? 'bg-cta text-cta-text' : 'bg-surface-2 text-text-2'
                       }`}
                     >
                       {t === 'Announcement' ? 'Comunicado' : t === 'Update' ? 'Novidade' : 'Segurança'}
@@ -166,7 +166,7 @@ export function OfficialChannelView({
                 <button
                   type="submit"
                   disabled={!annTitle.trim() || !annBody.trim()}
-                  className="rounded-full bg-white px-4 py-1.5 text-xs font-semibold text-black disabled:opacity-40"
+                  className="liquid-glass-light rounded-full px-4 py-1.5 text-xs font-semibold disabled:opacity-40"
                 >
                   Publicar
                 </button>
@@ -176,7 +176,7 @@ export function OfficialChannelView({
 
           {announcements.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
-              <Megaphone size={24} strokeWidth={1.4} className="text-[#526B7E]" />
+              <Megaphone size={24} strokeWidth={1.4} className="text-text-3" />
               <p className="text-sm font-medium text-text-2">Nenhum comunicado oficial ainda</p>
               <p className="text-xs text-text-3">
                 Novidades da plataforma e avisos oficiais aparecem aqui quando publicados por {OFFICIAL_HANDLE}.
@@ -197,7 +197,7 @@ export function OfficialChannelView({
                   </span>
                   <span>{timeAgo(ann.createdAt)}</span>
                 </div>
-                <h3 className="mt-1.5 text-sm font-bold text-white">{ann.title}</h3>
+                <h3 className="mt-1.5 text-sm font-bold text-text">{ann.title}</h3>
                 <p className="mt-1 text-xs leading-relaxed text-text-2">{ann.body}</p>
               </div>
             ))
@@ -206,13 +206,13 @@ export function OfficialChannelView({
       ) : (
         <div className="space-y-4 p-4">
           <form onSubmit={submitRequest} className="space-y-2.5 rounded-2xl bg-surface-1 p-4 hairline">
-            <div className="text-xs font-semibold text-white">Enviar Sugestão para o {brandName}</div>
+            <div className="text-xs font-semibold text-text">Enviar Sugestão para o {brandName}</div>
             <input
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="Título da sugestão ou recurso"
               maxLength={80}
-              className="w-full rounded-xl bg-surface-2 px-3.5 py-2.5 text-xs text-white outline-none placeholder:text-text-3"
+              className="w-full rounded-xl bg-surface-2 px-3.5 py-2.5 text-xs text-text outline-none placeholder:text-text-3"
             />
             <div className="flex gap-1.5">
               {(['Recurso', 'Comunidade', 'Design'] as const).map((cat) => (
@@ -221,7 +221,7 @@ export function OfficialChannelView({
                   type="button"
                   onClick={() => setCategory(cat)}
                   className={`rounded-lg px-3 py-1.5 text-[11px] font-medium ${
-                    category === cat ? 'bg-white text-black' : 'bg-surface-2 text-text-2'
+                    category === cat ? 'bg-cta text-cta-text' : 'bg-surface-2 text-text-2'
                   }`}
                 >
                   {cat}
@@ -233,14 +233,14 @@ export function OfficialChannelView({
               onChange={(e) => setNote(e.target.value)}
               placeholder="Observação opcional…"
               maxLength={120}
-              className="w-full rounded-xl bg-surface-2 px-3.5 py-2 text-xs text-white outline-none placeholder:text-text-3"
+              className="w-full rounded-xl bg-surface-2 px-3.5 py-2 text-xs text-text outline-none placeholder:text-text-3"
             />
             <button
               type="submit"
               disabled={!title.trim()}
-              className="flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-full bg-white py-2 text-xs font-semibold text-[#132133] disabled:opacity-40"
+              className="liquid-glass-light flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-full py-2 text-xs font-semibold disabled:opacity-40"
             >
-              <Plus size={14} strokeWidth={1.5} className="text-[#132133]" />
+              <Plus size={14} strokeWidth={1.5} />
               Enviar Sugestão
             </button>
           </form>
@@ -257,7 +257,7 @@ export function OfficialChannelView({
                   <div key={req.id} className="rounded-2xl bg-surface-1 p-3.5 hairline">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0 flex-1">
-                        <div className="truncate text-sm font-semibold text-white">{req.title}</div>
+                        <div className="truncate text-sm font-semibold text-text">{req.title}</div>
                         <div className="mt-0.5 text-[11px] text-text-3">
                           {req.category} · {req.authorHandle} ·{' '}
                           <span
@@ -265,7 +265,7 @@ export function OfficialChannelView({
                               req.status === 'Added'
                                 ? 'font-medium text-up'
                                 : req.status === 'Approved'
-                                  ? 'font-medium text-white'
+                                  ? 'font-medium text-text'
                                   : 'text-text-2'
                             }
                           >
@@ -286,10 +286,10 @@ export function OfficialChannelView({
                           onRequestsChanged();
                         }}
                         className={`flex min-h-[44px] min-w-[48px] flex-col items-center justify-center rounded-xl px-2.5 py-1.5 text-xs font-semibold tabular-nums transition hairline ${
-                          upvoted ? 'bg-white text-[#132133]' : 'bg-surface-2 text-[#526B7E] hover:text-white'
+                          upvoted ? 'bg-cta text-cta-text' : 'bg-surface-2 text-text-3 hover:text-text'
                         }`}
                       >
-                        <ArrowUp size={14} strokeWidth={1.5} className={upvoted ? 'text-[#132133]' : 'text-[#526B7E]'} />
+                        <ArrowUp size={14} strokeWidth={1.5} />
                         <span>{req.upvoterIds.length}</span>
                       </button>
                     </div>
@@ -307,8 +307,8 @@ export function OfficialChannelView({
                             }}
                             className={`rounded-md px-2 py-1 text-[10px] font-medium ${
                               req.status === status
-                                ? 'bg-up text-black'
-                                : 'bg-surface-2 text-text-2 hover:text-white'
+                                ? 'bg-up text-white'
+                                : 'bg-surface-2 text-text-2 hover:text-text'
                             }`}
                           >
                             {status === 'Pending' ? 'Pendente' : status === 'Approved' ? 'Aprovado' : 'Adicionado'}
